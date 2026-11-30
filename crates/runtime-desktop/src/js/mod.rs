@@ -47,6 +47,7 @@ use crate::{
    server_tooltip,
    shortcuts,
    sidebar,
+   sound_volume,
    spotify::{
       self,
       Tweak,
@@ -108,6 +109,8 @@ pub struct Desktop<'js> {
    pub user_panel_buttons: RefCell<Vec<ui::UserPanelPress<'js>>>,
    /// `phoenix.ui.unlockAvatarViewer` holds by id and plugin.
    pub avatar_unlocks:   RefCell<Vec<(u64, String)>>,
+   /// `phoenix.ui.setSoundVolume` holds by id and plugin.
+   pub sound_volumes:    RefCell<Vec<(u64, String, f32)>>,
    /// `phoenix.commands.register` commands by lowercase name.
    pub commands:         RefCell<HashMap<String, Registered<'js>>>,
 }
@@ -142,9 +145,9 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
 
 /// Drops the accessories, member decorations, server tooltip lines, context
 /// menu actions, open page callbacks, banners, emoji pick handlers, hidden
-/// counts, call idle holds, avatar viewer unlocks, sidebar collapses, forward
-/// stays, header, composer and server list buttons and shortcuts `name`
-/// registered and redraws Discord without them.
+/// counts, call idle holds, avatar viewer unlocks, sound volumes, sidebar
+/// collapses, forward stays, header, composer and server list buttons and
+/// shortcuts `name` registered and redraws Discord without them.
 #[expect(clippy::too_many_lines, reason = "one cleanup per kind of registration")]
 pub fn unload(ctx: &Ctx<'_>, name: &str) {
    let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -271,6 +274,9 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    call_idle::turn_off(off.iter().map(|&(.., timer)| timer));
 
    ui::unload_user_panels(&registry, name);
+   let mut volumes = registry.sound_volumes.borrow_mut();
+   volumes.retain(|(_, plugin, _)| plugin != name);
+   sound_volume::set(volumes.iter().map(|&(.., volume)| volume));
 
    let mut unlocks = registry.avatar_unlocks.borrow_mut();
    unlocks.retain(|(_, plugin)| plugin != name);

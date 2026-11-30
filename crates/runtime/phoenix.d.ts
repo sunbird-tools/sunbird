@@ -1712,6 +1712,12 @@ declare namespace Phoenix {
     /// hide it until the next `update`. Only Desktop Phoenix draws it; elsewhere it does
     /// nothing.
     addUserPanel(panel: UserPanel): UserPanelHandle;
+    /// Plays the app's own sounds (message notifications, joins, mutes and the other in-app
+    /// sounds, not voice or video) at `volume`, from 0 (silent) to 1 (unchanged), until the
+    /// returned function runs. The lowest volume any plugin holds wins. Only Desktop Phoenix on
+    /// Windows changes the volume for now; elsewhere, and when this build's sound player was not
+    /// found, it does nothing.
+    setSoundVolume(volume: number): Remover;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
     /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for

@@ -393,6 +393,12 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
          Ok(handle)
       })?,
    )?;
+   // Phones play their sounds through the host's `Voice` module, which is not
+   // hooked.
+   ui.set(
+      "setSoundVolume",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| remover(&ctx, |_| {}, None))?,
+   )?;
    ui.set(
       "copy",
       Function::new(ctx.clone(), |text: String| {

@@ -2319,6 +2319,14 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   let volume_owner = plugin.to_owned();
+   ui.set(
+      "setSoundVolume",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, volume: f64| {
+         set_sound_volume(&ctx, &volume_owner, volume)
+      })?,
+   )?;
+
    let owner = plugin.to_owned();
    ui.set(
       "addMessageAccessory",
@@ -2816,6 +2824,43 @@ fn unlock_avatar_viewer<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<F
       unlocks.retain(|&(held, _)| held != hold);
       avatar_viewer::unlock(!unlocks.is_empty());
    })
+}
+
+/// `phoenix.ui.setSoundVolume`, until the returned remover runs. A no-op
+/// where the sound player is not hooked, or for a plugin already unloaded (a
+/// promise job of its can still run after unload has dropped its holds).
+fn set_sound_volume<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   volume: f64,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
+
+   if !(0.0..=1.0).contains(&volume) {
+      return Err(Exception::throw_range(ctx, "setSoundVolume takes a volume from 0 to 1"));
+   }
+   if !crate::sound_volume::hooked() || granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let hold = NEXT_HOLD.fetch_add(1, Ordering::Relaxed);
+   // Made before the hold, so a failure leaves no hold behind.
+   let remover = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      let mut volumes = registry.sound_volumes.borrow_mut();
+      volumes.retain(|&(held, ..)| held != hold);
+      crate::sound_volume::set(volumes.iter().map(|&(.., volume)| volume));
+   })?;
+   #[expect(clippy::cast_possible_truncation, reason = "a volume from 0 to 1 fits f32")]
+   let volume = volume as f32;
+   let mut volumes = registry.sound_volumes.borrow_mut();
+   volumes.push((hold, plugin.to_owned(), volume));
+   crate::sound_volume::set(volumes.iter().map(|&(.., volume)| volume));
+   Ok(remover)
 }
 
 pub fn on_send<'js>(

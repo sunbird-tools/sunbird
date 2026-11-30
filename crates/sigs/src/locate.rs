@@ -32,6 +32,8 @@ pub mod ready;
 pub mod server_tooltip;
 #[cfg(desktop_locators)]
 pub mod settings;
+#[cfg(desktop_locators)]
+pub mod sounds;
 pub mod spotify;
 pub mod staff;
 #[cfg(desktop_locators)]
@@ -380,6 +382,18 @@ pub const LOCATORS: &[Locator] = &[
                found.wrap, found.wrapper
             )
          })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "sound volume",
+      families: DESKTOP,
+      run:      |ix| {
+         match sounds::play(ix) {
+            Ok(play) => hookable(ix, play).map(|play| format!("play {play}")),
+            Err(err) if err == sounds::WINDOWS_ONLY => Ok(err),
+            Err(err) => Err(err),
+         }
       },
    },
    #[cfg(desktop_locators)]

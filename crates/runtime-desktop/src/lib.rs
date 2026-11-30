@@ -48,6 +48,7 @@ mod server_tooltip;
 mod settings;
 mod shortcuts;
 mod sidebar;
+mod sound_volume;
 mod spotify;
 mod staff;
 mod sticker;
@@ -285,6 +286,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("sticker", || sticker::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
+   feature("sound_volume", || sound_volume::install(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
