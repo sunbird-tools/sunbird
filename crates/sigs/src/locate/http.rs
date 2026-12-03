@@ -30,6 +30,7 @@ use crate::{
       Value,
       flow::{
          self,
+         Regs,
          Val,
       },
       op,
@@ -599,14 +600,19 @@ fn response_layout(ix: &Index<'_>, steps: Vec<Step>) -> Found<ResponseLayout> {
    };
    let steps = seeded_steps(ix, steps, &[(slot, 0)]);
    let regs = regs_of(ix, &steps);
+   let spills = result_spills(&steps, &regs);
+   let resolve = |value: Val| match value {
+      Val::Spilled { slot, bias } => spills.get(&slot).map(|&into| into + bias),
+      other => arg_offset(other),
+   };
    let mut writes = Vec::<(isize, usize, Val)>::new();
    for copy in copies(ix, &steps, &regs) {
-      if let Some(to) = arg_offset(copy.dest) {
+      if let Some(to) = resolve(copy.dest) {
          writes.push((to, copy.len, Val::Unknown));
       }
    }
    for (at, step) in steps.iter().enumerate() {
-      let into = |base: Reg| arg_offset(regs[at][usize::from(base)]);
+      let into = |base: Reg| resolve(regs[at][usize::from(base)]);
       let value = |reg: Reg| regs[at][usize::from(reg)];
       match step.op {
          Op::Store {
@@ -683,6 +689,33 @@ fn response_layout(ix: &Index<'_>, steps: Vec<Step>) -> Found<ResponseLayout> {
          ))
       },
    }
+}
+
+/// Frame slots the result pointer was spilled to, by where in the result
+/// they point: Intel macOS builds reload it before each store through it.
+fn result_spills(steps: &[Step], regs: &[Regs]) -> HashMap<isize, isize> {
+   steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         let Op::Store {
+            value: Value::Reg(reg),
+            base,
+            offset,
+            size: 8,
+         } = step.op
+         else {
+            return None;
+         };
+         let into = arg_offset(regs[at][usize::from(reg)])?;
+         match regs[at][usize::from(base)] {
+            Val::Stack(frame) if arg_offset(Val::Stack(frame)).is_none() => {
+               Some((frame + offset, into))
+            },
+            _ => None,
+         }
+      })
+      .collect()
 }
 
 /// Whether `vtable` reads as a `dyn Stream`'s: `[drop, size, align,
