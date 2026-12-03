@@ -26,12 +26,12 @@ use crate::{
       Native,
       Op,
       Reg,
-      Step,
       Value,
    },
    locate::{
       self,
       header,
+      rail,
       serde_layout,
    },
    only,
@@ -144,7 +144,7 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
    }
 
    let (build, attachment, test) = media_builder(ix, gif.video)?;
-   let string_from_slice = string_constructor(attachment)?;
+   let string_from_slice = string_constructor(ix, attachment)?;
    let animated_call = animated_check(build, test)?;
    let embed_animated_call = embed_animated_check(ix, build, test)?;
    let (accessory, gif_format, animated) = accessory_selector(ix, abi)?;
@@ -560,10 +560,17 @@ fn loads_prefix(ix: &Index<'_>, func: &Func<'_>, prefix: &[u8]) -> bool {
 }
 
 /// The media list builder, its callee building an attachment's favorite and
-/// its animated format test. The last two load `gif`, `webp` and `avif`,
-/// which Windows merges into one literal and Linux keeps apart; the favorite
-/// builder clears its `video` flag. The builder calls both and names `.gif`.
+/// its animated format test. The favorite builder clears its `video` flag,
+/// and the builder calls both and names `.gif`.
 fn media_builder<'a>(ix: &'a Index<'a>, video: usize) -> Found<(Func<'a>, Func<'a>, usize)> {
+   inline_formats(ix, video).or_else(|inline| {
+      shared_matcher(ix, video).map_err(|shared| format!("{inline}; {shared}"))
+   })
+}
+
+/// Windows and Linux inline the extension test into both callees, which load
+/// `gif`, `webp` and `avif` (one merged literal on Windows, apart on Linux).
+fn inline_formats<'a>(ix: &'a Index<'a>, video: usize) -> Found<(Func<'a>, Func<'a>, usize)> {
    let formats = || {
       ix.literal(b"avif").filter(|func| {
          [&b"gif"[..], b"webp", b"avif"]
@@ -588,6 +595,45 @@ fn media_builder<'a>(ix: &'a Index<'a>, video: usize) -> Found<(Func<'a>, Func<'
    let calls = build.calls();
    let test = tests
       .filter(|func| calls.contains(&func.start))
+      .one("animated format check")?;
+   Ok((build, attachment, test.start))
+}
+
+/// Intel macOS keeps the extension matcher out of line, taking the extension
+/// as arguments from wrappers under 256 bytes that each load their own
+/// literal. The favorite builder calls the `gif` wrapper itself, and the test
+/// picks the first non-empty URL and tail-calls that same wrapper.
+fn shared_matcher<'a>(ix: &'a Index<'a>, video: usize) -> Found<(Func<'a>, Func<'a>, usize)> {
+   let gif = ix
+      .literal(b"gif")
+      .filter(|func| func.size() < 256 && loads_prefix(ix, func, b"gif"));
+   let attachments = gif.callers().filter(|func| {
+      func.steps().iter().any(|s| {
+         matches!(s.op, Op::Store { offset, size: 1, value: Value::Imm(0), .. }
+            if usize::try_from(offset).ok() == Some(video))
+      })
+   });
+   let tests = gif.callers().filter(|func| func.size() < 256);
+   let build = attachments
+      .callers()
+      .and(&tests.callers())
+      .filter(|func| loads_prefix(ix, func, b".gif"))
+      .one("media list builder")?;
+   let calls = build.calls();
+   let attachment = attachments
+      .filter(|func| calls.contains(&func.start))
+      .one("attachment favorite builder")?;
+   let shared = attachment
+      .calls()
+      .into_iter()
+      .filter(|callee| gif.iter().any(|w| w.start == *callee))
+      .collect::<Vec<_>>();
+   let test = tests
+      .filter(|func| {
+         func.start != attachment.start
+            && calls.contains(&func.start)
+            && func.calls().iter().any(|callee| shared.contains(callee))
+      })
       .one("animated format check")?;
    Ok((build, attachment, test.start))
 }
@@ -864,21 +910,15 @@ fn node_new(ix: &Index<'_>, render: usize) -> Found<usize> {
    crate::one("node constructor", &found)
 }
 
-/// Whether `func`, past leading jumps (build 2383 chains two thunks), takes
-/// nothing and first tries its pool, `call; test rax, rax`.
+/// Whether `func`, past leading thunks (build 2383 chains two, Intel macOS
+/// two with frames), takes nothing and first tries its pool, `call; test rax,
+/// rax`.
 fn pooled(ix: &Index<'_>, mut func: usize) -> bool {
    const THUNKS: usize = 4;
    for _ in 0..THUNKS {
-      match ix.func(func).map(|f| f.head(1)).as_deref() {
-         Ok(
-            [
-               Step {
-                  op: Op::Jump(target),
-                  ..
-               },
-            ],
-         ) => func = *target,
-         _ => break,
+      match rail::through_thunk(ix, func) {
+         next if next == func => break,
+         next => func = next,
       }
    }
    let Ok(head) = ix.func(func).map(|f| f.head(24)) else {
@@ -1054,15 +1094,29 @@ fn element_size(ix: &Index<'_>, push: usize) -> Found<usize> {
 }
 
 /// The one callee `attachment` calls exactly twice, copying the favorite's
-/// two Strings.
-fn string_constructor(attachment: Func<'_>) -> Found<usize> {
+/// two Strings, or else the one it calls once that its callees call too.
+fn string_constructor(ix: &Index<'_>, attachment: Func<'_>) -> Found<usize> {
    let calls = attachment.calls();
-   let twice = calls
+   let count = |callee: &usize| calls.iter().filter(|other| *other == callee).count();
+   let twice = calls.iter().copied().filter(|callee| count(callee) == 2).collect::<Vec<_>>();
+   if !twice.is_empty() {
+      return only(twice, "twice-called String constructor");
+   }
+   // Intel macOS builds `src` in a callee, which copies the URL through the
+   // same constructor when it has no proxy form. Landing pads share drops and
+   // unwinding with every callee.
+   let direct = returning_calls(attachment);
+   let nested = direct
+      .iter()
+      .filter_map(|&callee| ix.function(callee))
+      .flat_map(|func| func.calls())
+      .collect::<Vec<_>>();
+   let shared = direct
       .iter()
       .copied()
-      .filter(|callee| calls.iter().filter(|other| *other == callee).count() == 2)
+      .filter(|callee| count(callee) == 1 && nested.contains(callee))
       .collect();
-   only(twice, "twice-called String constructor")
+   only(shared, "String constructor shared with the src builder")
 }
 
 /// The media `Vec`'s stride: an `imul reg, reg, size` in a small callee of the

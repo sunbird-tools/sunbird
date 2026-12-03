@@ -452,6 +452,15 @@ impl Body {
             },
             Mnemonic::Push => read(&state, 0),
             Mnemonic::Pop => depth.and_then(|d| state.slots.get(&-d).copied()),
+            // `xor r, r` then `cmovcc r, ptr` builds an `Option<&T>` from a
+            // niche check (Intel macOS), null or the pointer; follow the
+            // pointer.
+            _ if is_cmov(mnemonic)
+               && insn.op0_kind() == OpKind::Register
+               && state.regs.get(&insn.op0_register().full_register()) == Some(&Val::Imm(0)) =>
+            {
+               read(&state, 1)
+            },
             _ => None,
          };
          if matches!(mnemonic, Mnemonic::And | Mnemonic::Or | Mnemonic::Mov)
@@ -592,4 +601,26 @@ fn depths(code: &[Instruction]) -> (Vec<Option<i64>>, Option<i64>) {
       );
    }
    (out, rbp)
+}
+
+const fn is_cmov(mnemonic: Mnemonic) -> bool {
+   matches!(
+      mnemonic,
+      Mnemonic::Cmova
+         | Mnemonic::Cmovae
+         | Mnemonic::Cmovb
+         | Mnemonic::Cmovbe
+         | Mnemonic::Cmove
+         | Mnemonic::Cmovg
+         | Mnemonic::Cmovge
+         | Mnemonic::Cmovl
+         | Mnemonic::Cmovle
+         | Mnemonic::Cmovne
+         | Mnemonic::Cmovno
+         | Mnemonic::Cmovnp
+         | Mnemonic::Cmovns
+         | Mnemonic::Cmovo
+         | Mnemonic::Cmovp
+         | Mnemonic::Cmovs
+   )
 }

@@ -852,7 +852,9 @@ pub struct SceneDraw {
 /// `Scene::quads` across Windows, Linux, and macOS.
 pub fn scene_draw(ix: &Index<'_>) -> Found<SceneDraw> {
    match ix.isa {
-      Isa::Aarch64 if ix.image.format == Format::MachO => scene_draw_metal(ix),
+      Isa::X86_64 { .. } | Isa::Aarch64 if ix.image.format == Format::MachO => {
+         scene_draw_metal(ix)
+      },
       Isa::X86_64 { .. } | Isa::Aarch64 => scene_draw_formatted(ix),
       Isa::Thumb2 => Err("scene draw locator requires x86-64 or arm64".to_owned()),
    }
@@ -1167,7 +1169,48 @@ fn layout_confirmed(
          .collect::<Vec<_>>();
       fields == wgsl || fields == metal
    });
-   source || reflects_layout(ix, reflected)
+   source || reflects_layout(ix, reflected) || air_lists_fields(ix, header, metal)
+}
+
+/// Whether a precompiled metallib's `air.struct_type_info` names the struct's
+/// fields in declaration order, ending in the struct's own name. Intel macOS
+/// builds ship compiled shaders without source, and the string table there is
+/// the only record of the struct; with `repr(C)` and the types the Metal
+/// source declares, an unchanged order keeps the offsets.
+fn air_lists_fields(ix: &Index<'_>, header: &[u8], metal: &[&str]) -> bool {
+   const WINDOW: usize = 0x800;
+   let Some(name) = header
+      .strip_prefix(b"struct ")
+      .and_then(|rest| rest.strip_suffix(b" {"))
+   else {
+      return false;
+   };
+   let fields = metal
+      .iter()
+      .filter_map(|decl| decl.trim_end_matches(';').rsplit(' ').next())
+      .collect::<Vec<_>>();
+   if fields.len() != metal.len() {
+      return false;
+   }
+   ix.text(b"air.struct_type_info").into_iter().any(|addr| {
+      let Some(bytes) = ix.image.read(addr, WINDOW) else {
+         return false;
+      };
+      let mut at = 0;
+      for field in &fields {
+         let Some(found) = find(&bytes[at..], field.as_bytes()) else {
+            return false;
+         };
+         at += found + field.len();
+      }
+      // The type names between fields never contain the struct's name, which
+      // closes its own member list.
+      find(&bytes[at..], name).is_some_and(|end| !bytes[at..at + end].contains(&0))
+   })
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+   hay.windows(needle.len()).position(|window| window == needle)
 }
 
 /// Finds a struct's `$Element` member list in a DXBC `RDEF` chunk, whose
@@ -1262,6 +1305,139 @@ fn has_x64_quad_stride(code: &[u8], ip: u64) -> bool {
    false
 }
 
+/// Decodes `Scene::quads` on x86-64 from an index into the quads: an 8-byte
+/// `mov ptr, [scene + off]` whose register is then offset by `i * 160`
+/// (`lea x, [i + i*4]` and `shl x, 5` in either order, or `imul x, i, 160`),
+/// in a function that also reads the `Vec`'s `len` at `[scene + off + 8]`.
+fn find_x64_quads_offset(code: &[u8], ip: u64) -> Vec<usize> {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+
+   let mut decoder = Decoder::with_ip(64, code, ip, DecoderOptions::NONE);
+   let mut loads = Vec::<(Register, i64)>::new();
+   let mut ptrs: Vec<(Register, Register, i64)> = Vec::new();
+   let mut found = Vec::new();
+   let mut mul5: Option<Register> = None;
+   let mut shl5: Option<Register> = None;
+   let mut scaled: Option<Register> = None;
+   while decoder.can_decode() {
+      let ins = decoder.decode();
+      let dst = ins.op0_register().full_register();
+      let mem_disp = ins.memory_displacement64().cast_signed();
+      let mut scaled_now = None;
+      match ins.mnemonic() {
+         Mnemonic::Mov
+            if ins.op_count() == 2
+               && ins.op1_kind() == OpKind::Memory
+               && ins.memory_size().size() == 8
+               && ins.memory_index() == Register::None
+               && ins.memory_base().is_gpr64()
+               && ins.memory_base() != Register::RSP
+               && ins.memory_base() != Register::RBP =>
+         {
+            loads.push((ins.memory_base(), mem_disp));
+            ptrs.retain(|&(reg, ..)| reg != dst);
+            ptrs.push((dst, ins.memory_base(), mem_disp));
+         },
+         Mnemonic::Imul
+            if ins.op_count() == 3
+               && matches!(
+                  ins.op2_kind(),
+                  OpKind::Immediate8to64 | OpKind::Immediate32to64 | OpKind::Immediate32
+               )
+               && ins.immediate(2) == 160 =>
+         {
+            scaled_now = Some(dst);
+         },
+         Mnemonic::Lea
+            if ins.memory_index_scale() == 4
+               && ins.memory_base() != Register::None
+               && ins.memory_base() == ins.memory_index()
+               && mem_disp == 0 =>
+         {
+            if shl5 == Some(ins.memory_base()) {
+               scaled_now = Some(dst);
+            } else {
+               mul5 = Some(dst);
+            }
+         },
+         Mnemonic::Shl if ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 5 => {
+            if mul5 == Some(dst) {
+               scaled_now = Some(dst);
+            } else {
+               shl5 = Some(dst);
+            }
+         },
+         Mnemonic::Lea | Mnemonic::Add => {
+            if let Some(&(_, base, off)) = scaled
+               .and_then(|idx| added_to(&ins, idx))
+               .and_then(|ptr| ptrs.iter().find(|&&(reg, ..)| reg == ptr))
+            {
+               found.push((base, off));
+            }
+         },
+         _ => {},
+      }
+      if let Some(reg) = scaled_now {
+         scaled = Some(reg);
+         mul5 = None;
+         shl5 = None;
+      } else if dst != Register::None && !matches!(ins.mnemonic(), Mnemonic::Lea | Mnemonic::Shl)
+      {
+         if scaled == Some(dst) && ins.mnemonic() != Mnemonic::Add {
+            scaled = None;
+         }
+         if mul5 == Some(dst) {
+            mul5 = None;
+         }
+         if shl5 == Some(dst) {
+            shl5 = None;
+         }
+         if !matches!(ins.mnemonic(), Mnemonic::Mov) {
+            ptrs.retain(|&(reg, ..)| reg != dst);
+         }
+      }
+   }
+   let mut offsets = found
+      .into_iter()
+      .filter(|&(base, off)| loads.contains(&(base, off + 8)))
+      .filter_map(|(_, off)| usize::try_from(off).ok()?.checked_sub(8))
+      .collect::<Vec<_>>();
+   offsets.sort_unstable();
+   offsets.dedup();
+   offsets
+}
+
+/// The register `ins` adds `idx` to, from `lea d, [a + b]` or `add a, b`.
+fn added_to(ins: &iced_x86::Instruction, idx: iced_x86::Register) -> Option<iced_x86::Register> {
+   use iced_x86::{
+      Mnemonic,
+      OpKind,
+   };
+
+   let (a, b) = match ins.mnemonic() {
+      Mnemonic::Lea if ins.memory_index_scale() == 1 && ins.memory_displacement64() == 0 => {
+         (ins.memory_base(), ins.memory_index())
+      },
+      Mnemonic::Add if ins.op_count() == 2 && ins.op1_kind() == OpKind::Register => {
+         (ins.op0_register().full_register(), ins.op1_register().full_register())
+      },
+      _ => return None,
+   };
+   if a == idx {
+      Some(b)
+   } else if b == idx {
+      Some(a)
+   } else {
+      None
+   }
+}
+
 fn scene_draw_metal(ix: &Index<'_>) -> Found<SceneDraw> {
    let exact_loader = |needle: &[u8], label: &str| -> Found<Func<'_>> {
       let mut funcs = Vec::new();
@@ -1287,8 +1463,12 @@ fn scene_draw_metal(ix: &Index<'_>) -> Found<SceneDraw> {
       let Ok(func) = ix.func(addr) else {
          continue;
       };
-      quad_offsets.extend(find_arm64_quads_offset(ix, func));
-      quad_offsets.extend(quads_end_offset(func));
+      if ix.isa == Isa::Aarch64 {
+         quad_offsets.extend(find_arm64_quads_offset(ix, func));
+         quad_offsets.extend(quads_end_offset(func));
+      } else if let Some(body) = ix.image.read(func.start, func.end - func.start) {
+         quad_offsets.extend(find_x64_quads_offset(body, func.start as u64));
+      }
    }
    quad_offsets.sort_unstable();
    quad_offsets.dedup();
