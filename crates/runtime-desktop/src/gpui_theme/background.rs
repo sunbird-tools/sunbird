@@ -36,6 +36,7 @@ pub use imp::{
 
 #[cfg(any(windows, target_os = "linux"))]
 pub(super) mod imp {
+   #[cfg(windows)] use std::sync::atomic::AtomicU64;
    use std::{
       cell::Cell,
       ffi::c_void,
@@ -67,6 +68,7 @@ pub(super) mod imp {
    #[cfg(target_os = "linux")]
    use crate::gpui_theme::{
       blur,
+      input,
       vulkan as gpu,
    };
    #[cfg(windows)]
@@ -126,11 +128,26 @@ pub(super) mod imp {
    /// The entry that runs `gpui::Window::present`, once hooked.
    static PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-   /// About 60 frames a second while Discord has focus.
-   const FOCUSED_FRAME: Duration = Duration::from_millis(16);
-   /// And 20 while it doesn't.
+   /// How often the frame thread looks, about 60 times a second.
+   const TICK: Duration = Duration::from_millis(16);
+   /// How long GPUI's own frames may leave the background still before the
+   /// frame thread asks for one, in milliseconds. GPUI presents at least 30
+   /// times a second while `needs_present` is armed, even without focus.
    #[cfg(windows)]
-   const UNFOCUSED_FRAME: Duration = Duration::from_millis(50);
+   const STALLED_MS: u64 = 100;
+   /// After this long without a drawn background, in milliseconds, Discord
+   /// is minimized or hidden and draws nothing however often it's asked, so
+   /// the frame thread only looks every [`IDLE_TICK`].
+   #[cfg(windows)]
+   const IDLE_MS: u64 = 2000;
+   #[cfg(windows)]
+   const IDLE_TICK: Duration = Duration::from_millis(250);
+   /// When a present last drew the background, in milliseconds since
+   /// `EPOCH`.
+   #[cfg(windows)]
+   static DRAWN_AT: AtomicU64 = AtomicU64::new(0);
+   #[cfg(windows)]
+   static EPOCH: OnceLock<Instant> = OnceLock::new();
    /// Where an `Rc`'s value starts, after its strong and weak counts.
    const RC_VALUE: usize = 2 * size_of::<usize>();
 
@@ -405,6 +422,16 @@ pub(super) mod imp {
       // read as one, alive while it presents, and GPUI only reads or sets it
       // on this thread, the one presenting.
       unsafe { std::ptr::with_exposed_provenance_mut::<u8>(flag).write(1) };
+      #[cfg(windows)]
+      DRAWN_AT.store(now_ms(), Ordering::Relaxed);
+      // A timer drifts against the display, which shows as a hitch every so
+      // often in what follows the mouse, and caps fast displays at 60 Hz.
+      // While Discord has focus, the next frame follows this one at the
+      // display's pace; the pump only restarts that chain.
+      #[cfg(target_os = "linux")]
+      if gpu::main_window().is_none_or(|main| input::read(main).focused) {
+         Os::frame_again();
+      }
    }
 
    /// Where the `bool` of `window`'s `needs_present` sits, when the word at
@@ -425,9 +452,20 @@ pub(super) mod imp {
       (held && value.first().is_some_and(|&flag| flag <= 1)).then(|| rc + RC_VALUE)
    }
 
+   #[cfg(windows)]
+   fn now_ms() -> u64 {
+      u64::try_from(EPOCH.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+   }
+
    /// An animated background needs frames of its own. Each one presents the
-   /// last scene again through `needs_present` and a frame request, which
-   /// costs the draw alone.
+   /// last scene again through `needs_present`, which costs the draw alone,
+   /// and GPUI's own frames carry them at the display's pace: on Windows it
+   /// asks every window for a frame on each refresh, and on Wayland the
+   /// frames chain on the compositor's callbacks while Discord has focus.
+   /// This thread only starts them again when they stop. Asking on a timer
+   /// on top of them drifts against the display: on Windows a quarter of
+   /// the frames landed in a refresh that already had one and some refreshes
+   /// got none, a hitch in anything that moves.
    fn start_pump() {
       // READY was set before: see the frame thread's fence.
       std::sync::atomic::fence(Ordering::SeqCst);
@@ -447,12 +485,20 @@ pub(super) mod imp {
                      return;
                   }
                }
-               Os::request_frames();
+               // Wayland requests while frames chain change nothing.
                #[cfg(windows)]
-               let wait = if window::focused().is_some() { FOCUSED_FRAME } else { UNFOCUSED_FRAME };
+               let still = now_ms().saturating_sub(DRAWN_AT.load(Ordering::Relaxed));
+               #[cfg(windows)]
+               let (stalled, tick) = (
+                  still >= STALLED_MS,
+                  if still >= IDLE_MS { IDLE_TICK } else { TICK },
+               );
                #[cfg(not(windows))]
-               let wait = FOCUSED_FRAME;
-               std::thread::sleep(wait);
+               let (stalled, tick) = (true, TICK);
+               if stalled {
+                  Os::request_frames();
+               }
+               std::thread::sleep(tick);
             }
          });
       if let Err(err) = spawned {
