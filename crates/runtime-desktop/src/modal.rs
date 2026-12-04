@@ -3863,7 +3863,9 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             FieldTarget::Install => {
                (
                   "Install Plugin from URL".to_owned(),
-                  Some("Paste an https:// URL pointing to a Sunbird .js plugin bundle.".to_owned()),
+                  Some(
+                     "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin.".to_owned(),
+                  ),
                )
             },
          };

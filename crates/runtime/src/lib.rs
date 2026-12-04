@@ -131,7 +131,7 @@ pub enum Error {
    Hook(#[from] phoenix_hook::Error),
    #[error("{url}: plugins install from https:// links to a .js file, a GitHub file or a gist")]
    PluginUrl { url: String },
-   #[error("{url}: this GitHub page is not a file, link the plugin's .js file")]
+   #[error("{url}: this GitHub page is not a file, link the plugin's .js or .wasm file")]
    PluginGitHubPage { url: String },
    #[error("{url}: the gist has {found} .js files, link one with its #file- anchor")]
    PluginGist { url: String, found: usize },
