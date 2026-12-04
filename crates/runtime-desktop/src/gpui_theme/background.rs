@@ -33,11 +33,11 @@ pub use imp::{
    install,
    reread_picture,
    set,
+   shows,
 };
 
 #[cfg(any(windows, target_os = "linux"))]
 pub(super) mod imp {
-   #[cfg(windows)] use std::sync::atomic::AtomicU64;
    use std::{
       cell::Cell,
       ffi::c_void,
@@ -51,6 +51,7 @@ pub(super) mod imp {
             AtomicBool,
             AtomicPtr,
             AtomicU8,
+            AtomicU64,
             Ordering,
          },
       },
@@ -89,6 +90,11 @@ pub(super) mod imp {
             Bytecode,
          },
       },
+      mana_theme::TurnedOff,
+      notices::{
+         self,
+         Notice,
+      },
       os::{
          DesktopOs,
          Os,
@@ -125,6 +131,11 @@ pub(super) mod imp {
    /// Whether a theme declares a background shader, so draws are armed to
    /// make the window's clear opaque.
    static ACTIVE: AtomicBool = AtomicBool::new(false);
+   /// Why backgrounds can't draw on this Discord, once known.
+   static UNDRAWABLE: OnceLock<String> = OnceLock::new();
+   /// The last generation `turn_off` turned off, so each shader is turned
+   /// off and told about once.
+   static TURNED_OFF: AtomicU64 = AtomicU64::new(0);
    /// Whether that shader compiled and draws, so it needs frames of its own.
    /// Only changed under the `SHARED` lock.
    static READY: AtomicBool = AtomicBool::new(false);
@@ -182,8 +193,134 @@ pub(super) mod imp {
             #[cfg(target_os = "linux")]
             gpu::enable();
          },
-         Err(err) => log::warn!("theme shader: backgrounds disabled: {err}"),
+         Err(err) => {
+            log::warn!("theme shader: backgrounds disabled: {err}");
+            cannot_draw("Sunbird can't find how this Discord build draws its window.");
+         },
       }
+   }
+
+   /// Says why backgrounds can't draw on this Discord. Where a theme with a
+   /// shader leaves the window clear it would show what is behind it, so
+   /// that theme is turned off and the user told why.
+   pub fn cannot_draw(reason: &str) {
+      if UNDRAWABLE.set(reason.to_owned()).is_ok() {
+         log::warn!("theme shader: backgrounds can't draw here: {reason}");
+      }
+      turn_off();
+   }
+
+   /// Stops the shader of `generation` after the GPU gave up on it, and turns
+   /// its theme off so it doesn't do that again on the next start.
+   #[cfg(windows)]
+   pub fn hung(generation: u64) {
+      log::warn!("theme shader: the GPU gave up on the shader, turning its theme off");
+      publish(generation, Program::Failed);
+      turn_off_because(
+         Some(generation),
+         "It made the GPU stop responding.".to_owned(),
+      );
+   }
+
+   /// [`turn_off_because`] backgrounds can't draw on this Discord.
+   fn turn_off() {
+      turn_off_because(None, UNDRAWABLE.get().cloned().unwrap_or_default());
+   }
+
+   /// Stops drawing the current shader, when of `only`, then turns off the
+   /// theme it came from and tells the user why, once per shader. Runs on a
+   /// thread of its own since `set` is called with the theme state locked.
+   fn turn_off_because(only: Option<u64>, reason: String) {
+      let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(current) = shared
+         .as_mut()
+         .filter(|s| s.source.is_some() && only.is_none_or(|only| only == s.generation))
+      else {
+         return;
+      };
+      let generation = current.generation;
+      current.program = Program::Failed;
+      READY.store(false, Ordering::Release);
+      listen(None);
+      // Where the clear can still be made opaque it stays so, for tokens that
+      // count on a background behind them, as quick CSS's do while they stay.
+      if UNDRAWABLE.get().is_some() {
+         ACTIVE.store(false, Ordering::Release);
+      }
+      // Claimed with the generation still checked, so an older claim can't
+      // land after a newer one.
+      let claimed = TURNED_OFF.swap(generation, Ordering::AcqRel) != generation;
+      drop(shared);
+      sync_damage_tracking();
+      if !claimed {
+         return;
+      }
+      let spawned = std::thread::Builder::new()
+         .name("sunbird-theme-off".to_owned())
+         .spawn(move || {
+            match crate::mana_theme::turn_off_showing(generation) {
+               TurnedOff::Nothing => {},
+               TurnedOff::QuickCss => tell(None, &reason),
+               TurnedOff::Theme { name, kept: false } => tell(Some(&name), &reason),
+               TurnedOff::Theme { name, kept: true } => {
+                  tell(
+                     Some(&name),
+                     &format!(
+                        "{reason} Saving that failed, so it comes back when Discord restarts."
+                     ),
+                  );
+               },
+            }
+         });
+      if let Err(err) = spawned {
+         log::warn!("theme shader: starting the thread that turns the theme off: {err}");
+         // The theme stays saved, so this shader failing again retries.
+         let _ = TURNED_OFF.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+      }
+   }
+
+   /// Tells the user `theme` was turned off, or that the shader in quick CSS
+   /// draws nothing for `None`, in a banner once Discord shows them.
+   fn tell(theme: Option<&str>, reason: &str) {
+      /// Discord's warning yellow.
+      const WARNING: u32 = 0xFFF0_B232;
+      /// How often, and how many times, to look whether banners show yet.
+      const WAIT: Duration = Duration::from_millis(500);
+      const TRIES: u32 = 60;
+      let (title, body) = theme.map_or_else(
+         || {
+            (
+               "Background shader off",
+               format!("The background shader in quick CSS can't draw here. {reason}"),
+            )
+         },
+         |theme| {
+            (
+               "Theme turned off",
+               format!(
+                  "The background shader of {theme} can't draw here, so Sunbird turned the theme \
+                   off. {reason}"
+               ),
+            )
+         },
+      );
+      log::warn!("theme shader: {title}: {body}");
+      for _ in 0..TRIES {
+         let notice = Notice {
+            source:    "Sunbird".to_owned(),
+            title:     title.to_owned(),
+            body:      Some(body.clone()),
+            accent:    Some(WARNING),
+            duration:  None,
+            pressable: false,
+            picture:   None,
+         };
+         if notices::show(notice).is_some() {
+            return;
+         }
+         std::thread::sleep(WAIT);
+      }
+      phoenix_ui_desktop::notify(title, Some(&body));
    }
 
    /// Shows `source` behind Discord, or nothing for `None`, drawn at
@@ -207,6 +344,11 @@ pub(super) mod imp {
          && !reread
       {
          current.fallback = fallback;
+         // Applied again, a drawing shader retries inputs that failed to
+         // start, such as the audio hooks.
+         if matches!(current.program, Program::Ready(_)) {
+            listen(current.source.as_ref());
+         }
          return;
       }
       let generation = shared.as_ref().map_or(1, |s| s.generation + 1);
@@ -220,14 +362,17 @@ pub(super) mod imp {
          started: Instant::now(),
       });
       READY.store(false, Ordering::Release);
-      let active = source.is_some() && FOUND.get().is_some();
+      let drawable = FOUND.get().is_some() && UNDRAWABLE.get().is_none();
+      let active = source.is_some() && drawable;
       ACTIVE.store(active, Ordering::Release);
-      events::listen(active);
-      #[cfg(windows)]
-      crate::gpui_theme::audio::listen(active && source.is_some_and(shader::reads_audio));
+      // Until it compiles.
+      listen(None);
       drop(shared);
       sync_damage_tracking();
-      let Some(source) = source.filter(|_| FOUND.get().is_some()).cloned() else {
+      if source.is_some() && UNDRAWABLE.get().is_some() {
+         turn_off();
+      }
+      let Some(source) = source.filter(|_| active).cloned() else {
          return;
       };
       let image = image.map(str::to_owned);
@@ -263,7 +408,7 @@ pub(super) mod imp {
             Program::Failed
          },
       };
-      publish(generation, program);
+      store(generation, program, true);
    }
 
    /// The picture a shader reading `sunbird_image` gets: what the theme's
@@ -299,14 +444,23 @@ pub(super) mod imp {
 
    /// Hands `program` to the clear hook, unless a newer theme came since.
    fn publish(generation: u64, program: Program) {
+      store(generation, program, false);
+   }
+
+   /// [`publish`], or with `compiled` only while that shader still waits for
+   /// its compiler, so one stopped while it compiled stays stopped.
+   fn store(generation: u64, program: Program, compiled: bool) {
       let ready = matches!(program, Program::Ready(_));
       let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-      let Some(current) = shared.as_mut().filter(|s| s.generation == generation) else {
+      let Some(current) = shared.as_mut().filter(|s| {
+         s.generation == generation && (!compiled || matches!(s.program, Program::Pending))
+      }) else {
          return;
       };
       current.program = program;
       current.started = Instant::now();
       READY.store(ready, Ordering::Release);
+      listen(current.source.as_ref().filter(|_| ready));
       drop(shared);
       sync_damage_tracking();
       if ready {
@@ -315,17 +469,35 @@ pub(super) mod imp {
       crate::modal::force_redraw();
    }
 
-   /// Drops the shader of `generation` after it failed to draw, leaving the
-   /// opaque clear.
-   pub fn fail(generation: u64, err: &str) {
-      log::warn!("theme shader: {err}, drawing the plain background");
-      publish(generation, Program::Failed);
+   /// Lets the inputs `source` reads listen, or none for `None`, so nothing
+   /// is parsed or measured for a shader that doesn't draw.
+   fn listen(source: Option<&ShaderSource>) {
+      events::listen(source.is_some());
+      #[cfg(windows)]
+      crate::gpui_theme::audio::listen(source.is_some_and(shader::reads_audio));
+   }
+
+   /// Whether the shader of `generation` is still the one to show, for
+   /// turning off only the theme it came from.
+   pub fn shows(generation: u64) -> bool {
+      SHARED
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()
+         .is_some_and(|current| current.generation == generation)
    }
 
    /// Makes the next [`set`] read the theme's picture again, for a reload
    /// asked for by hand after its file may have changed.
    pub fn reread_picture() {
       REREAD.store(true, Ordering::Release);
+   }
+
+   /// Drops the shader of `generation` after it failed to draw, leaving the
+   /// opaque clear.
+   pub fn fail(generation: u64, err: &str) {
+      log::warn!("theme shader: {err}, drawing the plain background");
+      publish(generation, Program::Failed);
    }
 
    /// What to draw this frame, or `None` when no theme has a shader.

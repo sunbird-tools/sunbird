@@ -247,13 +247,15 @@ mod abi {
    }
 }
 
+/// Hooks the renderer draw, which background shaders are drawn from too.
+/// Returns whether it is hooked.
 #[cfg(any(x86_desktop, arm64_desktop))]
-pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> bool {
    let found = match crate::located::SCENE_DRAW.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop themes: radius hook disabled: {err}");
-         return;
+         return false;
       },
    };
    // Publish `SCENE` before activating the hook.
@@ -267,13 +269,19 @@ pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>
             found.draw,
             found.quads
          );
+         true
       },
-      Err(err) => log::warn!("desktop themes: hooking renderer draw: {err}"),
+      Err(err) => {
+         log::warn!("desktop themes: hooking renderer draw: {err}");
+         false
+      },
    }
 }
 
 #[cfg(not(any(x86_desktop, arm64_desktop)))]
-pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
+pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) -> bool {
+   false
+}
 
 #[cfg(test)]
 mod tests {

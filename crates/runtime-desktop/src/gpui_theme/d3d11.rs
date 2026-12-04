@@ -23,6 +23,10 @@ use std::{
          Ordering,
       },
    },
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phoenix_sigs::locate::mana_theme::ThemeBackground;
@@ -31,7 +35,9 @@ use crate::gpui_theme::{
    background::imp::{
       Job,
       Program,
+      cannot_draw,
       fail,
+      hung,
       job,
    },
    picture::Picture,
@@ -86,6 +92,7 @@ mod dev {
    pub const CREATE_VERTEX_SHADER: usize = 12;
    pub const CREATE_PIXEL_SHADER: usize = 15;
    pub const CREATE_BLEND_STATE: usize = 20;
+   pub const GET_DEVICE_REMOVED_REASON: usize = 39;
 }
 
 const ADD_REF: usize = 1;
@@ -106,6 +113,13 @@ const BUFFER_SLOT: u32 = 1;
 const MAX_BUFFERS: usize = 4;
 /// The slot the theme's picture is read from, `t2` for binding 2.
 const IMAGE_SLOT: u32 = 2;
+/// `DXGI_ERROR_DEVICE_HUNG`: the device was removed over what was sent to it.
+const DEVICE_HUNG: i32 = 0x887A_0006_u32.cast_signed();
+/// Within this, a second device lost while the same shader draws counts as
+/// that shader's doing, whatever Windows says: a shader the GPU can't finish
+/// loses every device it draws on, and Windows bug checks after a few GPU
+/// resets within a minute.
+const LOSS_WINDOW: Duration = Duration::from_secs(60);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -298,6 +312,8 @@ fn attach(method: usize, index: usize) -> Result<(), String> {
 fn hook(context: usize) -> bool {
    let slot = ctx::CLEAR_RENDER_TARGET_VIEW * size_of::<usize>();
    let Some(method) = read_word(context).and_then(|vtable| read_word(vtable + slot)) else {
+      // A live context always reads, so the located offset is wrong here.
+      cannot_draw("Sunbird can't read how Discord clears its window.");
       return false;
    };
    let mut hooks = CLEAR_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -317,6 +333,10 @@ fn hook(context: usize) -> bool {
    }
    let ok = hooked.is_ok();
    hooks.push((method, hooked));
+   drop(hooks);
+   if !ok {
+      cannot_draw("Sunbird can't hook how Discord clears its window.");
+   }
    ok
 }
 
@@ -331,6 +351,7 @@ fn hook(context: usize) -> bool {
 /// `renderer` is the `DirectXRenderer` about to draw on this thread.
 pub unsafe fn arm(renderer: usize, found: &ThemeBackground) -> bool {
    let Some(clear) = found.directx else {
+      cannot_draw("Sunbird can't find how this Discord build clears its window.");
       return false;
    };
    if !window::takes_background(renderer) {
@@ -360,6 +381,7 @@ pub fn disarm() {
       log::warn!(
          "theme shader: GPUI's draws stopped clearing through the hook, no background drawn"
       );
+      cannot_draw("Discord stopped clearing its window through Sunbird's hook.");
    }
 }
 
@@ -426,8 +448,30 @@ unsafe extern "system" fn clear_detour<const N: usize>(
    }));
    match drawn {
       Ok(Ok(())) => DRAWN.set(true),
-      Ok(Err(err)) => fail(job.generation, &err),
+      Ok(Err(Stop::Failed(err))) => fail(job.generation, &err),
+      Ok(Err(Stop::Hung)) => hung(job.generation),
       Err(_) => fail(job.generation, "drawing panicked"),
+   }
+}
+
+/// Why a draw stopped.
+#[derive(Debug)]
+enum Stop {
+   /// The shader can't draw: it is logged and the opaque clear stays.
+   Failed(String),
+   /// The device was lost under the shader, as its own doing.
+   Hung,
+}
+
+impl From<String> for Stop {
+   fn from(err: String) -> Self {
+      Self::Failed(err)
+   }
+}
+
+impl From<&str> for Stop {
+   fn from(err: &str) -> Self {
+      Self::Failed(err.to_owned())
    }
 }
 
@@ -1106,7 +1150,7 @@ struct Objects {
 /// # Safety
 ///
 /// `c` is GPUI's live device context, on the render thread.
-unsafe fn objects(c: Obj, generation: u64, bytecode: &Bytecode) -> Result<Objects, String> {
+unsafe fn objects(c: Obj, generation: u64, bytecode: &Bytecode) -> Result<Objects, Stop> {
    let mut slot = PIPELINE.lock().unwrap_or_else(PoisonError::into_inner);
    let mut device = std::ptr::null_mut();
    // SAFETY: `c` is live; `GetDevice` adds a reference that either moves into
@@ -1115,7 +1159,7 @@ unsafe fn objects(c: Obj, generation: u64, bytecode: &Bytecode) -> Result<Object
       method::<unsafe extern "system" fn(Obj, *mut Obj)>(c, ctx::GET_DEVICE)(c, &raw mut device);
    }
    if device.is_null() {
-      return Err("the context has no device".to_owned());
+      return Err("the context has no device".into());
    }
    let current = slot
       .as_ref()
@@ -1125,7 +1169,18 @@ unsafe fn objects(c: Obj, generation: u64, bytecode: &Bytecode) -> Result<Object
       unsafe { release(device) };
    } else {
       if let Some(old) = slot.take() {
+         // SAFETY: the pipeline still holds its reference to its device.
+         let reason = unsafe { removed_reason(old.device as Obj) };
+         // Only a device Windows removed was lost; another one alone may be
+         // another window's.
+         let lost = old.device != device.addr() && old.generation == generation && reason != 0;
+         let hung = lost && reason == DEVICE_HUNG;
          old.release();
+         if lost && (hung || lost_again(generation)) {
+            // SAFETY: the reference `GetDevice` added.
+            unsafe { release(device) };
+            return Err(Stop::Hung);
+         }
       }
       // SAFETY: `device` is live and its reference moves into the pipeline.
       *slot = Some(unsafe { build(device, generation, bytecode) }?);
@@ -1150,6 +1205,30 @@ unsafe fn objects(c: Obj, generation: u64, bytecode: &Bytecode) -> Result<Object
    Ok(objects)
 }
 
+/// Why `device` was removed, 0 while it wasn't.
+///
+/// # Safety
+///
+/// `device` is a live `ID3D11Device` reference.
+unsafe fn removed_reason(device: Obj) -> i32 {
+   // SAFETY: `device` is live.
+   unsafe {
+      method::<unsafe extern "system" fn(Obj) -> i32>(device, dev::GET_DEVICE_REMOVED_REASON)(
+         device,
+      )
+   }
+}
+
+/// Notes that the device was lost while `generation` drew, saying whether it
+/// already was a little before.
+fn lost_again(generation: u64) -> bool {
+   static LAST: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+   let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+   let again = last.is_some_and(|(lost, at)| lost == generation && at.elapsed() < LOSS_WINDOW);
+   *last = Some((generation, Instant::now()));
+   again
+}
+
 /// Draws the background into `view`.
 ///
 /// # Safety
@@ -1166,7 +1245,7 @@ unsafe fn draw(
    renderer: usize,
    job: &Job,
    bytecode: &Bytecode,
-) -> Result<(), String> {
+) -> Result<(), Stop> {
    // SAFETY: `view` is live.
    let (width, height) = unsafe { view_size(view) }.ok_or("the cleared target has no 2D size")?;
    // SAFETY: forwarded from the caller.

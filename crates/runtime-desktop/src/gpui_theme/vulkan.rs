@@ -59,6 +59,7 @@ use crate::gpui_theme::{
    background::imp::{
       Job,
       Program,
+      cannot_draw,
       fail,
       job,
    },
@@ -1262,6 +1263,9 @@ thread_local! {
    static ARMED: Cell<bool> = const { Cell::new(false) };
    /// Whether a background was drawn on this thread since last asked.
    static DRAWN: Cell<bool> = const { Cell::new(false) };
+   /// Whether an armed draw began a pass into another swapchain than the
+   /// window's, so it drew a popout and missed nothing.
+   static ELSEWHERE: Cell<bool> = const { Cell::new(false) };
    /// The viewport and scissor an armed draw last set, with the command
    /// buffer: what wgpu set for the window pass, which `state` changes.
    static VIEWPORT: Cell<Option<(usize, Viewport)>> = const { Cell::new(None) };
@@ -2327,6 +2331,9 @@ unsafe extern "system" fn begin_render_pass(
    };
    let target = match (&seen, armed) {
       (Some(seen), Some(begin_info)) if !seen.window => {
+         if seen.swapchain.is_some() {
+            ELSEWHERE.set(true);
+         }
          note(seen, begin_info);
          None
       },
@@ -4055,25 +4062,24 @@ fn next_frame() -> u64 {
 /// renderer nor what was located, since the layer sees the window pass
 /// itself.
 pub unsafe fn arm(_renderer: usize, _found: &ThemeBackground) -> bool {
-   static TOLD: AtomicBool = AtomicBool::new(false);
    next_frame();
    if !LOADED.load(Ordering::Acquire) {
-      if !TOLD.swap(true, Ordering::Relaxed) {
-         log::warn!(
-            "theme shader: the Vulkan layer isn't loaded (OpenGL renderer, an old Vulkan loader \
-             or SUNBIRD_VULKAN_LAYER=0), no background drawn"
-         );
-      }
+      cannot_draw(
+         "Sunbird's Vulkan layer didn't load: Discord may be drawing with OpenGL, the Vulkan \
+          loader may be too old, or SUNBIRD_VULKAN_LAYER is 0.",
+      );
       return false;
    }
+   ELSEWHERE.set(false);
    ARMED.set(true);
    true
 }
 
 /// Ends the draw [`arm`] marked, noting when no window pass went through the
-/// layer.
+/// layer. Draws of a popout don't count.
 pub fn disarm() {
    if ARMED.replace(false)
+      && !ELSEWHERE.replace(false)
       && MISSED.fetch_add(1, Ordering::Relaxed) == MISSED_LIMIT
       && !TOLD_MISSED.swap(true, Ordering::Relaxed)
    {
@@ -4095,6 +4101,7 @@ pub fn disarm() {
           swapchains {swapchains:?}, {images} images, {views} views, {framebuffers} \
           framebuffers), no background drawn"
       );
+      cannot_draw("Sunbird's Vulkan layer can't find the pass that draws Discord's window.");
    }
 }
 
