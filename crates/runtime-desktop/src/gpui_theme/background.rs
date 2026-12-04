@@ -1,15 +1,17 @@
 //! Theme background shaders (`@shader background { ... }`), drawn behind
-//! GPUI's whole scene. Windows only for now: the WGSL goes through naga to
-//! HLSL and D3D11, where GPUI's renderer draws.
+//! GPUI's whole scene, on Windows and Linux. The WGSL goes through naga to
+//! HLSL for D3D11 on Windows and to SPIR-V for Vulkan on Linux, where GPUI's
+//! renderer draws.
 //!
-//! GPUI clears the back buffer before it draws a frame. While a theme has a
-//! background shader, the renderer draw hook marks its thread, and
-//! [`d3d11`](super::d3d11) makes the window's clear opaque in the theme's
-//! base color and replaces it with the shader, so the UI lands on top. Themes
-//! let it show through translucent background tokens. Where the shader
-//! returns an alpha below 1 the desktop shows through Discord, blurred with
-//! `@backdrop blur`. A shader that fails to compile or draw leaves the opaque
-//! clear alone, so a broken theme never shows the desktop.
+//! GPUI clears its target before it draws a frame. While a theme has a
+//! background shader, the renderer draw hook marks its thread, and the GPU
+//! side ([`d3d11`](super::d3d11) or [`vulkan`](super::vulkan)) makes the
+//! window's clear opaque in the theme's base color and replaces it with the
+//! shader, so the UI lands on top. Themes let it show through translucent
+//! background tokens. On Windows, where the shader returns an alpha below 1
+//! the desktop shows through Discord, blurred with `@backdrop blur`. A shader
+//! that fails to compile or draw leaves the opaque clear alone, so a broken
+//! theme never shows the desktop.
 
 use phoenix_themes::Color;
 
@@ -24,14 +26,14 @@ pub fn fallback_color(color: Color) -> [f32; 4] {
    ]
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use imp::{
    Frame,
    install,
    set,
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) mod imp {
    use std::{
       cell::Cell,
@@ -61,15 +63,20 @@ pub(super) mod imp {
       ShaderSource,
    };
 
+   #[cfg(target_os = "linux")]
+   use crate::gpui_theme::vulkan as gpu;
+   #[cfg(windows)]
+   use crate::gpui_theme::{
+      d3d11 as gpu,
+      window,
+   };
    use crate::{
       gpui_theme::{
-         d3d11,
          events,
          shader::{
             self,
             Bytecode,
          },
-         window,
       },
       os::{
          DesktopOs,
@@ -108,6 +115,7 @@ pub(super) mod imp {
    static READY: AtomicBool = AtomicBool::new(false);
    /// Whether that theme asks for `@backdrop blur`. Only changed under the
    /// `SHARED` lock, with the theme it comes from.
+   #[cfg(windows)]
    static BLUR: AtomicBool = AtomicBool::new(false);
    static PUMPING: AtomicBool = AtomicBool::new(false);
    /// What Phoenix's damage switch held before a shader turned it off.
@@ -118,6 +126,7 @@ pub(super) mod imp {
    /// About 60 frames a second while Discord has focus.
    const FOCUSED_FRAME: Duration = Duration::from_millis(16);
    /// And 20 while it doesn't.
+   #[cfg(windows)]
    const UNFOCUSED_FRAME: Duration = Duration::from_millis(50);
    /// Where an `Rc`'s value starts, after its strong and weak counts.
    const RC_VALUE: usize = 2 * size_of::<usize>();
@@ -138,6 +147,8 @@ pub(super) mod imp {
       match crate::located::THEME_BACKGROUND.get(ix) {
          Ok(found) => {
             let _ = FOUND.set(found);
+            #[cfg(target_os = "linux")]
+            gpu::enable();
          },
          Err(err) => log::warn!("theme shader: backgrounds disabled: {err}"),
       }
@@ -148,7 +159,12 @@ pub(super) mod imp {
    /// `backdrop` what shows where it is transparent.
    pub fn set(source: Option<&ShaderSource>, fallback: [f32; 4], backdrop: Backdrop) {
       let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+      #[cfg(windows)]
       BLUR.store(backdrop == Backdrop::Blur, Ordering::Release);
+      #[cfg(not(windows))]
+      if backdrop == Backdrop::Blur {
+         log::info!("theme shader: @backdrop blur only blurs on Windows");
+      }
       if let Some(current) = shared.as_mut()
          && current.source.as_ref() == source
       {
@@ -186,10 +202,7 @@ pub(super) mod imp {
    }
 
    fn build(generation: u64, source: &ShaderSource) {
-      let built = std::panic::catch_unwind(|| {
-         let hlsl = shader::translate(source).map_err(|err| err.to_string())?;
-         shader::compile(&hlsl)
-      });
+      let built = std::panic::catch_unwind(|| shader::build(source));
       let program = match built {
          Ok(Ok(bytecode)) => Program::Ready(Arc::new(bytecode)),
          Ok(Err(err)) => {
@@ -256,16 +269,12 @@ pub(super) mod imp {
    }
 
    impl Frame {
-      /// Arms the clear hook for this draw of `renderer`, unless it draws a
-      /// popup or runs inside another draw, into a texture the window draw
-      /// then shows. A damage rectangle left from before damage tracking was
-      /// turned off would have GPUI redraw only that rectangle and leave the
-      /// rest of an animated background behind, so an armed draw drops it
-      /// and redraws everything.
+      /// Arms the clear hook for this draw of `renderer`, unless it runs
+      /// inside another draw, into a texture the window draw then shows.
       ///
       /// # Safety
       ///
-      /// `renderer` is the `DirectXRenderer` about to draw on this thread.
+      /// `renderer` is GPUI's renderer about to draw on this thread.
       #[must_use]
       pub unsafe fn enter(renderer: usize) -> Self {
          // The one value that leaves, so its drop undoes this count once.
@@ -275,19 +284,14 @@ pub(super) mod imp {
             return frame;
          };
          let active = ACTIVE.load(Ordering::Acquire);
+         #[cfg(windows)]
          window::sync_blur(renderer, active && BLUR.load(Ordering::Acquire));
          if !active {
-            d3d11::drop_pipeline();
+            gpu::drop_pipeline();
             return frame;
          }
-         if !window::takes_background(renderer) || !d3d11::arm(renderer, found) {
-            return frame;
-         }
-         // SAFETY: the tag is an aligned `u32` of the renderer this thread
-         // has exclusive use of during its draw, at the offset the locator
-         // read from `draw`'s own test; 0 is `None`.
-         unsafe { std::ptr::with_exposed_provenance_mut::<u32>(renderer + found.damage).write(0) };
-         frame.armed = true;
+         // SAFETY: forwarded from the caller.
+         frame.armed = unsafe { gpu::arm(renderer, found) };
          frame
       }
    }
@@ -296,7 +300,7 @@ pub(super) mod imp {
       fn drop(&mut self) {
          DEPTH.set(DEPTH.get() - 1);
          if self.armed {
-            d3d11::disarm();
+            gpu::disarm();
          }
       }
    }
@@ -385,10 +389,10 @@ pub(super) mod imp {
       let entry = PRESENT.load(Ordering::Acquire);
       // SAFETY: sunhook stores the original's entry before the jump goes in.
       let orig = unsafe { std::mem::transmute::<*mut c_void, PresentFn>(entry) };
-      let _ = d3d11::take_drawn();
+      let _ = gpu::take_drawn();
       // SAFETY: forwarding `&self`.
       unsafe { orig(window) };
-      if !d3d11::take_drawn() || !READY.load(Ordering::Acquire) {
+      if !gpu::take_drawn() || !READY.load(Ordering::Acquire) {
          return;
       }
       let Some(found) = FOUND.get() else {
@@ -408,11 +412,12 @@ pub(super) mod imp {
    /// counts that hold it and a value that is a `bool`.
    fn needs_present(window: usize, offset: usize) -> Option<usize> {
       let word = |bytes: &[u8]| Some(usize::from_ne_bytes(bytes.try_into().ok()?));
-      let rc = d3d11::read_word(window.checked_add(offset)?)?;
+      let slot = window.checked_add(offset)?;
+      let rc = word(&Os::read_memory(slot, size_of::<usize>())?)?;
       if rc == 0 || !rc.is_multiple_of(align_of::<usize>()) {
          return None;
       }
-      let rc_box = phoenix_hook::x86::read_memory(rc, RC_VALUE + 1)?;
+      let rc_box = Os::read_memory(rc, RC_VALUE + 1)?;
       let (counts, value) = rc_box.split_at_checked(RC_VALUE)?;
       let (strong, weak) = counts.split_at_checked(size_of::<usize>())?;
       // The window holds it, and every `Rc` keeps one weak count.
@@ -421,8 +426,8 @@ pub(super) mod imp {
    }
 
    /// An animated background needs frames of its own. Each one presents the
-   /// last scene again through `needs_present` and a repaint, which costs
-   /// the draw alone.
+   /// last scene again through `needs_present` and a frame request, which
+   /// costs the draw alone.
    fn start_pump() {
       // READY was set before: see the frame thread's fence.
       std::sync::atomic::fence(Ordering::SeqCst);
@@ -442,8 +447,11 @@ pub(super) mod imp {
                      return;
                   }
                }
-               Os::force_redraw(0);
+               Os::request_frames();
+               #[cfg(windows)]
                let wait = if window::focused().is_some() { FOCUSED_FRAME } else { UNFOCUSED_FRAME };
+               #[cfg(not(windows))]
+               let wait = FOCUSED_FRAME;
                std::thread::sleep(wait);
             }
          });
@@ -454,7 +462,7 @@ pub(super) mod imp {
    }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set(
    source: Option<&phoenix_themes::ShaderSource>,
    _fallback: [f32; 4],
@@ -466,6 +474,6 @@ pub fn set(
    };
    static TOLD: AtomicBool = AtomicBool::new(false);
    if source.is_some() && !TOLD.swap(true, Ordering::Relaxed) {
-      log::info!("theme shader: background shaders only draw on Windows for now");
+      log::info!("theme shader: background shaders only draw on Windows and Linux for now");
    }
 }

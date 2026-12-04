@@ -38,6 +38,7 @@ use crate::gpui_theme::{
       Bytecode,
       Uniforms,
    },
+   window,
 };
 
 type Obj = *mut c_void;
@@ -297,16 +298,33 @@ fn hook(context: usize) -> bool {
 }
 
 /// Marks a draw of `renderer` on this thread, hooking d3d11's clear when it
-/// is new. Returns false when there is nothing to hook.
-pub fn arm(renderer: usize, found: &ThemeBackground) -> bool {
+/// is new. Returns false when it draws a popup or there is nothing to hook.
+/// A damage rectangle left from before damage tracking was turned off would
+/// have GPUI redraw only that rectangle and leave the rest of an animated
+/// background behind, so an armed draw drops it and redraws everything.
+///
+/// # Safety
+///
+/// `renderer` is the `DirectXRenderer` about to draw on this thread.
+pub unsafe fn arm(renderer: usize, found: &ThemeBackground) -> bool {
+   let Some(clear) = found.directx else {
+      return false;
+   };
+   if !window::takes_background(renderer) {
+      return false;
+   }
    let word = |offset: usize| read_word(renderer + offset).filter(|&word| word != 0);
-   let (Some(view), Some(context)) = (word(found.target), word(found.context)) else {
+   let (Some(view), Some(context)) = (word(clear.target), word(clear.context)) else {
       return false;
    };
    if !hook(context) {
       return false;
    }
    FRAME.set(Some(Armed { renderer, view }));
+   // SAFETY: the tag is an aligned `u32` of the renderer this thread has
+   // exclusive use of during its draw, at the offset the locator read from
+   // `draw`'s own test; 0 is `None`.
+   unsafe { std::ptr::with_exposed_provenance_mut::<u32>(renderer + clear.damage).write(0) };
    true
 }
 
@@ -761,7 +779,7 @@ unsafe fn draw(
    // Only this render thread replaces the pipeline, so its objects outlive
    // the draw below.
    drop(slot);
-   let uniforms = crate::gpui_theme::window::uniforms(renderer, width, height, job.time);
+   let uniforms = window::uniforms(renderer, width, height, job.time);
    let viewport = Viewport {
       width: width as f32,
       height: height as f32,

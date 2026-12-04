@@ -15,6 +15,18 @@ pub trait DesktopOs {
    /// state keeps the token a forced update has to carry, 0 when not found.
    fn force_redraw(validation_offset: usize);
 
+   /// Asks every visible GPUI window for a frame, which presents its last
+   /// scene again when it set `needs_present`, for an animated theme
+   /// background. Where views can't be left alone, as on Windows, they
+   /// re-render too.
+   #[cfg_attr(
+      target_os = "macos",
+      expect(dead_code, reason = "theme backgrounds don't draw on macOS")
+   )]
+   fn request_frames() {
+      Self::force_redraw(0);
+   }
+
    /// The calling thread's id as the OS and debuggers show it.
    #[cfg_attr(
       not(any(x86_desktop, target_os = "macos", windows)),
@@ -664,10 +676,14 @@ mod linux {
       }
 
       fn force_redraw(_validation_offset: usize) {
+         FORCE_UNTIL.store(now_ms() + FORCE_MS, Ordering::Release);
+         Self::request_frames();
+      }
+
+      fn request_frames() {
          let Some(frame) = FRAME.get() else {
             return;
          };
-         FORCE_UNTIL.store(now_ms() + FORCE_MS, Ordering::Release);
          let windows = WINDOWS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

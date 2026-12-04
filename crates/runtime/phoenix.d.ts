@@ -1103,11 +1103,13 @@ declare namespace Phoenix {
   /// in a `.theme.css` or `.theme.json` file. Unloading the plugin that applied one brings back
   /// Discord's colors.
   ///
-  /// On x86-64 Windows a theme can also draw `@shader background { ... }` (`shaders.background` in
-  /// JSON): WGSL with one `@fragment` function returning `@location(0) vec4f`, drawn behind the
-  /// whole window every frame. It reads `sunbird.resolution`, `sunbird.mouse` (physical pixels
-  /// from the top left, like `@builtin(position)`), `sunbird.time` in seconds, `sunbird.scale`,
-  /// `sunbird.focused` and `sunbird.mouse_down`. It also sees what happens in Discord, as seconds
+  /// On x86-64 Windows and Linux with Vulkan a theme can also draw `@shader background { ... }`
+  /// (`shaders.background` in JSON): WGSL with one `@fragment` function returning
+  /// `@location(0) vec4f`, drawn behind the whole window every frame. It reads
+  /// `sunbird.resolution`, `sunbird.mouse` (physical pixels from the top left, like
+  /// `@builtin(position)`), `sunbird.time` in seconds, `sunbird.scale`, `sunbird.focused` and
+  /// `sunbird.mouse_down`; on Linux the mouse stays at the center, the scale at 1 and the window
+  /// counts as focused. It also sees what happens in Discord, as seconds
   /// since it last happened (1e6 when it hasn't): `sunbird.message` from someone else in any
   /// channel you receive, `sunbird.mention` (you or @everyone), `sunbird.dm`, `sunbird.sent` by
   /// you and `sunbird.typing` by someone else. `sunbird.in_voice` is 1 while you are in a voice
@@ -1115,9 +1117,10 @@ declare namespace Phoenix {
   /// `sunbird.messages` counts messages from others (wrapping at 65536). Translucent background
   /// colors let it show. Settings and other modals use the same colors, so when `--bg-primary` or `--bg-secondary`
   /// is under 90% opaque the screen behind them is covered with `--bg-tertiary` at 96%, unless the
-  /// theme sets `--background-scrim`. Where the shader returns an alpha below 1 the desktop
-  /// shows through the window, blurred when the header has `@backdrop blur` (`"backdrop": "blur"`
-  /// in JSON). A shader that fails to compile or draw is logged and leaves an opaque background.
+  /// theme sets `--background-scrim`. On Windows, where the shader returns an alpha below 1 the
+  /// desktop shows through the window, blurred when the header has `@backdrop blur`
+  /// (`"backdrop": "blur"` in JSON). A shader that fails to compile or draw is logged and leaves
+  /// an opaque background.
   interface Themes {
     /// Whether this Discord build's renderer could be themed.
     supported(): boolean;

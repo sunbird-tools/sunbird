@@ -183,6 +183,9 @@ mod abi {
       // SAFETY: `a1` (`rsi` or `x1`) is `&Scene`; `_guard` restores radii on
       // exit.
       let _guard = unsafe { super::scale_scene_radii(a1) };
+      // SAFETY: `a0` (`rdi` or `x0`) is the renderer about to draw on this
+      // thread.
+      let _frame = unsafe { crate::gpui_theme::background::Frame::enter(a0) };
       // SAFETY: forwarding all six register arguments to `orig`.
       unsafe { orig(a0, a1, a2, a3, a4, a5) }
    }

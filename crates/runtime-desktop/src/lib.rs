@@ -319,6 +319,13 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   // SAFETY: `prepare` runs from the library constructor, before Discord's
+   // `main` and before Sunbird starts a thread, so nothing else reads the
+   // environment yet.
+   #[cfg(target_os = "linux")]
+   unsafe {
+      gpui_theme::register_vulkan_layer(home);
+   }
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
@@ -1062,9 +1069,9 @@ impl Platform for Desktop {
    }
 
    fn gateway_event<'a>(&self, name: &str, data: &dyn Fn() -> Option<&'a str>) {
-      #[cfg(windows)]
+      #[cfg(any(windows, target_os = "linux"))]
       gpui_theme::events::record(name, data);
-      #[cfg(not(windows))]
+      #[cfg(not(any(windows, target_os = "linux")))]
       let _ = (name, data);
    }
 

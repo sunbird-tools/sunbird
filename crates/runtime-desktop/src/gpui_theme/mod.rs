@@ -5,8 +5,8 @@
 //! `SemanticColors` table). This module keeps the `gpui::Scene` draw hook
 //! for scaling corner radii and repairing split quad masks when a theme sets
 //! `--radius-scale`. Geometry is restored around `draw` so re-presented scenes
-//! never compound-scale. On Windows the same hook marks the draw a theme's
-//! `@shader background` is drawn under ([`background`]).
+//! never compound-scale. On Windows and Linux the same hook marks the draw a
+//! theme's `@shader background` is drawn under ([`background`]).
 
 use std::path::{
    Path,
@@ -16,22 +16,23 @@ use std::path::{
 use phoenix_hook::image::Image;
 
 pub mod background;
-#[cfg(windows)]
-mod d3d11;
-#[cfg(windows)]
-pub mod events;
+#[cfg(windows)] mod d3d11;
+#[cfg(any(windows, target_os = "linux"))] pub mod events;
 mod geometry;
+#[cfg(target_os = "linux")] pub mod input;
 mod radius;
-#[cfg(windows)]
-mod shader;
-#[cfg(windows)]
-mod window;
+#[cfg(any(windows, target_os = "linux"))] mod shader;
+#[cfg(target_os = "linux")] mod vulkan;
+#[cfg(windows)] mod window;
+
+#[cfg(target_os = "linux")]
+pub use vulkan::register as register_vulkan_layer;
 
 /// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`,
-/// and on Windows locates what background shaders draw with.
+/// and on Windows and Linux locates what background shaders draw with.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    radius::install(image, ix);
-   #[cfg(windows)]
+   #[cfg(any(windows, target_os = "linux"))]
    background::install(ix);
 }
 

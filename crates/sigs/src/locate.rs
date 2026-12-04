@@ -975,16 +975,22 @@ pub const LOCATORS: &[Locator] = &[
       name:     "theme background",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
-            return Ok("Windows only".to_owned());
+         // macOS draws backgrounds with Metal and locates nothing for them.
+         if ix.image.format == phoenix_hook::image::Format::MachO {
+            return Ok("not on macOS".to_owned());
+         }
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
          }
          let found = mana_theme::theme_background(ix)?;
+         let directx = found.directx.map_or_else(String::new, |clear| {
+            format!(
+               "damage +{:#x}, target +{:#x}, context +{:#x}, ",
+               clear.damage, clear.target, clear.context
+            )
+         });
          Ok(format!(
-            "damage +{:#x}, target +{:#x}, context +{:#x}, damage switch {:#x}, present {}, \
-             needs_present +{:#x}",
-            found.damage,
-            found.target,
-            found.context,
+            "{directx}damage switch {:#x}, present {}, needs_present +{:#x}",
             found.damage_switch,
             hookable(ix, found.present)?,
             found.needs_present

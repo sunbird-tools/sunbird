@@ -1,20 +1,23 @@
-//! Turns a theme's WGSL background shader into D3D11 bytecode: naga parses
-//! and validates it and writes HLSL, then `d3dcompiler_47` (which Discord
-//! itself loads from System32) compiles that.
+//! Turns a theme's WGSL background shader into what the GPU draws: naga
+//! parses and validates it, then on Windows writes HLSL that
+//! `d3dcompiler_47` (which Discord itself loads from System32) compiles to
+//! D3D11 bytecode, and on Linux writes SPIR-V for Vulkan.
 
 use std::{
    error::Error,
-   ffi::{
-      CString,
-      c_void,
-   },
+   ffi::CString,
    fmt::{
       self,
       Write as _,
    },
+};
+#[cfg(windows)]
+use std::{
+   ffi::c_void,
    sync::OnceLock,
 };
 
+#[cfg(windows)] use naga::back::hlsl;
 use naga::{
    Binding,
    Module,
@@ -23,9 +26,9 @@ use naga::{
    ShaderStage,
    TypeInner,
    VectorSize,
-   back::hlsl,
    valid::{
       Capabilities,
+      ModuleInfo,
       ValidationFlags,
       Validator,
    },
@@ -66,8 +69,28 @@ const VERTEX_ENTRY: &str = "sunbird_fullscreen";
 /// Big enough for any hand-written effect, small enough that a broken theme
 /// can't stall the compiler thread for long.
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
+/// Where `sunbird` is bound in the theme's WGSL.
+const SUNBIRD_BINDING: ResourceBinding = ResourceBinding {
+   group:   0,
+   binding: 0,
+};
+/// The global [`PRELUDE`] declares.
+const SUNBIRD_GLOBAL: &str = "sunbird";
+/// Clamps every index the theme computes into what it indexes: SPIR-V
+/// leaves an access out of bounds undefined, and HLSL's writer already
+/// restricts indexing.
+#[cfg(any(target_os = "linux", test))]
+const CLAMPED: naga::proc::BoundsCheckPolicies = {
+   use naga::proc::BoundsCheckPolicy::Restrict;
+   naga::proc::BoundsCheckPolicies {
+      index:         Restrict,
+      buffer:        Restrict,
+      image_load:    Restrict,
+      binding_array: Restrict,
+   }
+};
 
-/// The `sunbird` uniform block, laid out as WGSL and HLSL both pack it.
+/// The `sunbird` block, laid out as WGSL, HLSL and SPIR-V all pack it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Uniforms {
@@ -81,10 +104,16 @@ pub struct Uniforms {
 }
 
 /// Vertex and pixel shader bytecode for `ID3D11Device`.
+#[cfg(windows)]
 pub struct Bytecode {
    pub vertex: Vec<u8>,
    pub pixel:  Vec<u8>,
 }
+
+/// One SPIR-V module holding both stages, `sunbird` read from push
+/// constants.
+#[cfg(target_os = "linux")]
+pub type Bytecode = Spirv;
 
 /// The most operators a statement chains along one path of its expression.
 /// naga, and FXC after it, recurse once for each, and naga only limits how
@@ -335,16 +364,29 @@ impl fmt::Display for ShaderError {
    }
 }
 
-/// HLSL for one background shader, with the entry point names naga gave.
-pub struct Hlsl {
-   pub vertex:       String,
-   pub vertex_entry: String,
-   pub pixel:        String,
-   pub pixel_entry:  String,
+/// Builds what this OS draws `source` with.
+#[cfg(windows)]
+pub fn build(source: &ShaderSource) -> Result<Bytecode, String> {
+   let hlsl = translate(source).map_err(|err| err.to_string())?;
+   compile(&hlsl)
 }
 
-/// Parses, validates and translates `source` to HLSL for shader model 5.0.
-pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
+/// Builds what this OS draws `source` with.
+#[cfg(target_os = "linux")]
+pub fn build(source: &ShaderSource) -> Result<Bytecode, String> {
+   spirv(source).map_err(|err| err.to_string())
+}
+
+/// A theme's shader, parsed, validated and checked against what the draw
+/// feeds it.
+struct Checked {
+   module:   Module,
+   /// The `@fragment` entry point's name.
+   fragment: String,
+}
+
+/// Parses and validates `source` with [`PRELUDE`] and checks its interface.
+fn check(source: &ShaderSource) -> Result<(Checked, ModuleInfo), ShaderError> {
    if source.code.len() > MAX_SOURCE_BYTES {
       return Err(ShaderError::plain(format!(
          "the shader is {} bytes, over the {MAX_SOURCE_BYTES} byte limit",
@@ -384,7 +426,22 @@ pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
          place.error(err.location(&full), message)
       })?;
    let fragment = check_interface(&module)?;
+   Ok((Checked { module, fragment }, info))
+}
 
+/// HLSL for one background shader, with the entry point names naga gave.
+#[cfg(windows)]
+pub struct Hlsl {
+   pub vertex:       String,
+   pub vertex_entry: String,
+   pub pixel:        String,
+   pub pixel_entry:  String,
+}
+
+/// Parses, validates and translates `source` to HLSL for shader model 5.0.
+#[cfg(windows)]
+pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
+   let (Checked { module, fragment }, info) = check(source)?;
    let options = hlsl::Options {
       shader_model: hlsl::ShaderModel::V5_0,
       ..hlsl::Options::default()
@@ -416,6 +473,59 @@ pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
       vertex_entry,
       pixel,
       pixel_entry,
+   })
+}
+
+/// A SPIR-V module with both entry points.
+#[cfg(any(target_os = "linux", test))]
+pub struct Spirv {
+   pub words:          Vec<u32>,
+   pub vertex_entry:   CString,
+   pub fragment_entry: CString,
+}
+
+/// Parses, validates and translates `source` to SPIR-V 1.0. `sunbird` moves
+/// to push constants, so a draw sets it with one command and binds no
+/// buffer. Y isn't flipped: wgpu draws with a flipped viewport, which the
+/// fullscreen triangle covers either way, and `@builtin(position)` already
+/// counts from the top left.
+#[cfg(any(target_os = "linux", test))]
+pub fn spirv(source: &ShaderSource) -> Result<Spirv, ShaderError> {
+   use naga::{
+      AddressSpace,
+      back::spv,
+   };
+   let (
+      Checked {
+         mut module,
+         fragment,
+      },
+      _,
+   ) = check(source)?;
+   for (_, var) in module.global_variables.iter_mut() {
+      if var.binding == Some(SUNBIRD_BINDING) {
+         var.space = AddressSpace::Immediate;
+         var.binding = None;
+      }
+   }
+   let info = Validator::new(ValidationFlags::all(), Capabilities::IMMEDIATES)
+      .validate(&module)
+      .map_err(|err| ShaderError::plain(format!("moving `sunbird` to push constants: {err}")))?;
+   let options = spv::Options {
+      lang_version: (1, 0),
+      flags: spv::WriterFlags::empty(),
+      bounds_check_policies: CLAMPED,
+      ..spv::Options::default()
+   };
+   let words = spv::write_vec(&module, &info, &options, None)
+      .map_err(|err| ShaderError::plain(format!("writing SPIR-V: {err}")))?;
+   let name = |name: &str| {
+      CString::new(name).map_err(|_| ShaderError::plain("an entry point name holds a NUL"))
+   };
+   Ok(Spirv {
+      words,
+      vertex_entry: name(VERTEX_ENTRY)?,
+      fragment_entry: name(&fragment)?,
    })
 }
 
@@ -472,13 +582,10 @@ fn check_interface(module: &Module) -> Result<String, ShaderError> {
          entry.name
       )));
    }
-   let ours = ResourceBinding {
-      group:   0,
-      binding: 0,
-   };
    if let Some(other) = module.global_variables.iter().find(|(_, var)| {
-      var.binding
-         .is_some_and(|binding| binding != ours || var.name.as_deref() != Some("sunbird"))
+      var.binding.is_some_and(|binding| {
+         binding != SUNBIRD_BINDING || var.name.as_deref() != Some(SUNBIRD_GLOBAL)
+      })
    }) {
       return Err(ShaderError::plain(format!(
          "{} is bound to a resource, but background shaders only get `sunbird`",
@@ -525,6 +632,7 @@ impl Placer {
 }
 
 /// Compiles both stages of `hlsl` with `D3DCompile`.
+#[cfg(windows)]
 pub fn compile(hlsl: &Hlsl) -> Result<Bytecode, String> {
    Ok(Bytecode {
       vertex: d3d_compile(&hlsl.vertex, &hlsl.vertex_entry, "vs_5_0")?,
@@ -532,6 +640,7 @@ pub fn compile(hlsl: &Hlsl) -> Result<Bytecode, String> {
    })
 }
 
+#[cfg(windows)]
 type D3dCompileFn = unsafe extern "system" fn(
    src: *const c_void,
    len: usize,
@@ -546,12 +655,14 @@ type D3dCompileFn = unsafe extern "system" fn(
    errors: *mut *mut c_void,
 ) -> i32;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
 }
 
+#[cfg(windows)]
 fn d3d_compile_fn() -> Option<D3dCompileFn> {
    static FUNC: OnceLock<usize> = OnceLock::new();
    let addr = *FUNC.get_or_init(|| {
@@ -581,6 +692,7 @@ fn d3d_compile_fn() -> Option<D3dCompileFn> {
 }
 
 /// `ID3DBlob`: `GetBufferPointer` and `GetBufferSize` after `IUnknown`.
+#[cfg(windows)]
 fn take_blob(blob: *mut c_void) -> Vec<u8> {
    if blob.is_null() {
       return Vec::new();
@@ -605,6 +717,7 @@ fn take_blob(blob: *mut c_void) -> Vec<u8> {
    }
 }
 
+#[cfg(windows)]
 fn d3d_compile(source: &str, entry: &str, target: &str) -> Result<Vec<u8>, String> {
    const OPTIMIZATION_LEVEL3: u32 = 1 << 15;
    let compile = d3d_compile_fn().ok_or("d3dcompiler_47.dll has no D3DCompile")?;
@@ -663,6 +776,67 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 }
 ";
 
+   /// The instructions of a SPIR-V module, after its 5-word header.
+   fn instructions(words: &[u32]) -> Vec<&[u32]> {
+      let mut out = Vec::new();
+      let mut rest = &words[5..];
+      while let Some(&first) = rest.first() {
+         let count = (first >> 16) as usize;
+         assert!(count > 0 && count <= rest.len(), "malformed SPIR-V");
+         out.push(&rest[..count]);
+         rest = &rest[count..];
+      }
+      out
+   }
+
+   /// A NUL-terminated SPIR-V literal string.
+   fn literal(words: &[u32]) -> String {
+      let bytes = words
+         .iter()
+         .flat_map(|word| word.to_le_bytes())
+         .collect::<Vec<u8>>();
+      let end = bytes
+         .iter()
+         .position(|&byte| byte == 0)
+         .unwrap_or(bytes.len());
+      String::from_utf8_lossy(&bytes[..end]).into_owned()
+   }
+
+   #[test]
+   fn writes_spirv_reading_sunbird_from_push_constants() {
+      const OP_ENTRY_POINT: u32 = 15;
+      const OP_VARIABLE: u32 = 59;
+      const OP_DECORATE: u32 = 71;
+      const PUSH_CONSTANT: u32 = 9;
+      const BINDING: u32 = 33;
+      const DESCRIPTOR_SET: u32 = 34;
+      let spirv = spirv(&source(GLOW)).expect("valid shader");
+      assert_eq!(spirv.words[0], 0x0723_0203, "SPIR-V magic");
+      assert_eq!(spirv.vertex_entry.to_str(), Ok(VERTEX_ENTRY));
+      assert_eq!(spirv.fragment_entry.to_str(), Ok("main"));
+      let ops = instructions(&spirv.words);
+      let opcode = |op: &&[u32]| op[0] & 0xFFFF;
+      let mut entries = ops
+         .iter()
+         .filter(|op| opcode(op) == OP_ENTRY_POINT)
+         .map(|op| literal(&op[3..]))
+         .collect::<Vec<_>>();
+      entries.sort();
+      assert_eq!(entries, ["main", VERTEX_ENTRY]);
+      assert!(
+         ops.iter()
+            .any(|op| opcode(op) == OP_VARIABLE && op[3] == PUSH_CONSTANT),
+         "sunbird is a push constant block"
+      );
+      assert!(
+         !ops
+            .iter()
+            .any(|op| opcode(op) == OP_DECORATE && matches!(op[2], BINDING | DESCRIPTOR_SET)),
+         "nothing is bound"
+      );
+   }
+
+   #[cfg(windows)]
    #[test]
    fn compiles_a_mouse_glow_to_d3d_bytecode() {
       let hlsl = translate(&source(GLOW)).expect("valid shader");
@@ -676,7 +850,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    #[test]
    fn points_errors_at_the_theme_file() {
       let code = "\n@fragment\nfn main() -> @location(0) vec4f {\n   return vec4f(nope);\n}\n";
-      let err = translate(&source(code)).err().expect("unknown identifier");
+      let err = check(&source(code)).err().expect("unknown identifier");
       assert_eq!(err.line, Some(13), "{err}");
       assert!(err.message.contains("nope"), "{err}");
    }
@@ -690,10 +864,10 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
          ))
       };
       let passes = |source: &ShaderSource, what: &str| {
-         translate(source).expect(what);
+         check(source).expect(what);
       };
       let refused = |source: &ShaderSource, expected: &str| {
-         let err = translate(source).err().expect("refused");
+         let err = check(source).err().expect("refused");
          assert!(err.to_string().contains(expected), "{err}");
       };
       refused(
@@ -788,9 +962,31 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
          ),
       ];
       for (code, expected) in cases {
-         let err = translate(&source(code)).err().expect(code);
+         let err = check(&source(code)).err().expect(code);
          assert!(err.to_string().contains(expected), "{code}: {err}");
       }
+   }
+
+   /// A shader indexing an array with what it computes.
+   const DYNAMIC_INDEX: &str = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   var colors = array<vec4f, 3>(vec4f(1.0), vec4f(0.5), vec4f(0.0));
+   return colors[u32(pos.x)];
+}
+";
+
+   #[test]
+   fn clamps_computed_indices_on_spirv() {
+      const OP_EXT_INST: u32 = 12;
+      const UMIN: u32 = 38;
+      let spirv = spirv(&source(DYNAMIC_INDEX)).expect("valid shader");
+      assert!(
+         instructions(&spirv.words)
+            .iter()
+            .any(|op| op[0] & 0xFFFF == OP_EXT_INST && op[4] == UMIN),
+         "the index goes through UMin"
+      );
    }
 
    #[test]
@@ -850,7 +1046,8 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    return vec4f(ping, call, fresh + sunbird.typing + sunbird.voice_changed, 1.0);
 }
 ";
-      let hlsl = translate(&source(code)).expect("translates");
-      compile(&hlsl).expect("compiles");
+      #[cfg(windows)]
+      compile(&translate(&source(code)).expect("translates")).expect("compiles");
+      spirv(&source(code)).expect("writes SPIR-V");
    }
 }
