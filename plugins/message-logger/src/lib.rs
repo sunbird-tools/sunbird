@@ -31,6 +31,7 @@ use sunbird::plugin::{
       current_user,
       defer,
       now,
+      running_on,
       sleep,
    },
    log::{
@@ -48,7 +49,10 @@ use sunbird::plugin::{
       SwitchSpec,
    },
    storage,
-   types::Snowflake,
+   types::{
+      Platform,
+      Snowflake,
+   },
    ui::{
       Decorator,
       Piece,
@@ -244,6 +248,13 @@ fn excluded_id(list: &str, id: Option<u64>) -> bool {
       list.split(|c: char| c == ',' || c.is_ascii_whitespace())
          .any(|value| value == id)
    })
+}
+
+fn desktop() -> bool {
+   matches!(
+      running_on(),
+      Platform::Windows | Platform::Linux | Platform::Macos
+   )
 }
 
 fn excluded(
@@ -588,16 +599,27 @@ fn history_text(entry: &Entry) -> String {
 
 fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
    let options = Options::load();
+   // Desktop draws the deleted mark on rows Phoenix loaded from its cache,
+   // which never passed through this plugin, so it keeps those without an
+   // author.
+   let desktop = desktop();
    let history = STATE.with_borrow_mut(|state| {
-      let entry = state.seen.get_mut(&id)?;
-      let channel = channel.or(entry.channel);
-      let guild = guild.or(entry.guild);
-      if entry.author.is_none()
-         || own(&options, entry.author, state.account)
-         || excluded(&options, entry.author, channel, guild, entry.bot)
-      {
+      let (author, bot, channel, guild) = match state.seen.get(&id) {
+         Some(entry) => {
+            (
+               entry.author,
+               entry.bot,
+               channel.or(entry.channel),
+               guild.or(entry.guild),
+            )
+         },
+         None if desktop => (None, false, channel, guild),
+         None => return None,
+      };
+      if own(&options, author, state.account) || excluded(&options, author, channel, guild, bot) {
          return None;
       }
+      let entry = state.slot(id);
       entry.channel = channel;
       entry.guild = guild;
       entry.deleted_at.get_or_insert_with(now);
@@ -620,6 +642,28 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
       });
    }
    true
+}
+
+/// Takes back a deleted mark when a delete this client started did not reach
+/// the server.
+fn unmark_deleted(id: u64) {
+   let unmarked = STATE.with_borrow_mut(|state| {
+      state
+         .seen
+         .get_mut(&id)
+         .is_some_and(|entry| entry.deleted_at.take().is_some())
+   });
+   if !unmarked {
+      return;
+   }
+   for decorator in [&HISTORY, &DELETED] {
+      decorator.with_borrow(|decorator| {
+         if let Some(decorator) = decorator.as_ref() {
+            decorator.invalidate(Some(id));
+         }
+      });
+   }
+   save();
 }
 
 fn clear_saved() {
@@ -755,7 +799,7 @@ struct MessageLogger;
 #[sunbird_sdk::plugin(
    grants: [rewrite, discord_write],
    description: "Keeps deleted messages and edit history",
-   version: "0.4.5",
+   version: "0.4.6",
    author: "amaanq",
    tags: Hook,
    settings: Options,
@@ -1103,24 +1147,47 @@ impl Plugin for MessageLogger {
             })
          },
          Hook::DeleteConfirm => {
-            if !(200..300).contains(&status) || !Options::load().keep_deleted {
+            let options = Options::load();
+            // Only Desktop removes a same-client delete locally. Phones wait
+            // for the gateway event, which the Delete hook already drops.
+            if !options.keep_deleted || !desktop() {
                return None;
             }
             let path = request.path.split('?').next().unwrap_or("");
             let parts = path.split('/').collect::<Vec<_>>();
             let channel_id = parts.get(2).and_then(|text| text.parse::<u64>().ok())?;
             let message_id = parts.get(4).and_then(|text| text.parse::<u64>().ok())?;
-            if parts.len() != 5 {
+            if parts.len() != 5 || parts.get(3) != Some(&"messages") {
+               return None;
+            }
+            if !(200..300).contains(&status) {
+               // The optimistic delete hook kept the row. A refused delete
+               // did not happen, so take the mark back unless the server says
+               // the message is gone.
+               if status != 404 {
+                  unmark_deleted(message_id);
+               }
                return None;
             }
             let message = STATE.with_borrow(|state| state.seen.get(&message_id).cloned())?;
-            if message.channel != Some(channel_id)
-               || message.message.is_none()
-               || !mark_deleted(message_id, Some(channel_id), message.guild)
-            {
+            if message.channel != Some(channel_id) || message.message.is_none() {
+               return None;
+            }
+            // The optimistic delete hook already kept the row in place and
+            // marked it red, so putting it back would move it to the bottom.
+            let kept = STATE.with_borrow(|state| {
+               state
+                  .seen
+                  .get(&message_id)
+                  .is_some_and(|entry| entry.deleted_at.is_some())
+            });
+            if !mark_deleted(message_id, Some(channel_id), message.guild) {
                return None;
             }
             save();
+            if kept {
+               return None;
+            }
             // Phoenix drops the message when it reads this 204, after the
             // handler returns, so the copy goes back once it has.
             defer(Hook::Restore.into(), message_id);

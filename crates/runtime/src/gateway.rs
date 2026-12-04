@@ -320,8 +320,9 @@ pub fn original_handler(name: &str) -> Option<usize> {
    Some(gateway.registry.entry(id).handler)
 }
 
-/// Runs `MESSAGE_DELETE`'s JS `before` hooks for a same-client optimistic
-/// delete. Returns `true` when a plugin requested dropping the deletion.
+/// Runs `MESSAGE_DELETE`'s `before` hooks, from either plugin engine, for a
+/// same-client optimistic delete. Returns `true` when a plugin requested
+/// dropping the deletion.
 pub fn check_optimistic_delete(channel_id: u64, message_id: u64) -> bool {
    let Some(gateway) = GATEWAY.get() else {
       return false;
@@ -337,8 +338,8 @@ pub fn check_optimistic_delete(channel_id: u64, message_id: u64) -> bool {
    };
    let json = format!("{{\"id\":\"{message_id}\",\"channel_id\":\"{channel_id}\"}}");
    matches!(
-      run_js(state, |engine| engine.before(id, "MESSAGE_DELETE", &json)),
-      Some(Before::Drop)
+      before_all(state, id, "MESSAGE_DELETE", &json).0,
+      Before::Drop
    )
 }
 
