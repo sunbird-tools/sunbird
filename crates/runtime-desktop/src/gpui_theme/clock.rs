@@ -43,7 +43,7 @@ pub fn date() -> [f32; 4] {
 
 /// This moment in the user's time zone, or zeros when the C library can't
 /// tell.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[must_use]
 #[expect(
    clippy::cast_precision_loss,

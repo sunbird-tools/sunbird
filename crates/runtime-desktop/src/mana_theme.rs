@@ -761,7 +761,7 @@ pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
 }
 
 /// The themes folder, once [`load_persisted`] has the home folder.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
 pub fn themes_dir() -> Option<PathBuf> {
    STATE
       .lock()
@@ -822,7 +822,7 @@ pub fn restore_persisted() {
 }
 
 /// What [`turn_off_showing`] turned off, for messages.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
 pub enum TurnedOff {
    /// Nothing: another shader shows by now, or no theme had this one.
    Nothing,
@@ -836,7 +836,7 @@ pub enum TurnedOff {
 
 /// Turns off the theme whose background shader of `generation` draws,
 /// keeping quick CSS: a plugin's override, or else the saved theme.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
 pub fn turn_off_showing(generation: u64) -> TurnedOff {
    let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
    // Applying a theme sets its shader with this lock held too, so the theme

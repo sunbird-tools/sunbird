@@ -6,7 +6,8 @@
 //! for scaling corner radii and repairing split quad masks when a theme sets
 //! `--radius-scale`. Geometry is restored around `draw` so re-presented scenes
 //! never compound-scale. On Windows and Linux the same hook marks the draw a
-//! theme's `@shader background` is drawn under ([`background`]).
+//! theme's `@shader background` is drawn under ([`background`]); macOS draws
+//! it in a layer of its own ([`metal`]).
 
 use std::path::{
    Path,
@@ -18,14 +19,19 @@ use phoenix_hook::image::Image;
 #[cfg(any(windows, target_os = "linux"))] mod audio;
 pub mod background;
 #[cfg(target_os = "linux")] mod blur;
-#[cfg(any(windows, target_os = "linux"))] mod clock;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+mod clock;
 #[cfg(windows)] mod d3d11;
-#[cfg(any(windows, target_os = "linux"))] pub mod events;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+pub mod events;
 mod geometry;
 #[cfg(target_os = "linux")] pub mod input;
-#[cfg(any(windows, target_os = "linux"))] mod picture;
+#[cfg(all(arm64_desktop, target_os = "macos"))] mod metal;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+mod picture;
 mod radius;
-#[cfg(any(windows, target_os = "linux"))] mod shader;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+mod shader;
 #[cfg(target_os = "linux")] mod vulkan;
 #[cfg(windows)] mod window;
 

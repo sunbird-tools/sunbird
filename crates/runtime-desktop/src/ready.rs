@@ -140,12 +140,12 @@ fn intercept(text: &str) -> Option<String> {
 /// Hands READY to theme shaders' events, which keep the user's own id and
 /// session from it. READY skips the gateway's registry, so it doesn't reach
 /// them through it.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
 fn note(text: &str) {
    crate::gpui_theme::events::record("READY", &|| Some(text));
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos"))))]
 const fn note(_: &str) {}
 
 extern "C" fn text_ready(out: *mut u8, ptr: *const u8, len: usize) -> *mut u8 {

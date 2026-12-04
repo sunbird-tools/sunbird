@@ -1069,9 +1069,9 @@ impl Platform for Desktop {
    }
 
    fn gateway_event<'a>(&self, name: &str, data: &dyn Fn() -> Option<&'a str>) {
-      #[cfg(any(windows, target_os = "linux"))]
+      #[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
       gpui_theme::events::record(name, data);
-      #[cfg(not(any(windows, target_os = "linux")))]
+      #[cfg(not(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos"))))]
       let _ = (name, data);
    }
 

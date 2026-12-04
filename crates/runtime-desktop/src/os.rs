@@ -21,7 +21,7 @@ pub trait DesktopOs {
    /// re-render too.
    #[cfg_attr(
       target_os = "macos",
-      expect(dead_code, reason = "theme backgrounds don't draw on macOS")
+      expect(dead_code, reason = "the macOS background draws in a layer of its own")
    )]
    fn request_frames() {
       Self::force_redraw(0);
