@@ -338,6 +338,32 @@ mod tests {
    }
 
    #[test]
+   fn image_comes_from_the_header_or_json() {
+      use crate::ThemeSpec;
+
+      let css = |text: &str| ThemeSpec::parse_css(text).meta.image;
+      assert_eq!(
+         css("/**\n * @name P\n * @image forest.jpg\n */\n:root {}"),
+         Some("forest.jpg".to_owned())
+      );
+      assert_eq!(
+         css("/* @image \"my photo.png\" */"),
+         Some("my photo.png".to_owned())
+      );
+      assert_eq!(
+         css("/* @image url('data:image/png;base64,iVBO') */"),
+         Some("data:image/png;base64,iVBO".to_owned())
+      );
+      assert_eq!(css("/* @image url(\"\") */"), None);
+      let photo = ThemeSpec::parse_css("/* @image a.png */");
+      let plain = ThemeSpec::parse_css(":root {}");
+      assert_eq!(photo.merge(&plain).meta.image.as_deref(), Some("a.png"));
+
+      let json = ThemeSpec::parse_json(r#"{ "name": "J", "image": "b.jpg" }"#).expect("json");
+      assert_eq!(json.meta.image.as_deref(), Some("b.jpg"));
+   }
+
+   #[test]
    fn unclosed_block_runs_to_the_end() {
       let (rest, shaders) = extract(":root{}\n@shader background {\nfn f() {");
       assert_eq!(rest, ":root{}\n");

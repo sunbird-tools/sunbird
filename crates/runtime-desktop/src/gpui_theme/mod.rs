@@ -23,6 +23,7 @@ pub mod background;
 #[cfg(any(windows, target_os = "linux"))] pub mod events;
 mod geometry;
 #[cfg(target_os = "linux")] pub mod input;
+#[cfg(any(windows, target_os = "linux"))] mod picture;
 mod radius;
 #[cfg(any(windows, target_os = "linux"))] mod shader;
 #[cfg(target_os = "linux")] mod vulkan;

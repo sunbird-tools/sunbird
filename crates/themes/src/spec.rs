@@ -100,6 +100,9 @@ impl ThemeSpec {
       if overlay.meta.resolution.is_some() {
          out.meta.resolution = overlay.meta.resolution;
       }
+      if overlay.meta.image.is_some() {
+         out.meta.image.clone_from(&overlay.meta.image);
+      }
       if overlay.meta.backdrop.is_some() {
          out.meta.backdrop = overlay.meta.backdrop;
       }

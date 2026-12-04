@@ -53,6 +53,10 @@ pub struct ThemeMeta {
    /// at before it is stretched over the window.
    #[serde(default, skip_serializing_if = "Option::is_none")]
    pub resolution:  Option<u8>,
+   /// The picture a background shader reads with `sunbird_image`: a file in
+   /// the themes folder or a `data:` URL.
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub image:       Option<String>,
 }
 
 /// Raw custom properties extracted from a `.theme.css` stylesheet, split by
@@ -166,8 +170,8 @@ fn classify_selector(selector_list: &str) -> Option<Scope> {
    }
 }
 /// Strips `/* ... */` comments while reading `@name`, `@description`,
-/// `@author`, `@version`, `@source`, `@mode`, `@backdrop` and `@resolution`
-/// tags.
+/// `@author`, `@version`, `@source`, `@mode`, `@backdrop`, `@resolution` and
+/// `@image` tags.
 fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
    let mut clean = String::with_capacity(css.len());
    let mut meta = ThemeMeta::default();
@@ -217,6 +221,7 @@ fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
             "resolution" if meta.resolution.is_none() => {
                meta.resolution = parse_resolution(value);
             },
+            "image" if meta.image.is_none() => meta.image = parse_image(value),
             _ => {},
          }
       }
@@ -243,6 +248,24 @@ pub fn parse_resolution(value: &str) -> Option<u8> {
 )]
 pub fn resolution_percent(percent: f64) -> Option<u8> {
    (percent >= 1.0).then(|| percent.round().clamp(25.0, 100.0) as u8)
+}
+
+/// Reads `@image` as a file name or a `data:` URL, bare, quoted or in
+/// `url(...)` as CSS writes it.
+#[must_use]
+pub fn parse_image(value: &str) -> Option<String> {
+   let value = value.trim();
+   let value = value
+      .strip_prefix("url(")
+      .and_then(|inner| inner.strip_suffix(')'))
+      .unwrap_or(value)
+      .trim();
+   let value = ['"', '\'']
+      .into_iter()
+      .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+      .unwrap_or(value)
+      .trim();
+   (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// Extracts `--name: value` declarations from a single declaration block body.

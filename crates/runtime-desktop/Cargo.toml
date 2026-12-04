@@ -26,6 +26,13 @@ tar                 = { default-features = false, version = "0.4" }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = { workspace = true }
 
+# Theme background shaders and the picture they read.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+base64    = { workspace = true }
+png       = { workspace = true }
+zune-core = { workspace = true }
+zune-jpeg = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 naga = { features = [ "spv-out" ], workspace = true }
 

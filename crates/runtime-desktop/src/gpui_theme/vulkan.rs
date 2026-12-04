@@ -69,6 +69,7 @@ use crate::gpui_theme::{
       Input,
       Window,
    },
+   picture::Picture,
    shader::{
       Bytecode,
       Uniforms,
@@ -88,6 +89,7 @@ const ERROR_INITIALIZATION_FAILED: i32 = -3;
 /// `VkStructureType` values.
 mod ty {
    pub const MEMORY_ALLOCATE_INFO: u32 = 5;
+   pub const BUFFER_CREATE_INFO: u32 = 12;
    pub const IMAGE_CREATE_INFO: u32 = 14;
    pub const IMAGE_VIEW_CREATE_INFO: u32 = 15;
    pub const SHADER_MODULE_CREATE_INFO: u32 = 16;
@@ -138,6 +140,7 @@ const IMAGE_LAYOUT_UNDEFINED: u32 = 0;
 const IMAGE_LAYOUT_GENERAL: u32 = 1;
 const SUBPASS_EXTERNAL: u32 = u32::MAX;
 const QUEUE_FAMILY_IGNORED: u32 = u32::MAX;
+const FORMAT_R8G8B8A8_UNORM: u32 = 37;
 const FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
 const IMAGE_TYPE_2D: u32 = 1;
 const IMAGE_VIEW_TYPE_2D: u32 = 1;
@@ -146,6 +149,9 @@ const IMAGE_USAGE_TRANSFER_DST: u32 = 0x2;
 const IMAGE_USAGE_SAMPLED: u32 = 0x4;
 const IMAGE_USAGE_COLOR_ATTACHMENT: u32 = 0x10;
 const MEMORY_PROPERTY_DEVICE_LOCAL: u32 = 0x1;
+const MEMORY_PROPERTY_HOST_VISIBLE: u32 = 0x2;
+const MEMORY_PROPERTY_HOST_COHERENT: u32 = 0x4;
+const BUFFER_USAGE_TRANSFER_SRC: u32 = 0x1;
 const DESCRIPTOR_TYPE_SAMPLED_IMAGE: u32 = 2;
 const STAGE_TOP_OF_PIPE: u32 = 0x1;
 const STAGE_FRAGMENT_SHADER: u32 = 0x80;
@@ -157,6 +163,8 @@ const ACCESS_COLOR_ATTACHMENT_WRITE: u32 = 0x100;
 const ACCESS_TRANSFER_WRITE: u32 = 0x1000;
 /// The `@binding` the shader reads the buffer `state` draws at, in set 0.
 const BUFFER_BINDING: u32 = 1;
+/// The `@binding` the shader reads the theme's picture at, in set 0.
+const IMAGE_BINDING: u32 = 2;
 /// What the `state` pass draws into: one of the buffer's textures, every
 /// pixel of it, unblended.
 const STATE_SHAPE: WindowPass = WindowPass {
@@ -229,6 +237,10 @@ type BindImageMemoryFn = unsafe extern "system" fn(Handle, u64, u64, u64) -> i32
 type AllocateSetsFn = unsafe extern "system" fn(Handle, *const SetAllocateInfo, *mut u64) -> i32;
 type UpdateSetsFn = unsafe extern "system" fn(Handle, u32, *const WriteSet, u32, *const c_void);
 type MemoryPropertiesFn = unsafe extern "system" fn(Handle, *mut MemoryProperties);
+type MapMemoryFn = unsafe extern "system" fn(Handle, u64, u64, u64, u32, *mut *mut c_void) -> i32;
+type UnmapMemoryFn = unsafe extern "system" fn(Handle, u64);
+type CopyBufferToImageFn =
+   unsafe extern "system" fn(Handle, u64, u64, u32, u32, *const BufferImageCopy);
 
 /// The `sType` and `pNext` every chained Vulkan struct starts with.
 #[repr(C)]
@@ -413,6 +425,30 @@ struct MemoryRequirements {
    size:      u64,
    alignment: u64,
    type_bits: u32,
+}
+
+#[repr(C)]
+struct BufferCreateInfo {
+   s_type:       u32,
+   next:         *const c_void,
+   flags:        u32,
+   size:         u64,
+   usage:        u32,
+   sharing_mode: u32,
+   queue_count:  u32,
+   queues:       *const u32,
+}
+
+/// `VkBufferImageCopy`.
+#[repr(C)]
+struct BufferImageCopy {
+   offset:       u64,
+   row_length:   u32,
+   image_height: u32,
+   /// `VkImageSubresourceLayers`: aspect, mip, first layer, layer count.
+   layers:       [u32; 4],
+   image_offset: [i32; 3],
+   extent:       [u32; 3],
 }
 
 #[repr(C)]
@@ -821,6 +857,13 @@ struct Next {
    destroy_pool:            Option<DestroyFn>,
    allocate_sets:           Option<AllocateSetsFn>,
    update_sets:             Option<UpdateSetsFn>,
+   create_buffer:           Option<CreateFn<BufferCreateInfo>>,
+   destroy_buffer:          Option<DestroyFn>,
+   buffer_requirements:     Option<ImageRequirementsFn>,
+   bind_buffer_memory:      Option<BindImageMemoryFn>,
+   map_memory:              Option<MapMemoryFn>,
+   unmap_memory:            Option<UnmapMemoryFn>,
+   copy_buffer_to_image:    Option<CopyBufferToImageFn>,
 }
 
 impl Next {
@@ -871,6 +914,13 @@ impl Next {
             destroy_pool:            proc(gdpa, device, c"vkDestroyDescriptorPool"),
             allocate_sets:           proc(gdpa, device, c"vkAllocateDescriptorSets"),
             update_sets:             proc(gdpa, device, c"vkUpdateDescriptorSets"),
+            create_buffer:           proc(gdpa, device, c"vkCreateBuffer"),
+            destroy_buffer:          proc(gdpa, device, c"vkDestroyBuffer"),
+            buffer_requirements:     proc(gdpa, device, c"vkGetBufferMemoryRequirements"),
+            bind_buffer_memory:      proc(gdpa, device, c"vkBindBufferMemory"),
+            map_memory:              proc(gdpa, device, c"vkMapMemory"),
+            unmap_memory:            proc(gdpa, device, c"vkUnmapMemory"),
+            copy_buffer_to_image:    proc(gdpa, device, c"vkCmdCopyBufferToImage"),
          }
       }
    }
@@ -985,6 +1035,74 @@ impl Feedback {
    }
 }
 
+/// The theme's picture on the GPU, and the host copy uploading it. A handle
+/// is 0 until made.
+struct Shown {
+   generation: u64,
+   image:      u64,
+   memory:     u64,
+   view:       u64,
+   /// The set a window pass reads it through when the shader has no `state`
+   /// pass.
+   pool:       u64,
+   set:        u64,
+   /// The buffer the upload copies from and its memory, freed some frames
+   /// after.
+   staging:    [u64; 2],
+   /// The window draw that recorded the upload.
+   made:       u64,
+}
+
+impl Shown {
+   /// Destroys the host copy.
+   ///
+   /// # Safety
+   ///
+   /// `device` made it with `next`, and no frame still to run copies from
+   /// it.
+   unsafe fn drop_staging(&mut self, device: Handle, next: &Next) {
+      let [buffer, memory] = std::mem::take(&mut self.staging);
+      // SAFETY: forwarded from the caller.
+      unsafe {
+         if buffer != 0
+            && let Some(destroy) = next.destroy_buffer
+         {
+            destroy(device, buffer, std::ptr::null());
+         }
+         if memory != 0
+            && let Some(free) = next.free_memory
+         {
+            free(device, memory, std::ptr::null());
+         }
+      }
+   }
+
+   /// Destroys what was made of it.
+   ///
+   /// # Safety
+   ///
+   /// `device` made it with `next`, and nothing draws with it anymore.
+   unsafe fn destroy(&mut self, device: Handle, next: &Next) {
+      let made = [
+         (next.destroy_pool, self.pool),
+         (next.destroy_image_view, self.view),
+         (next.destroy_image, self.image),
+         (next.free_memory, self.memory),
+      ];
+      // SAFETY: forwarded from the caller. Freeing the pool frees its set.
+      unsafe {
+         for (destroy, handle) in made {
+            if handle != 0
+               && let Some(destroy) = destroy
+            {
+               destroy(device, handle, std::ptr::null());
+            }
+         }
+         self.drop_staging(device, next);
+      }
+   }
+}
+
 struct Instance {
    key:     usize,
    handle:  usize,
@@ -1014,6 +1132,9 @@ struct Device {
    state_pass:   u64,
    /// The memory types of device-local heaps, as a bitmask.
    local_memory: u32,
+   /// The memory types the host writes to and the device sees those writes
+   /// in without a flush, as a bitmask.
+   host_memory:  u32,
    pipelines:    Vec<Pipeline>,
    /// Pipelines no longer drawn with, and the window draw they stopped at.
    retired:      Vec<(u64, u64)>,
@@ -1021,6 +1142,10 @@ struct Device {
    feedback:     Option<Feedback>,
    /// Buffers no longer drawn into, and the window draw they stopped at.
    old_buffers:  Vec<(Feedback, u64)>,
+   /// The picture of the theme drawing, when its shader reads one.
+   picture:      Option<Shown>,
+   /// Pictures no longer drawn with, and the window draw they stopped at.
+   old_pictures: Vec<(Shown, u64)>,
 }
 
 impl Device {
@@ -1105,6 +1230,13 @@ impl Device {
    fn retire_feedback(&mut self, frame: u64) {
       if let Some(old) = self.feedback.take() {
          self.old_buffers.push((old, frame));
+      }
+   }
+
+   /// Moves the picture to the retired list.
+   fn retire_picture(&mut self, frame: u64) {
+      if let Some(old) = self.picture.take() {
+         self.old_pictures.push((old, frame));
       }
    }
 }
@@ -1584,7 +1716,7 @@ unsafe extern "system" fn create_device(
    let next = unsafe { Next::load(device_proc, handle) };
    // SAFETY: `instance_proc` takes `instance`, live or null, and `physical`
    // is its own.
-   let local_memory = unsafe { local_memory(instance_proc, instance, physical) };
+   let [local_memory, host_memory] = unsafe { memory_kinds(instance_proc, instance, physical) };
    devices().push(Device {
       // SAFETY: as above.
       key: unsafe { key(handle) },
@@ -1600,29 +1732,33 @@ unsafe extern "system" fn create_device(
       set_layout: 0,
       state_pass: 0,
       local_memory,
+      host_memory,
       pipelines: Vec::new(),
       retired: Vec::new(),
       feedback: None,
       old_buffers: Vec::new(),
+      picture: None,
+      old_pictures: Vec::new(),
    });
    result
 }
 
-/// The memory types of `physical` in device-local heaps, as a bitmask, 0
-/// when unknown.
+/// The memory types of `physical` that are device-local, then those the
+/// host writes to coherently, each as a bitmask, 0 when unknown.
 ///
 /// # Safety
 ///
 /// `gipa` takes `instance`, which is null or live and owns `physical`.
-unsafe fn local_memory(gipa: GipaFn, instance: Handle, physical: Handle) -> u32 {
+unsafe fn memory_kinds(gipa: GipaFn, instance: Handle, physical: Handle) -> [u32; 2] {
+   const HOST: u32 = MEMORY_PROPERTY_HOST_VISIBLE | MEMORY_PROPERTY_HOST_COHERENT;
    if instance.is_null() {
-      return 0;
+      return [0; 2];
    }
    // SAFETY: forwarded from the caller.
    let get =
       unsafe { proc::<MemoryPropertiesFn>(gipa, instance, c"vkGetPhysicalDeviceMemoryProperties") };
    let Some(get) = get else {
-      return 0;
+      return [0; 2];
    };
    let mut properties = MemoryProperties {
       type_count: 0,
@@ -1632,13 +1768,17 @@ unsafe fn local_memory(gipa: GipaFn, instance: Handle, physical: Handle) -> u32 
    };
    // SAFETY: forwarded from the caller; `properties` is writable.
    unsafe { get(physical, &raw mut properties) };
-   properties
+   let kinds = properties
       .types
       .iter()
       .take(properties.type_count as usize)
-      .enumerate()
-      .filter(|(_, kind)| kind.flags & MEMORY_PROPERTY_DEVICE_LOCAL != 0)
-      .fold(0, |mask, (at, _)| mask | 1 << at)
+      .enumerate();
+   kinds.fold([0; 2], |[local, host], (at, kind)| {
+      [
+         local | (u32::from(kind.flags & MEMORY_PROPERTY_DEVICE_LOCAL != 0) << at),
+         host | (u32::from(kind.flags & HOST == HOST) << at),
+      ]
+   })
 }
 
 unsafe extern "system" fn destroy_device(device: Handle, allocator: *const c_void) {
@@ -1653,7 +1793,7 @@ unsafe extern "system" fn destroy_device(device: Handle, allocator: *const c_voi
       .position(|known| known.key == key)
       .map(|at| devices.swap_remove(at));
    drop(devices);
-   let Some(known) = removed else {
+   let Some(mut known) = removed else {
       return;
    };
    // The app waited for the device to idle, so nothing still draws with
@@ -1670,6 +1810,11 @@ unsafe extern "system" fn destroy_device(device: Handle, allocator: *const c_voi
    for buffer in buffers.chain(known.feedback.as_ref()) {
       // SAFETY: as above.
       unsafe { buffer.destroy(device, &next) };
+   }
+   let pictures = known.old_pictures.iter_mut().map(|(picture, _)| picture);
+   for picture in pictures.chain(known.picture.as_mut()) {
+      // SAFETY: as above.
+      unsafe { picture.destroy(device, &next) };
    }
    let made = [
       (next.destroy_pipeline_layout, known.layout),
@@ -2407,9 +2552,11 @@ unsafe fn draw(
    Ok(())
 }
 
-/// Draws the shader's `state` pass into the buffer over `area`, when it has
-/// one, setting the frame it reads, and returns the descriptor set the
-/// window pass reads what it drew through. Without one, retires the buffer.
+/// Uploads the theme's picture on its first frame, draws the shader's
+/// `state` pass into the buffer over `area` when it has one, setting the
+/// frame it reads, and returns the descriptor set the window pass reads the
+/// buffer and the picture through. Without a `state` pass, retires the
+/// buffer.
 ///
 /// # Safety
 ///
@@ -2421,11 +2568,13 @@ unsafe fn feed(
    bytecode: &Bytecode,
    uniforms: &mut Uniforms,
 ) -> Result<Option<u64>, String> {
+   // SAFETY: forwarded from the caller.
+   let picture = unsafe { show(cmd, generation, bytecode.image.as_ref()) }?;
    if bytecode.state_entry.is_none() {
       let frame = FRAMES.load(Ordering::Relaxed);
       // SAFETY: forwarded from the caller.
       unsafe { with_device(cmd, |known| known.retire_feedback(frame)) };
-      return Ok(None);
+      return Ok(picture.map(|(_, set)| set));
    }
    // SAFETY: forwarded from the caller.
    let state_pass = unsafe { state_pass(cmd) }?;
@@ -2436,8 +2585,9 @@ unsafe fn feed(
    // sees a smaller window.
    let extent = buffer_size(bytecode.resolution, (area.width, area.height));
    *uniforms = uniforms.shrunk(bytecode.resolution, extent);
+   let picture = picture.map_or(0, |(view, _)| view);
    // SAFETY: as above, and the pipeline made the layouts the buffer needs.
-   let turn = unsafe { turn(cmd, generation, extent.into()) }?;
+   let turn = unsafe { turn(cmd, generation, extent.into(), picture) }?;
    uniforms.frame = frame_number(turn.frame);
    // The window pass keeps the window's size.
    let seen = in_buffer(*uniforms, extent.into(), turn.extent);
@@ -2740,8 +2890,13 @@ unsafe fn create_state_pass(device: Handle, next: &Next) -> Result<u64, String> 
 /// # Safety
 ///
 /// `cmd` is a live command buffer of a device with its layouts and state
-/// pass made.
-unsafe fn turn(cmd: Handle, generation: u64, extent: [u32; 2]) -> Result<Turn, String> {
+/// pass made, and `picture` 0 or a view of its own the shader reads.
+unsafe fn turn(
+   cmd: Handle,
+   generation: u64,
+   extent: [u32; 2],
+   picture: u64,
+) -> Result<Turn, String> {
    let frame = FRAMES.load(Ordering::Relaxed);
    // SAFETY: forwarded from the caller.
    let known = unsafe {
@@ -2794,6 +2949,7 @@ unsafe fn turn(cmd: Handle, generation: u64, extent: [u32; 2]) -> Result<Turn, S
          local_memory,
          set_layout,
          state_pass,
+         picture,
          &mut buffer,
       )
    };
@@ -2818,13 +2974,14 @@ unsafe fn turn(cmd: Handle, generation: u64, extent: [u32; 2]) -> Result<Turn, S
    Ok(turn)
 }
 
-/// Makes `buffer`'s textures, views, framebuffers and descriptor sets,
-/// leaving what it made in `buffer` when it fails.
+/// Makes `buffer`'s textures, views, framebuffers and descriptor sets, which
+/// read `picture` too when it isn't 0, leaving what it made in `buffer` when
+/// it fails.
 ///
 /// # Safety
 ///
-/// `device` is live, `next` its next layer, and `set_layout` and
-/// `state_pass` its own.
+/// `device` is live, `next` its next layer, and `set_layout`, `state_pass`
+/// and `picture` its own.
 #[expect(
    clippy::too_many_lines,
    reason = "two textures and their views, made field by field"
@@ -2835,6 +2992,7 @@ unsafe fn make_feedback(
    local_memory: u32,
    set_layout: u64,
    state_pass: u64,
+   picture: u64,
    buffer: &mut Feedback,
 ) -> Result<(), String> {
    let missing = || "the driver lacks a call the buffer needs".to_owned();
@@ -2968,9 +3126,10 @@ unsafe fn make_feedback(
             "vkCreateFramebuffer",
          )?;
       }
+      // Each set reads one texture and the picture.
       let size = PoolSize {
          kind:  DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-         count: 2,
+         count: 4,
       };
       let pool_info = PoolCreateInfo {
          s_type:     ty::DESCRIPTOR_POOL_CREATE_INFO,
@@ -3024,8 +3183,456 @@ unsafe fn make_feedback(
          }
       });
       update_sets(device, 2, writes.as_ptr(), 0, std::ptr::null());
+      if picture != 0 {
+         let shown = ImageInfo {
+            sampler: 0,
+            view:    picture,
+            layout:  IMAGE_LAYOUT_GENERAL,
+         };
+         let writes = buffer.sets.map(|set| {
+            WriteSet {
+               s_type: ty::WRITE_DESCRIPTOR_SET,
+               next: std::ptr::null(),
+               set,
+               binding: IMAGE_BINDING,
+               element: 0,
+               count: 1,
+               kind: DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+               images: &raw const shown,
+               buffers: std::ptr::null(),
+               texel_views: std::ptr::null(),
+            }
+         });
+         update_sets(device, 2, writes.as_ptr(), 0, std::ptr::null());
+      }
    }
    Ok(())
+}
+
+/// The theme's picture on `cmd`'s device for `generation`: its view and the
+/// descriptor set reading it, made and uploaded on first use. Without one,
+/// retires the picture shown before.
+///
+/// # Safety
+///
+/// `cmd` is a live command buffer outside any pass.
+unsafe fn show(
+   cmd: Handle,
+   generation: u64,
+   picture: Option<&Picture>,
+) -> Result<Option<(u64, u64)>, String> {
+   let frame = FRAMES.load(Ordering::Relaxed);
+   let Some(picture) = picture else {
+      // SAFETY: forwarded from the caller.
+      unsafe { with_device(cmd, |known| known.retire_picture(frame)) };
+      return Ok(None);
+   };
+   // SAFETY: forwarded from the caller.
+   let (_, set_layout) = unsafe { layouts(cmd) }?;
+   // SAFETY: forwarded from the caller.
+   let known = unsafe {
+      with_device(cmd, |known| {
+         let stale = known
+            .picture
+            .as_ref()
+            .is_some_and(|shown| shown.generation != generation);
+         if stale {
+            known.retire_picture(frame);
+         }
+         (
+            known.picture.as_ref().map(|shown| (shown.view, shown.set)),
+            known.handle,
+            known.next,
+            [known.local_memory, known.host_memory],
+         )
+      })
+   };
+   let (live, device, next, memory) = known.ok_or("the command buffer's device is unknown")?;
+   if live.is_some() {
+      return Ok(live);
+   }
+   let device = std::ptr::with_exposed_provenance_mut::<c_void>(device);
+   let mut shown = Shown {
+      generation,
+      image: 0,
+      memory: 0,
+      view: 0,
+      pool: 0,
+      set: 0,
+      staging: [0; 2],
+      made: frame,
+   };
+   // SAFETY: `device` is live while it records and `set_layout` is its own;
+   // `cmd` records outside any pass.
+   let made = unsafe {
+      make_shown(device, &next, memory, set_layout, picture, &mut shown)
+         .and_then(|()| upload(cmd, &next, &shown, picture))
+   };
+   if let Err(err) = made {
+      // SAFETY: as above; nothing drew with it.
+      unsafe { shown.destroy(device, &next) };
+      return Err(err);
+   }
+   log::info!(
+      "theme shader: uploading the {}x{} picture",
+      picture.width,
+      picture.height
+   );
+   let live = (shown.view, shown.set);
+   // SAFETY: forwarded from the caller.
+   unsafe {
+      with_device(cmd, |known| {
+         known.retire_picture(frame);
+         known.picture = Some(shown);
+      })
+   };
+   Ok(Some(live))
+}
+
+/// Makes `shown`'s image, its view and the set reading it, and the host copy
+/// of `picture` the upload reads, leaving what it made in `shown` when it
+/// fails. `memory` holds the device's local then host memory types.
+///
+/// # Safety
+///
+/// `device` is live, `next` its next layer, and `set_layout` its own.
+#[expect(
+   clippy::too_many_lines,
+   reason = "an image, a buffer and a set, made field by field"
+)]
+unsafe fn make_shown(
+   device: Handle,
+   next: &Next,
+   [local_memory, host_memory]: [u32; 2],
+   set_layout: u64,
+   picture: &Picture,
+   shown: &mut Shown,
+) -> Result<(), String> {
+   let missing = || "the driver lacks a call the picture needs".to_owned();
+   let create_image = next.create_image.ok_or_else(missing)?;
+   let image_requirements = next.image_requirements.ok_or_else(missing)?;
+   let allocate = next.allocate_memory.ok_or_else(missing)?;
+   let bind_image_memory = next.bind_image_memory.ok_or_else(missing)?;
+   let create_view = next.create_image_view.ok_or_else(missing)?;
+   let create_buffer = next.create_buffer.ok_or_else(missing)?;
+   let buffer_requirements = next.buffer_requirements.ok_or_else(missing)?;
+   let bind_buffer_memory = next.bind_buffer_memory.ok_or_else(missing)?;
+   let map = next.map_memory.ok_or_else(missing)?;
+   let unmap = next.unmap_memory.ok_or_else(missing)?;
+   let create_pool = next.create_pool.ok_or_else(missing)?;
+   let allocate_sets = next.allocate_sets.ok_or_else(missing)?;
+   let update_sets = next.update_sets.ok_or_else(missing)?;
+   next.pipeline_barrier.ok_or_else(missing)?;
+   next.copy_buffer_to_image.ok_or_else(missing)?;
+   let check = |result: i32, what: &str| {
+      if result == SUCCESS {
+         Ok(())
+      } else {
+         Err(format!("{what} failed for the picture ({result})"))
+      }
+   };
+   // A call that fails leaves what it makes undefined, so that goes back to
+   // null before the cleanup would destroy it.
+   let made = |result: i32, out: &mut u64, what: &str| {
+      if result != SUCCESS {
+         *out = 0;
+      }
+      check(result, what)
+   };
+   let bytes = u64::from(picture.width) * u64::from(picture.height) * 4;
+   if bytes == 0 || usize::try_from(bytes).ok() != Some(picture.rgba.len()) {
+      return Err(format!("the {picture:?} doesn't hold its pixels"));
+   }
+   let image_info = ImageCreateInfo {
+      s_type:         ty::IMAGE_CREATE_INFO,
+      next:           std::ptr::null(),
+      flags:          0,
+      image_type:     IMAGE_TYPE_2D,
+      format:         FORMAT_R8G8B8A8_UNORM,
+      extent:         [picture.width, picture.height, 1],
+      mip_levels:     1,
+      array_layers:   1,
+      samples:        1,
+      tiling:         0,
+      usage:          IMAGE_USAGE_SAMPLED | IMAGE_USAGE_TRANSFER_DST,
+      sharing_mode:   0,
+      queue_count:    0,
+      queues:         std::ptr::null(),
+      initial_layout: IMAGE_LAYOUT_UNDEFINED,
+   };
+   let buffer_info = BufferCreateInfo {
+      s_type:       ty::BUFFER_CREATE_INFO,
+      next:         std::ptr::null(),
+      flags:        0,
+      size:         bytes,
+      usage:        BUFFER_USAGE_TRANSFER_SRC,
+      sharing_mode: 0,
+      queue_count:  0,
+      queues:       std::ptr::null(),
+   };
+   // The first memory type of `kinds` that `needs` allows.
+   let allocate_for = |needs: &MemoryRequirements, kinds: u32, out: &mut u64| {
+      let fits = needs.type_bits & kinds;
+      if fits == 0 {
+         return Err("no memory type fits the picture".to_owned());
+      }
+      let info = MemoryAllocateInfo {
+         s_type:     ty::MEMORY_ALLOCATE_INFO,
+         next:       std::ptr::null(),
+         size:       needs.size,
+         type_index: fits.trailing_zeros(),
+      };
+      // SAFETY: forwarded from the caller; `info` outlives the call and
+      // `out` is writable.
+      let result = unsafe { allocate(device, &raw const info, std::ptr::null(), &raw mut *out) };
+      made(result, out, "vkAllocateMemory")
+   };
+   let mut needs = MemoryRequirements {
+      size:      0,
+      alignment: 0,
+      type_bits: 0,
+   };
+   // SAFETY: forwarded from the caller; every out pointer is writable and
+   // every struct outlives the call reading it. The mapping holds `bytes`
+   // bytes, as many as the picture's pixels (checked above).
+   unsafe {
+      made(
+         create_image(
+            device,
+            &raw const image_info,
+            std::ptr::null(),
+            &raw mut shown.image,
+         ),
+         &mut shown.image,
+         "vkCreateImage",
+      )?;
+      image_requirements(device, shown.image, &raw mut needs);
+      // Any memory will do on a device without local memory, like a CPU
+      // driver.
+      let local = if needs.type_bits & local_memory == 0 {
+         u32::MAX
+      } else {
+         local_memory
+      };
+      allocate_for(&needs, local, &mut shown.memory)?;
+      check(
+         bind_image_memory(device, shown.image, shown.memory, 0),
+         "vkBindImageMemory",
+      )?;
+      let view_info = ImageViewCreateInfo {
+         s_type:     ty::IMAGE_VIEW_CREATE_INFO,
+         next:       std::ptr::null(),
+         flags:      0,
+         image:      shown.image,
+         view_type:  IMAGE_VIEW_TYPE_2D,
+         format:     FORMAT_R8G8B8A8_UNORM,
+         components: [0; 4],
+         range:      COLOR_IMAGE,
+      };
+      made(
+         create_view(
+            device,
+            &raw const view_info,
+            std::ptr::null(),
+            &raw mut shown.view,
+         ),
+         &mut shown.view,
+         "vkCreateImageView",
+      )?;
+      made(
+         create_buffer(
+            device,
+            &raw const buffer_info,
+            std::ptr::null(),
+            &raw mut shown.staging[0],
+         ),
+         &mut shown.staging[0],
+         "vkCreateBuffer",
+      )?;
+      buffer_requirements(device, shown.staging[0], &raw mut needs);
+      allocate_for(&needs, host_memory, &mut shown.staging[1])?;
+      check(
+         bind_buffer_memory(device, shown.staging[0], shown.staging[1], 0),
+         "vkBindBufferMemory",
+      )?;
+      let mut mapped = std::ptr::null_mut();
+      check(
+         map(device, shown.staging[1], 0, bytes, 0, &raw mut mapped),
+         "vkMapMemory",
+      )?;
+      if mapped.is_null() {
+         return Err("vkMapMemory gave no pointer for the picture".to_owned());
+      }
+      std::ptr::copy_nonoverlapping(
+         picture.rgba.as_ptr(),
+         mapped.cast::<u8>(),
+         picture.rgba.len(),
+      );
+      unmap(device, shown.staging[1]);
+      // The set's layout has two image bindings, even though this set only
+      // writes the picture's.
+      let size = PoolSize {
+         kind:  DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+         count: 2,
+      };
+      let pool_info = PoolCreateInfo {
+         s_type:     ty::DESCRIPTOR_POOL_CREATE_INFO,
+         next:       std::ptr::null(),
+         flags:      0,
+         max_sets:   1,
+         size_count: 1,
+         sizes:      &raw const size,
+      };
+      made(
+         create_pool(
+            device,
+            &raw const pool_info,
+            std::ptr::null(),
+            &raw mut shown.pool,
+         ),
+         &mut shown.pool,
+         "vkCreateDescriptorPool",
+      )?;
+      let sets_info = SetAllocateInfo {
+         s_type:  ty::DESCRIPTOR_SET_ALLOCATE_INFO,
+         next:    std::ptr::null(),
+         pool:    shown.pool,
+         count:   1,
+         layouts: &raw const set_layout,
+      };
+      check(
+         allocate_sets(device, &raw const sets_info, &raw mut shown.set),
+         "vkAllocateDescriptorSets",
+      )?;
+      let image = ImageInfo {
+         sampler: 0,
+         view:    shown.view,
+         layout:  IMAGE_LAYOUT_GENERAL,
+      };
+      let write = WriteSet {
+         s_type:      ty::WRITE_DESCRIPTOR_SET,
+         next:        std::ptr::null(),
+         set:         shown.set,
+         binding:     IMAGE_BINDING,
+         element:     0,
+         count:       1,
+         kind:        DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+         images:      &raw const image,
+         buffers:     std::ptr::null(),
+         texel_views: std::ptr::null(),
+      };
+      update_sets(device, 1, &raw const write, 0, std::ptr::null());
+   }
+   Ok(())
+}
+
+/// Records the copy of `shown`'s host copy into its image, which stays in
+/// the general layout shaders read it in, and makes it visible to them.
+///
+/// # Safety
+///
+/// `cmd` is a live command buffer outside any pass, of the device that made
+/// `shown` from `picture`.
+unsafe fn upload(cmd: Handle, next: &Next, shown: &Shown, picture: &Picture) -> Result<(), String> {
+   let (Some(barrier), Some(copy)) = (next.pipeline_barrier, next.copy_buffer_to_image) else {
+      return Err("the driver has no vkCmdCopyBufferToImage".to_owned());
+   };
+   let image_barrier = |src_access, dst_access, old_layout| {
+      ImageBarrier {
+         s_type: ty::IMAGE_MEMORY_BARRIER,
+         next: std::ptr::null(),
+         src_access,
+         dst_access,
+         old_layout,
+         new_layout: IMAGE_LAYOUT_GENERAL,
+         src_queue: QUEUE_FAMILY_IGNORED,
+         dst_queue: QUEUE_FAMILY_IGNORED,
+         image: shown.image,
+         range: COLOR_IMAGE,
+      }
+   };
+   let to_general = image_barrier(0, ACCESS_TRANSFER_WRITE, IMAGE_LAYOUT_UNDEFINED);
+   let readable = image_barrier(
+      ACCESS_TRANSFER_WRITE,
+      ACCESS_SHADER_READ,
+      IMAGE_LAYOUT_GENERAL,
+   );
+   let region = BufferImageCopy {
+      offset:       0,
+      row_length:   0,
+      image_height: 0,
+      layers:       [IMAGE_ASPECT_COLOR, 0, 0, 1],
+      image_offset: [0; 3],
+      extent:       [picture.width, picture.height, 1],
+   };
+   // SAFETY: forwarded from the caller; every struct outlives the call
+   // reading it.
+   unsafe {
+      barrier(
+         cmd,
+         STAGE_TOP_OF_PIPE,
+         STAGE_TRANSFER,
+         0,
+         0,
+         std::ptr::null(),
+         0,
+         std::ptr::null(),
+         1,
+         &raw const to_general,
+      );
+      copy(
+         cmd,
+         shown.staging[0],
+         shown.image,
+         IMAGE_LAYOUT_GENERAL,
+         1,
+         &raw const region,
+      );
+      barrier(
+         cmd,
+         STAGE_TRANSFER,
+         STAGE_FRAGMENT_SHADER,
+         0,
+         0,
+         std::ptr::null(),
+         0,
+         std::ptr::null(),
+         1,
+         &raw const readable,
+      );
+   }
+   Ok(())
+}
+
+/// The pipeline layout every background shares and its descriptor set
+/// layout, made on first use.
+///
+/// # Safety
+///
+/// `cmd` is a live command buffer.
+unsafe fn layouts(cmd: Handle) -> Result<(u64, u64), String> {
+   // SAFETY: forwarded from the caller.
+   let known = unsafe {
+      with_device(cmd, |known| {
+         (known.layout, known.set_layout, known.handle, known.next)
+      })
+   };
+   let (layout, set_layout, device, next) =
+      known.ok_or("the command buffer's device is unknown")?;
+   if layout != 0 {
+      return Ok((layout, set_layout));
+   }
+   let device = std::ptr::with_exposed_provenance_mut::<c_void>(device);
+   // SAFETY: `device` is live while it records.
+   let (layout, set_layout) = unsafe { create_layout(device, &next) }?;
+   // SAFETY: forwarded from the caller.
+   unsafe {
+      with_device(cmd, |known| {
+         known.layout = layout;
+         known.set_layout = set_layout;
+      })
+   };
+   Ok((layout, set_layout))
 }
 
 /// The pipeline drawing `generation` into `render_pass`, built on first use.
@@ -3060,16 +3667,8 @@ unsafe fn pipeline(
    }
    let device = std::ptr::with_exposed_provenance_mut::<c_void>(device);
    let layout = if layout == 0 {
-      // SAFETY: `device` is live while it records.
-      let (layout, set_layout) = unsafe { create_layout(device, &next) }?;
       // SAFETY: forwarded from the caller.
-      unsafe {
-         with_device(cmd, |known| {
-            known.layout = layout;
-            known.set_layout = set_layout;
-         })
-      };
-      layout
+      unsafe { layouts(cmd) }?.0
    } else {
       layout
    };
@@ -3105,7 +3704,7 @@ unsafe fn pipeline(
 }
 
 /// The pipeline layout every background shares and its descriptor set
-/// layout, holding the buffer `state` draws.
+/// layout, holding the buffer `state` draws and the theme's picture.
 ///
 /// # Safety
 ///
@@ -3118,22 +3717,25 @@ unsafe fn create_layout(device: Handle, next: &Next) -> Result<(u64, u64), Strin
    ) else {
       return Err("the driver has no vkCreatePipelineLayout".to_owned());
    };
-   let binding = SetLayoutBinding {
-      binding:  BUFFER_BINDING,
-      kind:     DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-      count:    1,
-      stages:   SHADER_STAGE_FRAGMENT,
-      samplers: std::ptr::null(),
-   };
+   // A shader reading neither leaves them unwritten, which Vulkan allows.
+   let bindings = [BUFFER_BINDING, IMAGE_BINDING].map(|binding| {
+      SetLayoutBinding {
+         binding,
+         kind: DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+         count: 1,
+         stages: SHADER_STAGE_FRAGMENT,
+         samplers: std::ptr::null(),
+      }
+   });
    let set_info = SetLayoutCreateInfo {
       s_type:   ty::DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
       next:     std::ptr::null(),
       flags:    0,
-      count:    1,
-      bindings: &raw const binding,
+      count:    2,
+      bindings: bindings.as_ptr(),
    };
    let mut set_layout = 0;
-   // SAFETY: forwarded from the caller; `set_info` and `binding` outlive the
+   // SAFETY: forwarded from the caller; `set_info` and `bindings` outlive the
    // call.
    let result = unsafe {
       create_set_layout(
@@ -3419,6 +4021,21 @@ fn bury(frame: u64) {
          unsafe { buffer.destroy(device, &next) };
          false
       });
+      known.old_pictures.retain_mut(|(picture, retired)| {
+         if frame < *retired + RETIRE_FRAMES {
+            return true;
+         }
+         // SAFETY: as above.
+         unsafe { picture.destroy(device, &next) };
+         false
+      });
+      if let Some(picture) = known.picture.as_mut()
+         && picture.staging != [0; 2]
+         && frame >= picture.made + RETIRE_FRAMES
+      {
+         // SAFETY: as above; every frame that ran the upload is done.
+         unsafe { picture.drop_staging(device, &next) };
+      }
    }
 }
 
@@ -3495,5 +4112,6 @@ pub fn drop_pipeline() {
          known.retire(frame, |_| false);
       }
       known.retire_feedback(frame);
+      known.retire_picture(frame);
    }
 }

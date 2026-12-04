@@ -34,6 +34,7 @@ use crate::gpui_theme::{
       fail,
       job,
    },
+   picture::Picture,
    shader::{
       Bytecode,
       Uniforms,
@@ -103,6 +104,8 @@ const BUFFER_SLOT: u32 = 1;
 /// Windows that keep a buffer each; past that the one drawn longest ago
 /// goes.
 const MAX_BUFFERS: usize = 4;
+/// The slot the theme's picture is read from, `t2` for binding 2.
+const IMAGE_SLOT: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -143,6 +146,13 @@ struct BlendDesc {
    alpha_to_coverage: i32,
    independent:       i32,
    targets:           [TargetBlend; 8],
+}
+
+#[repr(C)]
+struct SubresourceData {
+   data:        *const c_void,
+   row_pitch:   u32,
+   slice_pitch: u32,
 }
 
 #[repr(C)]
@@ -436,12 +446,17 @@ struct Pipeline {
    /// premultiplied alpha, so a shader returning less than 1 lets the
    /// desktop show through the window.
    blend:      usize,
+   /// The theme's picture and the view shaders read it through, 0 when the
+   /// shader reads none.
+   picture:    [usize; 2],
 }
 
 impl Pipeline {
    fn release(self) {
       // SAFETY: each is null or holds the reference this pipeline took.
       unsafe {
+         release(self.picture[1] as Obj);
+         release(self.picture[0] as Obj);
          release(self.blend as Obj);
          release(self.uniforms as Obj);
          release(self.state as Obj);
@@ -617,6 +632,7 @@ unsafe fn build(device: Obj, generation: u64, bytecode: &Bytecode) -> Result<Pip
       state: 0,
       uniforms: 0,
       blend: 0,
+      picture: [0; 2],
    };
    let mut out = std::ptr::null_mut();
    // SAFETY: `device` is live, the bytecode slices are valid, and `out` is
@@ -710,8 +726,84 @@ unsafe fn build(device: Obj, generation: u64, bytecode: &Bytecode) -> Result<Pip
          pipeline.release();
          return Err(format!("CreateBlendState failed ({hr:#x})"));
       }
+      if let Some(picture) = &bytecode.image
+         && let Err(err) = make_picture(device, picture, &mut pipeline.picture)
+      {
+         pipeline.release();
+         return Err(err);
+      }
    }
    Ok(pipeline)
+}
+
+/// Uploads `picture` to `device` as a texture that never changes, and makes
+/// the view shaders read it through, into `out` as texture then view.
+///
+/// # Safety
+///
+/// `device` is a live `ID3D11Device`.
+unsafe fn make_picture(device: Obj, picture: &Picture, out: &mut [usize; 2]) -> Result<(), String> {
+   type CreateTextureFn =
+      unsafe extern "system" fn(Obj, *const Texture2dDesc, *const SubresourceData, *mut Obj) -> i32;
+   type CreateViewFn = unsafe extern "system" fn(Obj, Obj, *const c_void, *mut Obj) -> i32;
+   const FORMAT_R8G8B8A8_UNORM: u32 = 28;
+   const USAGE_IMMUTABLE: u32 = 1;
+   const BIND_SHADER_RESOURCE: u32 = 0x8;
+   let row_pitch = picture
+      .width
+      .checked_mul(4)
+      .ok_or("the picture is too wide")?;
+   let fits = usize::try_from(u64::from(row_pitch) * u64::from(picture.height))
+      .is_ok_and(|len| len > 0 && len == picture.rgba.len());
+   if !fits {
+      return Err(format!("the {picture:?} doesn't hold its pixels"));
+   }
+   let desc = Texture2dDesc {
+      width: picture.width,
+      height: picture.height,
+      mip_levels: 1,
+      array_size: 1,
+      format: FORMAT_R8G8B8A8_UNORM,
+      samples: [1, 0],
+      usage: USAGE_IMMUTABLE,
+      bind_flags: BIND_SHADER_RESOURCE,
+      ..Texture2dDesc::default()
+   };
+   let data = SubresourceData {
+      data: picture.rgba.as_ptr().cast(),
+      row_pitch,
+      slice_pitch: 0,
+   };
+   let mut texture = std::ptr::null_mut();
+   // SAFETY: `device` is live, `data` points at `height` rows of
+   // `row_pitch` bytes (checked above) that outlive the call, and the out
+   // pointers are writable. Each created object's reference moves into `out`.
+   unsafe {
+      let hr = method::<CreateTextureFn>(device, dev::CREATE_TEXTURE2D)(
+         device,
+         &raw const desc,
+         &raw const data,
+         &raw mut texture,
+      );
+      out[0] = texture.addr();
+      if hr < 0 {
+         return Err(format!("CreateTexture2D failed for the picture ({hr:#x})"));
+      }
+      let mut view = std::ptr::null_mut();
+      let hr = method::<CreateViewFn>(device, dev::CREATE_SHADER_RESOURCE_VIEW)(
+         device,
+         texture,
+         std::ptr::null(),
+         &raw mut view,
+      );
+      out[1] = view.addr();
+      if hr < 0 {
+         return Err(format!(
+            "CreateShaderResourceView failed for the picture ({hr:#x})"
+         ));
+      }
+   }
+   Ok(())
 }
 
 /// Size of the texture behind a render target view.
@@ -758,7 +850,8 @@ struct Saved {
    vertex:    Obj,
    pixel:     Obj,
    constant:  Obj,
-   resource:  Obj,
+   /// What `t1` and `t2` read.
+   resources: [Obj; 2],
 }
 
 impl Saved {
@@ -787,7 +880,7 @@ impl Saved {
          vertex:    std::ptr::null_mut(),
          pixel:     std::ptr::null_mut(),
          constant:  std::ptr::null_mut(),
-         resource:  std::ptr::null_mut(),
+         resources: [std::ptr::null_mut(); 2],
       };
       // SAFETY: every out pointer is valid for the count passed; each getter
       // adds a reference that `restore` gives back.
@@ -828,8 +921,8 @@ impl Saved {
          method::<GetResourcesFn>(c, ctx::PS_GET_SHADER_RESOURCES)(
             c,
             BUFFER_SLOT,
-            1,
-            &raw mut saved.resource,
+            2,
+            saved.resources.as_mut_ptr(),
          );
       }
       saved
@@ -861,7 +954,8 @@ impl Saved {
          set_shader(c, ctx::VS_SET_SHADER, self.vertex);
          set_shader(c, ctx::PS_SET_SHADER, self.pixel);
          set_constants(c, self.constant);
-         set_resource(c, self.resource);
+         set_resource(c, BUFFER_SLOT, self.resources[0]);
+         set_resource(c, IMAGE_SLOT, self.resources[1]);
          for obj in [
             self.targets[0],
             self.targets[1],
@@ -871,7 +965,8 @@ impl Saved {
             self.vertex,
             self.pixel,
             self.constant,
-            self.resource,
+            self.resources[0],
+            self.resources[1],
          ] {
             release(obj);
          }
@@ -983,13 +1078,13 @@ unsafe fn next_buffer(
 /// # Safety
 ///
 /// `c` is a live context and `view` is null or a live shader resource view.
-unsafe fn set_resource(c: Obj, view: Obj) {
+unsafe fn set_resource(c: Obj, slot: u32, view: Obj) {
    // SAFETY: forwarded from the caller.
    unsafe {
       method::<unsafe extern "system" fn(Obj, u32, u32, *const Obj)>(
          c,
          ctx::PS_SET_SHADER_RESOURCES,
-      )(c, BUFFER_SLOT, 1, &raw const view);
+      )(c, slot, 1, &raw const view);
    }
 }
 
@@ -1001,6 +1096,8 @@ struct Objects {
    state:     Obj,
    constants: Obj,
    blend:     Obj,
+   /// The view of the theme's picture, null without one.
+   picture:   Obj,
 }
 
 /// The pipeline drawing `generation` on `c`'s device, built again when the
@@ -1043,6 +1140,7 @@ unsafe fn objects(c: Obj, generation: u64, bytecode: &Bytecode) -> Result<Object
             state:     p.state as Obj,
             constants: p.uniforms as Obj,
             blend:     p.blend as Obj,
+            picture:   p.picture[1] as Obj,
          }
       })
       .ok_or("no pipeline")?;
@@ -1079,6 +1177,7 @@ unsafe fn draw(
       state,
       constants,
       blend,
+      picture,
    } = unsafe { objects(c, job.generation, bytecode) }?;
    let small = buffer_size(bytecode.resolution, (width, height));
    let buffer = if state.is_null() {
@@ -1142,19 +1241,21 @@ unsafe fn draw(
       );
       set_shader(c, ctx::VS_SET_SHADER, vertex);
       set_constants(c, constants);
+      // Null without a picture, so a shader never reads GPUI's textures.
+      set_resource(c, IMAGE_SLOT, picture);
       if let Some(pass) = &buffer {
          // `state` draws into one texture, unblended, reading the other.
          set_targets(c, pass.target, std::ptr::null_mut());
          set_viewport(small);
          set_blend(std::ptr::null_mut());
          set_shader(c, ctx::PS_SET_SHADER, state);
-         set_resource(c, pass.previous);
+         set_resource(c, BUFFER_SLOT, pass.previous);
          method::<unsafe extern "system" fn(Obj, u32, u32)>(c, ctx::DRAW)(c, 3, 0);
       }
       set_targets(c, view, std::ptr::null_mut());
       set_viewport((width, height));
       if let Some(pass) = &buffer {
-         set_resource(c, pass.current);
+         set_resource(c, BUFFER_SLOT, pass.current);
       }
       set_blend(blend);
       set_shader(c, ctx::PS_SET_SHADER, pixel);
@@ -1217,14 +1318,27 @@ mod tests {
    /// [`render`] with the shader drawn at `resolution` percent of the
    /// target's size.
    fn render_at(wgsl: &str, resolution: u8, frames: u32, x: u32, y: u32) -> [u8; 4] {
-      render_in(wgsl, resolution, 1, frames, x, y)
+      render_with(wgsl, resolution, None, frames, x, y)
    }
 
-   /// [`render_at`], each frame drawn by `windows` renderers in turn into
+   /// [`render_at`] with `image` as the theme's picture.
+   fn render_with(
+      wgsl: &str,
+      resolution: u8,
+      image: Option<Picture>,
+      frames: u32,
+      x: u32,
+      y: u32,
+   ) -> [u8; 4] {
+      render_in(wgsl, resolution, image, 1, frames, x, y)
+   }
+
+   /// [`render_with`], each frame drawn by `windows` renderers in turn into
    /// the same target.
    fn render_in(
       wgsl: &str,
       resolution: u8,
+      image: Option<Picture>,
       windows: usize,
       frames: u32,
       x: u32,
@@ -1242,7 +1356,8 @@ mod tests {
          line: 1,
       };
       let hlsl = shader::translate(&source, resolution).expect("valid WGSL");
-      let bytecode = shader::compile(&hlsl).expect("D3DCompile");
+      let mut bytecode = shader::compile(&hlsl).expect("D3DCompile");
+      bytecode.image = image;
       let job = Job {
          generation: 1,
          program:    Program::Ready(Arc::new(bytecode)),
@@ -1363,6 +1478,7 @@ mod tests {
           @fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
           vec4f(sunbird_buffer(pos.xy).r, sunbird.frame / 5.0, 0.0, 1.0); }",
          100,
+         None,
          2,
          3,
          10,
@@ -1403,5 +1519,49 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 }
 ";
       assert_eq!(render(check, 1, 10, 10)[2], 255);
+   }
+
+   /// A 2x1 picture, red then blue.
+   fn red_blue() -> Picture {
+      Picture {
+         width:  2,
+         height: 1,
+         rgba:   vec![255, 0, 0, 255, 0, 0, 255, 255],
+      }
+   }
+
+   #[test]
+   fn the_shader_reads_the_picture() {
+      // Red where the left pixel's center is, half red and half blue between
+      // the two, and the picture's width over 4 in blue.
+      let shader = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   let left = sunbird_image(vec2f(0.25, 0.5));
+   let middle = sunbird_image(vec2f(0.5, 0.5));
+   return vec4f(left.r, middle.b, sunbird_image_size().x / 4.0, 1.0);
+}
+";
+      let [blue, green, red, alpha] = render_with(shader, 100, Some(red_blue()), 1, 10, 10);
+      assert_eq!((red, alpha), (255, 255));
+      assert!(green.abs_diff(128) <= 1, "{green}");
+      assert!(blue.abs_diff(128) <= 1, "{blue}");
+   }
+
+   #[test]
+   fn a_covering_picture_fills_the_window() {
+      // The 64x32 target and the 2x1 picture have the same shape, so the
+      // left half of the window is red and the right half blue.
+      let cover = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   return sunbird_image(sunbird_cover(pos.xy));
+}
+";
+      let left = render_with(cover, 100, Some(red_blue()), 1, 4, 16);
+      let right = render_with(cover, 100, Some(red_blue()), 1, 60, 16);
+      // BGRA.
+      assert_eq!(left, [0, 0, 255, 255]);
+      assert_eq!(right, [255, 0, 0, 255]);
    }
 }

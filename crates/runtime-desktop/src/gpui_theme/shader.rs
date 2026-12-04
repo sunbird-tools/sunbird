@@ -35,7 +35,10 @@ use naga::{
 };
 use phoenix_themes::ShaderSource;
 
-use crate::gpui_theme::events::Signals;
+use crate::gpui_theme::{
+   events::Signals,
+   picture::Picture,
+};
 
 /// What every background shader can read as `sunbird`, appended after the
 /// theme's code so errors keep the theme's line numbers. Pixels match
@@ -91,6 +94,38 @@ fn sunbird_buffer(p: vec2f) -> vec4f {
 }
 ";
 
+/// What a shader reads the theme's `@image` through, appended when the
+/// theme's code names it. `sunbird_image` takes coordinates from the
+/// picture's top left (0 to 1) and blends the four nearest pixels by hand:
+/// naga writes samplers for D3D12's sampler heap, which D3D11 lacks.
+/// `sunbird_cover` gives the coordinates where a window pixel falls when the
+/// picture covers the window, as CSS `background-size: cover` does.
+const IMAGE_PRELUDE: &str = "
+@group(0) @binding(2) var sunbird_image_texture: texture_2d<f32>;
+fn sunbird_image_size() -> vec2f {
+   return vec2f(textureDimensions(sunbird_image_texture));
+}
+fn sunbird_image_texel(p: vec2i) -> vec4f {
+   let last = vec2i(textureDimensions(sunbird_image_texture)) - vec2i(1);
+   return textureLoad(sunbird_image_texture, clamp(p, vec2i(0), last), 0);
+}
+fn sunbird_image(uv: vec2f) -> vec4f {
+   let q = uv * sunbird_image_size() - vec2f(0.5);
+   let i = vec2i(floor(q));
+   let f = q - floor(q);
+   return mix(
+      mix(sunbird_image_texel(i), sunbird_image_texel(i + vec2i(1, 0)), f.x),
+      mix(sunbird_image_texel(i + vec2i(0, 1)), sunbird_image_texel(i + vec2i(1, 1)), f.x),
+      f.y,
+   );
+}
+fn sunbird_cover(p: vec2f) -> vec2f {
+   let size = sunbird_image_size();
+   let scale = max(sunbird.resolution.x / size.x, sunbird.resolution.y / size.y);
+   return (p - 0.5 * sunbird.resolution) / (size * scale) + vec2f(0.5);
+}
+";
+
 const VERTEX_ENTRY: &str = "sunbird_fullscreen";
 /// The optional pass drawing into the buffer, before the main one.
 const STATE_ENTRY: &str = "state";
@@ -130,6 +165,23 @@ const BUFFER_BINDING: ResourceBinding = ResourceBinding {
 };
 /// The global [`BUFFER_PRELUDE`] declares.
 const BUFFER_GLOBAL: &str = "sunbird_buffer_texture";
+/// What the theme's code names to read its picture.
+const IMAGE_NAMES: [&str; 2] = ["sunbird_image", "sunbird_cover"];
+/// Where the picture is bound: `t2` in HLSL, set 0 binding 2 in SPIR-V.
+const IMAGE_BINDING: ResourceBinding = ResourceBinding {
+   group:   0,
+   binding: 2,
+};
+/// The global [`IMAGE_PRELUDE`] declares.
+const IMAGE_GLOBAL: &str = "sunbird_image_texture";
+
+/// Whether `source` reads the theme's `@image`, so the picture is loaded
+/// and bound for it.
+#[must_use]
+pub fn reads_image(source: &ShaderSource) -> bool {
+   let code = uncommented(&source.code);
+   IMAGE_NAMES.iter().any(|name| code.contains(name))
+}
 
 /// Whether `source` reads `sunbird.audio`, so Discord's sound is listened to
 /// for it. Any `.audio` counts, so reading it from a copy of `sunbird` does.
@@ -236,6 +288,8 @@ pub struct Bytecode {
    pub state:      Option<Vec<u8>>,
    /// The percent of the window's size the buffer measures.
    pub resolution: u8,
+   /// The picture the shader reads, when it reads one.
+   pub image:      Option<Picture>,
 }
 
 /// One SPIR-V module holding every stage, `sunbird` read from push
@@ -538,6 +592,9 @@ fn check(source: &ShaderSource, resolution: u8) -> Result<(Checked, ModuleInfo),
    if buffer || stretch {
       full.push_str(BUFFER_PRELUDE);
    }
+   if reads_image(source) {
+      full.push_str(IMAGE_PRELUDE);
+   }
    if stretch {
       // Window pixels to buffer pixels; at 100 percent `pos.xy` itself.
       let _ = write!(
@@ -693,6 +750,8 @@ pub struct Spirv {
    pub state_entry:    Option<CString>,
    /// The percent of the window's size the buffer measures.
    pub resolution:     u8,
+   /// The picture the shader reads, when it reads one.
+   pub image:          Option<Picture>,
 }
 
 /// Parses, validates and translates `source` to SPIR-V 1.0. `sunbird` moves
@@ -741,6 +800,7 @@ pub fn spirv(source: &ShaderSource, resolution: u8) -> Result<Spirv, ShaderError
       fragment_entry: name(&fragment)?,
       state_entry: state.as_deref().map(name).transpose()?,
       resolution,
+      image: None,
    })
 }
 
@@ -807,6 +867,7 @@ fn check_interface(module: &Module) -> Result<(String, bool), ShaderError> {
    let ours = [
       (SUNBIRD_BINDING, SUNBIRD_GLOBAL),
       (BUFFER_BINDING, BUFFER_GLOBAL),
+      (IMAGE_BINDING, IMAGE_GLOBAL),
    ];
    if let Some(other) = module.global_variables.iter().find(|(_, var)| {
       var.binding.is_some_and(|binding| {
@@ -816,8 +877,8 @@ fn check_interface(module: &Module) -> Result<(String, bool), ShaderError> {
       })
    }) {
       return Err(ShaderError::plain(format!(
-         "{} is bound to a resource, but background shaders only get `sunbird` and \
-          `sunbird_buffer`",
+         "{} is bound to a resource, but background shaders only get `sunbird`, `sunbird_buffer` \
+          and `sunbird_image`",
          other.1.name.as_deref().unwrap_or("a global")
       )));
    }
@@ -872,6 +933,7 @@ pub fn compile(hlsl: &Hlsl) -> Result<Bytecode, String> {
          .map(|(pixel, entry)| d3d_compile(pixel, entry, "ps_5_0"))
          .transpose()?,
       resolution: hlsl.resolution,
+      image:      None,
    })
 }
 
@@ -1205,9 +1267,10 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    #[test]
    fn names_in_comments_read_nothing() {
       let commented = source(
-         "// sunbird.audio\n/* sunbird_buffer /* nested */ sunbird_texel */\n@fragment fn main() \
-          -> @location(0) vec4f { return vec4f(1.0); }",
+         "// sunbird_image(uv) and sunbird.audio\n/* sunbird_buffer /* nested */ sunbird_cover \
+          */\n@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }",
       );
+      assert!(!reads_image(&commented));
       assert!(!reads_audio(&commented));
       let (checked, _) = check(&commented, 100).expect("needs no state pass");
       assert!(checked.state.is_none());
@@ -1343,6 +1406,39 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       #[cfg(windows)]
       compile(&translate(&source(code), 100).expect("translates")).expect("compiles");
       spirv(&source(code), 100).expect("writes SPIR-V");
+   }
+
+   #[test]
+   fn a_shader_can_read_a_picture() {
+      const DECORATE: u32 = 71;
+      const BINDING: u32 = 33;
+      let code = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   let uv = sunbird_cover(pos.xy) + vec2f(0.01 * sin(sunbird.time), 0.0);
+   return vec4f(sunbird_image(uv).rgb * (0.8 + 0.2 * sunbird.audio.x), 1.0);
+}
+";
+      assert!(reads_image(&source(code)));
+      assert!(!reads_image(&source(GLOW)));
+      let written = spirv(&source(code), 100).expect("writes SPIR-V");
+      // The picture is loaded with the theme, not with the shader.
+      assert!(written.image.is_none());
+      let ops = instructions(&written.words);
+      assert!(
+         ops.iter()
+            .any(|op| op[0] & 0xFFFF == DECORATE && op[2] == BINDING && op[3] == 2),
+         "the picture sits at binding 2"
+      );
+      #[cfg(windows)]
+      {
+         let hlsl = translate(&source(code), 100).expect("translates");
+         assert!(hlsl.pixel.contains("register(t2)"), "{}", hlsl.pixel);
+         assert!(!hlsl.pixel.contains("Sampler"), "no sampler to bind");
+         compile(&hlsl).expect("compiles");
+      }
+      // At a lower resolution the picture is read in the pass drawing small.
+      spirv(&source(code), 50).expect("writes SPIR-V at 50%");
    }
 
    /// Trails: `state` fades what it drew and adds a dot under the mouse,

@@ -191,6 +191,8 @@ struct CachedSpec {
    background: Option<ShaderSource>,
    /// The percent of the window's size the background shader draws at.
    resolution: u8,
+   /// What `@image` names for the background shader to read.
+   image:      Option<String>,
    backdrop:   Backdrop,
 }
 
@@ -204,6 +206,7 @@ impl CachedSpec {
          light,
          background,
          resolution: spec.meta.resolution.unwrap_or(100),
+         image: spec.meta.image.clone(),
          backdrop: spec.meta.backdrop.unwrap_or_default(),
       })
    }
@@ -745,6 +748,17 @@ pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
    Ok(true)
 }
 
+/// The themes folder, once [`load_persisted`] has the home folder.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn themes_dir() -> Option<PathBuf> {
+   STATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .home
+      .as_ref()
+      .map(|home| home.join("themes"))
+}
+
 /// Drops the saved active theme from `themes.json`, keeping quick CSS, so a
 /// theme a plugin replaced or cleared stays off at the next startup.
 pub fn forget_saved() {
@@ -874,6 +888,8 @@ pub fn reload_active() -> Result<Option<bool>, String> {
    let Some(watched) = watched else {
       return Ok(None);
    };
+   // The picture's file may have changed without the theme's.
+   crate::gpui_theme::background::reread_picture();
    let (active, stamp) = reload_watched(&watched)?;
    let mut slot = WATCH_STATE
       .0
@@ -927,6 +943,7 @@ fn sync_background(mode: ThemeMode, cached: Option<&CachedSpec>) {
    crate::gpui_theme::background::set(
       cached.and_then(|c| c.background.as_ref()),
       cached.map_or(100, |c| c.resolution),
+      cached.and_then(|c| c.image.as_deref()),
       crate::gpui_theme::background::fallback_color(base),
       cached.map_or(Backdrop::Clear, |c| c.backdrop),
    );

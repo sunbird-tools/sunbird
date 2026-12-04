@@ -1128,6 +1128,13 @@ declare namespace Phoenix {
   /// without `state` at that share of the window's size and stretches it over the window, for
   /// about a quarter of the work at 50%. `sunbird.resolution`, `sunbird.mouse` and
   /// `sunbird.scale` shrink with it. A shader with `state` always draws at full size.
+  /// `@image photo.jpg` in the header (`"image"` in JSON) gives the shader a PNG or JPEG
+  /// picture, a file in the themes folder or a `data:` URL, shrunk to 4096 pixels at most on its
+  /// longest side. `sunbird_image(uv)` reads it, bilinear, with `uv` from 0 to 1 from its top
+  /// left, `sunbird_image_texel(p)` reads one pixel and `sunbird_image_size()` is its size in
+  /// pixels. `sunbird_cover(p)` is the `uv` that window pixel `p` falls on when the picture
+  /// covers the window, like CSS `background-size: cover`. A picture that can't be read shows
+  /// as black.
   /// Translucent background colors let it show. Settings and other modals use the same colors,
   /// so when `--bg-primary` or `--bg-secondary` is under 90% opaque the screen behind them is
   /// covered with `--bg-tertiary` at 96%, unless the theme sets `--background-scrim`. Where the
