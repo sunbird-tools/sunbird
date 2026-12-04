@@ -46,6 +46,7 @@ type Obj = *mut c_void;
 /// `ID3D11DeviceContext` vtable slots (`d3d11.h` order).
 mod ctx {
    pub const GET_DEVICE: usize = 3;
+   pub const PS_SET_SHADER_RESOURCES: usize = 8;
    pub const PS_SET_SHADER: usize = 9;
    pub const VS_SET_SHADER: usize = 11;
    pub const DRAW: usize = 13;
@@ -62,6 +63,7 @@ mod ctx {
    pub const RS_SET_VIEWPORTS: usize = 44;
    pub const UPDATE_SUBRESOURCE: usize = 48;
    pub const CLEAR_RENDER_TARGET_VIEW: usize = 50;
+   pub const PS_GET_SHADER_RESOURCES: usize = 73;
    pub const PS_GET_SHADER: usize = 74;
    pub const VS_GET_SHADER: usize = 76;
    pub const PS_GET_CONSTANT_BUFFERS: usize = 77;
@@ -76,11 +78,15 @@ mod ctx {
 /// `ID3D11Device` vtable slots.
 mod dev {
    pub const CREATE_BUFFER: usize = 3;
+   pub const CREATE_TEXTURE2D: usize = 5;
+   pub const CREATE_SHADER_RESOURCE_VIEW: usize = 7;
+   pub const CREATE_RENDER_TARGET_VIEW: usize = 9;
    pub const CREATE_VERTEX_SHADER: usize = 12;
    pub const CREATE_PIXEL_SHADER: usize = 15;
    pub const CREATE_BLEND_STATE: usize = 20;
 }
 
+const ADD_REF: usize = 1;
 const RELEASE: usize = 2;
 /// `ID3D11View::GetResource`.
 const VIEW_GET_RESOURCE: usize = 7;
@@ -90,6 +96,12 @@ const RESOURCE_GET_TYPE: usize = 7;
 const TEXTURE2D_GET_DESC: usize = 10;
 const RESOURCE_DIMENSION_TEXTURE2D: u32 = 3;
 const TOPOLOGY_TRIANGLELIST: u32 = 4;
+/// The pixel shader slot the buffer is read from, `t1` in the HLSL naga
+/// writes for binding 1.
+const BUFFER_SLOT: u32 = 1;
+/// Windows that keep a buffer each; past that the one drawn longest ago
+/// goes.
+const MAX_BUFFERS: usize = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -355,6 +367,14 @@ pub fn drop_pipeline() {
    if let Some(old) = old {
       old.release();
    }
+   drop_buffer();
+}
+
+fn drop_buffer() {
+   let old = std::mem::take(&mut *BUFFERS.lock().unwrap_or_else(PoisonError::into_inner));
+   for old in old {
+      old.release();
+   }
 }
 
 /// The hook in slot `N`. It draws the background under the clear of an armed
@@ -407,6 +427,8 @@ struct Pipeline {
    generation: u64,
    vertex:     usize,
    pixel:      usize,
+   /// The `state` pass's pixel shader, 0 without one.
+   state:      usize,
    uniforms:   usize,
    /// Replaces the clear with the shader's color premultiplied by its alpha,
    /// and that alpha: GPUI presents through `DirectComposition` with
@@ -421,6 +443,7 @@ impl Pipeline {
       unsafe {
          release(self.blend as Obj);
          release(self.uniforms as Obj);
+         release(self.state as Obj);
          release(self.pixel as Obj);
          release(self.vertex as Obj);
          release(self.device as Obj);
@@ -430,11 +453,149 @@ impl Pipeline {
 
 static PIPELINE: Mutex<Option<Pipeline>> = Mutex::new(None);
 
+/// What a `state` pass draws into: two half-float textures, one read while
+/// the other is drawn, kept per window until the device, the theme or the
+/// window's size changes.
+struct Buffer {
+   /// The renderer of the window it belongs to.
+   renderer:   usize,
+   /// Held so a new device can't reuse its address while these live.
+   device:     usize,
+   generation: u64,
+   size:       (u32, u32),
+   textures:   [usize; 2],
+   targets:    [usize; 2],
+   views:      [usize; 2],
+   /// The texture the next `state` pass draws into.
+   next:       usize,
+   /// Frames drawn into it so far.
+   frame:      u32,
+}
+
+impl Buffer {
+   fn release(self) {
+      // SAFETY: each is null or holds the reference this buffer took.
+      unsafe {
+         for obj in self
+            .views
+            .into_iter()
+            .chain(self.targets)
+            .chain(self.textures)
+         {
+            release(obj as Obj);
+         }
+         release(self.device as Obj);
+      }
+   }
+}
+
+/// The buffers of the windows drawn lately, the one drawn last at the end.
+static BUFFERS: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
+
+/// Makes `renderer`'s buffer of `size` on `device`, cleared to zero with `c`.
+///
+/// # Safety
+///
+/// `c` is a live context of the live `device`, outside any armed clear.
+unsafe fn make_buffer(
+   c: Obj,
+   device: Obj,
+   renderer: usize,
+   generation: u64,
+   size: (u32, u32),
+) -> Result<Buffer, String> {
+   type CreateTextureFn =
+      unsafe extern "system" fn(Obj, *const Texture2dDesc, *const c_void, *mut Obj) -> i32;
+   type CreateViewFn = unsafe extern "system" fn(Obj, Obj, *const c_void, *mut Obj) -> i32;
+   const FORMAT_R16G16B16A16_FLOAT: u32 = 10;
+   const BIND_SHADER_RESOURCE: u32 = 0x8;
+   const BIND_RENDER_TARGET: u32 = 0x20;
+   let desc = Texture2dDesc {
+      width: size.0,
+      height: size.1,
+      mip_levels: 1,
+      array_size: 1,
+      format: FORMAT_R16G16B16A16_FLOAT,
+      samples: [1, 0],
+      bind_flags: BIND_SHADER_RESOURCE | BIND_RENDER_TARGET,
+      ..Texture2dDesc::default()
+   };
+   // SAFETY: `device` and `c` are live and every out pointer is writable.
+   // Each created object's reference moves into `buffer`, which takes one
+   // on `device` too.
+   unsafe {
+      method::<unsafe extern "system" fn(Obj) -> u32>(device, ADD_REF)(device);
+      let mut buffer = Buffer {
+         renderer,
+         device: device.addr(),
+         generation,
+         size,
+         textures: [0; 2],
+         targets: [0; 2],
+         views: [0; 2],
+         next: 0,
+         frame: 0,
+      };
+      for i in 0..2 {
+         let mut out = std::ptr::null_mut();
+         let hr = method::<CreateTextureFn>(device, dev::CREATE_TEXTURE2D)(
+            device,
+            &raw const desc,
+            std::ptr::null(),
+            &raw mut out,
+         );
+         buffer.textures[i] = out.addr();
+         if hr < 0 {
+            buffer.release();
+            return Err(format!("CreateTexture2D failed for the buffer ({hr:#x})"));
+         }
+         let texture = out;
+         out = std::ptr::null_mut();
+         let hr = method::<CreateViewFn>(device, dev::CREATE_RENDER_TARGET_VIEW)(
+            device,
+            texture,
+            std::ptr::null(),
+            &raw mut out,
+         );
+         buffer.targets[i] = out.addr();
+         if hr < 0 {
+            buffer.release();
+            return Err(format!(
+               "CreateRenderTargetView failed for the buffer ({hr:#x})"
+            ));
+         }
+         out = std::ptr::null_mut();
+         let hr = method::<CreateViewFn>(device, dev::CREATE_SHADER_RESOURCE_VIEW)(
+            device,
+            texture,
+            std::ptr::null(),
+            &raw mut out,
+         );
+         buffer.views[i] = out.addr();
+         if hr < 0 {
+            buffer.release();
+            return Err(format!(
+               "CreateShaderResourceView failed for the buffer ({hr:#x})"
+            ));
+         }
+         // No clear is armed, so the hook passes this one straight on.
+         let zero = [0.0_f32; 4];
+         method::<ClearFn>(c, ctx::CLEAR_RENDER_TARGET_VIEW)(
+            c,
+            buffer.targets[i] as Obj,
+            &raw const zero,
+         );
+      }
+      Ok(buffer)
+   }
+}
+
 /// Builds the shaders for `device`, which this takes the reference of.
 ///
 /// # Safety
 ///
 /// `device` is a live `ID3D11Device`.
+#[expect(clippy::too_many_lines, reason = "one pipeline, made object by object")]
 unsafe fn build(device: Obj, generation: u64, bytecode: &Bytecode) -> Result<Pipeline, String> {
    type CreateShaderFn = unsafe extern "system" fn(Obj, *const u8, usize, Obj, *mut Obj) -> i32;
    type CreateBufferFn =
@@ -452,6 +613,7 @@ unsafe fn build(device: Obj, generation: u64, bytecode: &Bytecode) -> Result<Pip
       generation,
       vertex: 0,
       pixel: 0,
+      state: 0,
       uniforms: 0,
       blend: 0,
    };
@@ -485,6 +647,23 @@ unsafe fn build(device: Obj, generation: u64, bytecode: &Bytecode) -> Result<Pip
          return Err(format!("CreatePixelShader failed ({hr:#x})"));
       }
       out = std::ptr::null_mut();
+      if let Some(state) = &bytecode.state {
+         let hr = method::<CreateShaderFn>(device, dev::CREATE_PIXEL_SHADER)(
+            device,
+            state.as_ptr(),
+            state.len(),
+            std::ptr::null_mut(),
+            &raw mut out,
+         );
+         pipeline.state = out.addr();
+         if hr < 0 {
+            pipeline.release();
+            return Err(format!(
+               "CreatePixelShader failed for the state pass ({hr:#x})"
+            ));
+         }
+         out = std::ptr::null_mut();
+      }
       let desc = BufferDesc {
          byte_width:      u32::try_from(size_of::<Uniforms>()).unwrap_or(32),
          usage:           USAGE_DEFAULT,
@@ -578,6 +757,7 @@ struct Saved {
    vertex:    Obj,
    pixel:     Obj,
    constant:  Obj,
+   resource:  Obj,
 }
 
 impl Saved {
@@ -592,6 +772,7 @@ impl Saved {
       type GetTopologyFn = unsafe extern "system" fn(Obj, *mut u32);
       type GetShaderFn = unsafe extern "system" fn(Obj, *mut Obj, *mut Obj, *mut u32);
       type GetBuffersFn = unsafe extern "system" fn(Obj, u32, u32, *mut Obj);
+      type GetResourcesFn = unsafe extern "system" fn(Obj, u32, u32, *mut Obj);
       let mut saved = Self {
          targets:   [std::ptr::null_mut(); 2],
          blend:     std::ptr::null_mut(),
@@ -605,6 +786,7 @@ impl Saved {
          vertex:    std::ptr::null_mut(),
          pixel:     std::ptr::null_mut(),
          constant:  std::ptr::null_mut(),
+         resource:  std::ptr::null_mut(),
       };
       // SAFETY: every out pointer is valid for the count passed; each getter
       // adds a reference that `restore` gives back.
@@ -642,6 +824,12 @@ impl Saved {
             std::ptr::null_mut(),
          );
          method::<GetBuffersFn>(c, ctx::PS_GET_CONSTANT_BUFFERS)(c, 0, 1, &raw mut saved.constant);
+         method::<GetResourcesFn>(c, ctx::PS_GET_SHADER_RESOURCES)(
+            c,
+            BUFFER_SLOT,
+            1,
+            &raw mut saved.resource,
+         );
       }
       saved
    }
@@ -672,6 +860,7 @@ impl Saved {
          set_shader(c, ctx::VS_SET_SHADER, self.vertex);
          set_shader(c, ctx::PS_SET_SHADER, self.pixel);
          set_constants(c, self.constant);
+         set_resource(c, self.resource);
          for obj in [
             self.targets[0],
             self.targets[1],
@@ -681,6 +870,7 @@ impl Saved {
             self.vertex,
             self.pixel,
             self.constant,
+            self.resource,
          ] {
             release(obj);
          }
@@ -733,22 +923,92 @@ unsafe fn set_constants(c: Obj, buffer: Obj) {
    }
 }
 
-/// Draws the background into `view`.
+/// The buffer's views for this frame's `state` pass.
+struct Pass {
+   /// What `state` draws into.
+   target:   Obj,
+   /// What it reads: the frame before.
+   previous: Obj,
+   /// What the main pass reads: the texture `target` draws.
+   current:  Obj,
+   frame:    u32,
+}
+
+/// The views of `renderer`'s buffer for this frame, making the buffer first
+/// when the device, the theme or the size changed, and moving it on a frame.
 ///
 /// # Safety
 ///
-/// `c` is GPUI's live device context and `view` the render target it just
-/// cleared, on the render thread.
-#[expect(clippy::cast_precision_loss, reason = "render targets are far below 2^24 pixels wide")]
-unsafe fn draw(
+/// `c` is a live context of the live `device`, outside any armed clear.
+unsafe fn next_buffer(
    c: Obj,
-   view: Obj,
+   device: Obj,
    renderer: usize,
-   job: &Job,
-   bytecode: &Bytecode,
-) -> Result<(), String> {
-   // SAFETY: `view` is live.
-   let (width, height) = unsafe { view_size(view) }.ok_or("the cleared target has no 2D size")?;
+   generation: u64,
+   size: (u32, u32),
+) -> Result<Pass, String> {
+   let mut held = BUFFERS.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(at) = held.iter().position(|b| b.renderer == renderer) {
+      let mine = held.remove(at);
+      if mine.device == device.addr() && mine.generation == generation && mine.size == size {
+         held.push(mine);
+      } else {
+         mine.release();
+      }
+   }
+   if held.last().is_none_or(|b| b.renderer != renderer) {
+      if held.len() >= MAX_BUFFERS {
+         held.remove(0).release();
+      }
+      // SAFETY: forwarded from the caller.
+      held.push(unsafe { make_buffer(c, device, renderer, generation, size) }?);
+   }
+   let buffer = held.last_mut().ok_or("no buffer")?;
+   let next = buffer.next;
+   let pass = Pass {
+      target:   buffer.targets[next] as Obj,
+      previous: buffer.views[1 - next] as Obj,
+      current:  buffer.views[next] as Obj,
+      frame:    buffer.frame,
+   };
+   buffer.next = 1 - next;
+   buffer.frame = buffer.frame.saturating_add(1);
+   drop(held);
+   // Only this render thread replaces the buffer, so its views outlive the
+   // draw.
+   Ok(pass)
+}
+
+/// # Safety
+///
+/// `c` is a live context and `view` is null or a live shader resource view.
+unsafe fn set_resource(c: Obj, view: Obj) {
+   // SAFETY: forwarded from the caller.
+   unsafe {
+      method::<unsafe extern "system" fn(Obj, u32, u32, *const Obj)>(
+         c,
+         ctx::PS_SET_SHADER_RESOURCES,
+      )(c, BUFFER_SLOT, 1, &raw const view);
+   }
+}
+
+/// The pipeline's objects one draw uses.
+struct Objects {
+   device:    Obj,
+   vertex:    Obj,
+   pixel:     Obj,
+   state:     Obj,
+   constants: Obj,
+   blend:     Obj,
+}
+
+/// The pipeline drawing `generation` on `c`'s device, built again when the
+/// device or the theme changed.
+///
+/// # Safety
+///
+/// `c` is GPUI's live device context, on the render thread.
+unsafe fn objects(c: Obj, generation: u64, bytecode: &Bytecode) -> Result<Objects, String> {
    let mut slot = PIPELINE.lock().unwrap_or_else(PoisonError::into_inner);
    let mut device = std::ptr::null_mut();
    // SAFETY: `c` is live; `GetDevice` adds a reference that either moves into
@@ -761,7 +1021,7 @@ unsafe fn draw(
    }
    let current = slot
       .as_ref()
-      .is_some_and(|p| p.device == device.addr() && p.generation == job.generation);
+      .is_some_and(|p| p.device == device.addr() && p.generation == generation);
    if current {
       // SAFETY: the pipeline already holds its own reference to `device`.
       unsafe { release(device) };
@@ -770,16 +1030,66 @@ unsafe fn draw(
          old.release();
       }
       // SAFETY: `device` is live and its reference moves into the pipeline.
-      *slot = Some(unsafe { build(device, job.generation, bytecode) }?);
+      *slot = Some(unsafe { build(device, generation, bytecode) }?);
    }
-   let (vertex, pixel, constants, blend) = slot
+   let objects = slot
       .as_ref()
-      .map(|p| (p.vertex as Obj, p.pixel as Obj, p.uniforms as Obj, p.blend as Obj))
+      .map(|p| {
+         Objects {
+            device:    p.device as Obj,
+            vertex:    p.vertex as Obj,
+            pixel:     p.pixel as Obj,
+            state:     p.state as Obj,
+            constants: p.uniforms as Obj,
+            blend:     p.blend as Obj,
+         }
+      })
       .ok_or("no pipeline")?;
-   // Only this render thread replaces the pipeline, so its objects outlive
-   // the draw below.
    drop(slot);
-   let uniforms = window::uniforms(renderer, width, height, job.time);
+   // Only this render thread replaces the pipeline, so its objects outlive
+   // the draw.
+   Ok(objects)
+}
+
+/// Draws the background into `view`.
+///
+/// # Safety
+///
+/// `c` is GPUI's live device context and `view` the render target it just
+/// cleared, on the render thread.
+#[expect(
+   clippy::cast_precision_loss,
+   reason = "render targets are far below 2^24 pixels wide"
+)]
+unsafe fn draw(
+   c: Obj,
+   view: Obj,
+   renderer: usize,
+   job: &Job,
+   bytecode: &Bytecode,
+) -> Result<(), String> {
+   // SAFETY: `view` is live.
+   let (width, height) = unsafe { view_size(view) }.ok_or("the cleared target has no 2D size")?;
+   // SAFETY: forwarded from the caller.
+   let Objects {
+      device,
+      vertex,
+      pixel,
+      state,
+      constants,
+      blend,
+   } = unsafe { objects(c, job.generation, bytecode) }?;
+   let buffer = if state.is_null() {
+      drop_buffer();
+      None
+   } else {
+      // SAFETY: `c` is live, of the pipeline's live device.
+      Some(unsafe { next_buffer(c, device, renderer, job.generation, (width, height)) }?)
+   };
+   let mut uniforms = window::uniforms(renderer, width, height, job.time);
+   if let Some(pass) = &buffer {
+      uniforms.frame = pass.frame as f32;
+   }
    let viewport = Viewport {
       width: width as f32,
       height: height as f32,
@@ -802,17 +1112,18 @@ unsafe fn draw(
          0,
       );
       let saved = Saved::take(c);
-      set_targets(c, view, std::ptr::null_mut());
+      let set_blend = |state: Obj| {
+         method::<unsafe extern "system" fn(Obj, Obj, *const [f32; 4], u32)>(
+            c,
+            ctx::OM_SET_BLEND_STATE,
+         )(c, state, std::ptr::null(), u32::MAX);
+      };
       method::<unsafe extern "system" fn(Obj, u32, *const Viewport)>(c, ctx::RS_SET_VIEWPORTS)(
          c,
          1,
          &raw const viewport,
       );
       method::<unsafe extern "system" fn(Obj, Obj)>(c, ctx::RS_SET_STATE)(c, std::ptr::null_mut());
-      method::<unsafe extern "system" fn(Obj, Obj, *const [f32; 4], u32)>(
-         c,
-         ctx::OM_SET_BLEND_STATE,
-      )(c, blend, std::ptr::null(), u32::MAX);
       method::<unsafe extern "system" fn(Obj, Obj)>(c, ctx::IA_SET_INPUT_LAYOUT)(
          c,
          std::ptr::null_mut(),
@@ -822,8 +1133,21 @@ unsafe fn draw(
          TOPOLOGY_TRIANGLELIST,
       );
       set_shader(c, ctx::VS_SET_SHADER, vertex);
-      set_shader(c, ctx::PS_SET_SHADER, pixel);
       set_constants(c, constants);
+      if let Some(pass) = &buffer {
+         // `state` draws into one texture, unblended, reading the other.
+         set_targets(c, pass.target, std::ptr::null_mut());
+         set_blend(std::ptr::null_mut());
+         set_shader(c, ctx::PS_SET_SHADER, state);
+         set_resource(c, pass.previous);
+         method::<unsafe extern "system" fn(Obj, u32, u32)>(c, ctx::DRAW)(c, 3, 0);
+      }
+      set_targets(c, view, std::ptr::null_mut());
+      if let Some(pass) = &buffer {
+         set_resource(c, pass.current);
+      }
+      set_blend(blend);
+      set_shader(c, ctx::PS_SET_SHADER, pixel);
       method::<unsafe extern "system" fn(Obj, u32, u32)>(c, ctx::DRAW)(c, 3, 0);
       saved.restore(c);
    }
@@ -860,10 +1184,11 @@ mod tests {
    type MapFn = unsafe extern "system" fn(Obj, Obj, u32, u32, u32, *mut Mapped) -> i32;
    type UnmapFn = unsafe extern "system" fn(Obj, Obj, u32);
 
-   /// `ID3D11Device` and `ID3D11DeviceContext` slots only the test uses.
-   const CREATE_TEXTURE2D: usize = 5;
-   const CREATE_RENDER_TARGET_VIEW: usize = 9;
+   /// The `ID3D11DeviceContext` slot only the test uses.
    const COPY_RESOURCE: usize = 47;
+
+   /// The pipeline and buffer are global, so tests draw one at a time.
+   static SERIAL: Mutex<()> = Mutex::new(());
 
    #[repr(C)]
    struct Mapped {
@@ -873,8 +1198,15 @@ mod tests {
    }
 
    /// Clears a 64x32 BGRA target on a WARP device the way the clear hook
-   /// does, draws `wgsl` over it, and returns its pixel at (x, y) as BGRA.
-   fn render(wgsl: &str, x: u32, y: u32) -> [u8; 4] {
+   /// does and draws `wgsl` over it, `frames` times, then returns its pixel
+   /// at (x, y) as BGRA.
+   fn render(wgsl: &str, frames: u32, x: u32, y: u32) -> [u8; 4] {
+      render_in(wgsl, 1, frames, x, y)
+   }
+
+   /// [`render`], each frame drawn by `windows` renderers in turn into the
+   /// same target.
+   fn render_in(wgsl: &str, windows: usize, frames: u32, x: u32, y: u32) -> [u8; 4] {
       const DRIVER_WARP: u32 = 5;
       const SDK_VERSION: u32 = 7;
       const FORMAT_B8G8R8A8: u32 = 87;
@@ -897,6 +1229,7 @@ mod tests {
       let Program::Ready(bytecode) = &job.program else {
          unreachable!()
       };
+      let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
       let mut device = std::ptr::null_mut();
       let mut context = std::ptr::null_mut();
       let mut level = 0;
@@ -926,11 +1259,11 @@ mod tests {
             bind_flags: BIND_RENDER_TARGET,
             ..Texture2dDesc::default()
          };
-         let create_texture = method::<CreateTextureFn>(device, CREATE_TEXTURE2D);
+         let create_texture = method::<CreateTextureFn>(device, dev::CREATE_TEXTURE2D);
          let mut texture = std::ptr::null_mut();
          assert!(create_texture(device, &raw const desc, std::ptr::null(), &raw mut texture) >= 0);
          let mut view = std::ptr::null_mut();
-         let create_view = method::<CreateViewFn>(device, CREATE_RENDER_TARGET_VIEW);
+         let create_view = method::<CreateViewFn>(device, dev::CREATE_RENDER_TARGET_VIEW);
          assert!(create_view(device, texture, std::ptr::null(), &raw mut view) >= 0);
          desc.usage = USAGE_STAGING;
          desc.bind_flags = 0;
@@ -939,8 +1272,12 @@ mod tests {
          assert!(create_texture(device, &raw const desc, std::ptr::null(), &raw mut staging) >= 0);
 
          let clear = method::<ClearFn>(context, ctx::CLEAR_RENDER_TARGET_VIEW);
-         clear(context, view, &raw const job.fallback);
-         draw(context, view, 0, &job, bytecode).expect("draw");
+         for _ in 0..frames {
+            for renderer in 1..=windows {
+               clear(context, view, &raw const job.fallback);
+               draw(context, view, renderer, &job, bytecode).expect("draw");
+            }
+         }
 
          method::<CopyFn>(context, COPY_RESOURCE)(context, staging, texture);
          let mut mapped = Mapped {
@@ -953,10 +1290,7 @@ mod tests {
          let at = mapped.data.add((y * mapped.row_pitch + x * 4) as usize);
          let pixel = [*at, *at.add(1), *at.add(2), *at.add(3)];
          method::<UnmapFn>(context, ctx::UNMAP)(context, staging, 0);
-         let pipeline = PIPELINE.lock().unwrap_or_else(PoisonError::into_inner).take();
-         if let Some(old) = pipeline {
-            old.release();
-         }
+         drop_pipeline();
          for obj in [staging, view, texture, context, device] {
             release(obj);
          }
@@ -969,11 +1303,47 @@ mod tests {
       let pixel = render(
          "@fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
           vec4f(1.0, 0.5, 0.0, 0.25); }",
+         1,
          10,
          20,
       );
       // BGRA: the shader's blue 0, green 0.5 and red 1 times its alpha 0.25,
       // then that alpha, in place of the opaque clear.
       assert_eq!(pixel, [0, 32, 64, 64]);
+   }
+
+   #[test]
+   fn a_state_pass_builds_on_the_frame_before() {
+      // Each frame adds a quarter to the buffer; the main pass shows it in
+      // red and the frame count in green.
+      let pixel = render(
+         "@fragment fn state(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
+          sunbird_buffer(pos.xy) + vec4f(0.25); }
+          @fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
+          vec4f(sunbird_buffer(pos.xy).r, sunbird.frame / 5.0, 0.0, 1.0); }",
+         3,
+         10,
+         20,
+      );
+      // BGRA: three quarters in red, frame 2 of the third draw over 5 in
+      // green.
+      assert_eq!(pixel, [0, 102, 191, 255]);
+   }
+
+   #[test]
+   fn each_window_keeps_its_own_state() {
+      // Two windows drawn in turn, three frames each: the last one drawn
+      // shows its own three, as if it were alone.
+      let pixel = render_in(
+         "@fragment fn state(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
+          sunbird_buffer(pos.xy) + vec4f(0.25); }
+          @fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
+          vec4f(sunbird_buffer(pos.xy).r, sunbird.frame / 5.0, 0.0, 1.0); }",
+         2,
+         3,
+         10,
+         20,
+      );
+      assert_eq!(pixel, [0, 102, 191, 255]);
    }
 }

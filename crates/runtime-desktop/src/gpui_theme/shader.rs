@@ -56,6 +56,7 @@ struct Sunbird {
    voice_changed: f32,
    in_voice: f32,
    messages: f32,
+   frame: f32,
 }
 @group(0) @binding(0) var<uniform> sunbird: Sunbird;
 @vertex
@@ -65,7 +66,34 @@ fn sunbird_fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f
 }
 ";
 
+/// What a shader with a `state` pass reads its buffer through, appended
+/// when the theme's code names it. `state` reads what it drew the frame
+/// before, the main pass what `state` drew this frame. `sunbird_buffer`
+/// blends the four nearest pixels, so it can follow a flow; at pixel
+/// centers such as `pos.xy` it is exact.
+const BUFFER_PRELUDE: &str = "
+@group(0) @binding(1) var sunbird_buffer_texture: texture_2d<f32>;
+fn sunbird_texel(p: vec2i) -> vec4f {
+   let last = vec2i(textureDimensions(sunbird_buffer_texture)) - vec2i(1);
+   return textureLoad(sunbird_buffer_texture, clamp(p, vec2i(0), last), 0);
+}
+fn sunbird_buffer(p: vec2f) -> vec4f {
+   let q = p - vec2f(0.5);
+   let i = vec2i(floor(q));
+   let f = q - floor(q);
+   return mix(
+      mix(sunbird_texel(i), sunbird_texel(i + vec2i(1, 0)), f.x),
+      mix(sunbird_texel(i + vec2i(0, 1)), sunbird_texel(i + vec2i(1, 1)), f.x),
+      f.y,
+   );
+}
+";
+
 const VERTEX_ENTRY: &str = "sunbird_fullscreen";
+/// The optional pass drawing into the buffer, before the main one.
+const STATE_ENTRY: &str = "state";
+/// What the theme's code names to read the buffer.
+const BUFFER_NAMES: [&str; 2] = ["sunbird_buffer", "sunbird_texel"];
 /// Big enough for any hand-written effect, small enough that a broken theme
 /// can't stall the compiler thread for long.
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
@@ -89,6 +117,41 @@ const CLAMPED: naga::proc::BoundsCheckPolicies = {
       binding_array: Restrict,
    }
 };
+/// Where the buffer is bound: `t1` in HLSL, set 0 binding 1 in SPIR-V.
+const BUFFER_BINDING: ResourceBinding = ResourceBinding {
+   group:   0,
+   binding: 1,
+};
+/// The global [`BUFFER_PRELUDE`] declares.
+const BUFFER_GLOBAL: &str = "sunbird_buffer_texture";
+
+/// `code` without its comments, so a name only a comment mentions isn't
+/// read. WGSL block comments nest.
+fn uncommented(code: &str) -> String {
+   let mut out = String::with_capacity(code.len());
+   let mut depth = 0_usize;
+   let mut rest = code;
+   while let Some(c) = rest.chars().next() {
+      if rest.starts_with("/*") {
+         depth += 1;
+         rest = &rest[2..];
+      } else if depth > 0 && rest.starts_with("*/") {
+         depth -= 1;
+         rest = &rest[2..];
+         if depth == 0 {
+            out.push(' ');
+         }
+      } else if depth == 0 && rest.starts_with("//") {
+         rest = rest.find('\n').map_or("", |end| &rest[end..]);
+      } else {
+         if depth == 0 {
+            out.push(c);
+         }
+         rest = &rest[c.len_utf8()..];
+      }
+   }
+   out
+}
 
 /// The `sunbird` block, laid out as WGSL, HLSL and SPIR-V all pack it.
 #[repr(C)]
@@ -101,6 +164,11 @@ pub struct Uniforms {
    pub focused:    f32,
    pub mouse_down: f32,
    pub discord:    Signals,
+   /// Frames drawn into the buffer since it was made, 0 on the first, for a
+   /// theme with a `state` pass.
+   pub frame:      f32,
+   /// Rounds the block up to the 16 bytes constant buffers come in.
+   pub padding:    [f32; 3],
 }
 
 /// Vertex and pixel shader bytecode for `ID3D11Device`.
@@ -108,9 +176,11 @@ pub struct Uniforms {
 pub struct Bytecode {
    pub vertex: Vec<u8>,
    pub pixel:  Vec<u8>,
+   /// The `state` pass's pixel shader, which draws into the buffer.
+   pub state:  Option<Vec<u8>>,
 }
 
-/// One SPIR-V module holding both stages, `sunbird` read from push
+/// One SPIR-V module holding every stage, `sunbird` read from push
 /// constants.
 #[cfg(target_os = "linux")]
 pub type Bytecode = Spirv;
@@ -381,8 +451,10 @@ pub fn build(source: &ShaderSource) -> Result<Bytecode, String> {
 /// feeds it.
 struct Checked {
    module:   Module,
-   /// The `@fragment` entry point's name.
+   /// The main `@fragment` entry point's name.
    fragment: String,
+   /// Whether a `state` pass draws into the buffer first.
+   state:    bool,
 }
 
 /// Parses and validates `source` with [`PRELUDE`] and checks its interface.
@@ -394,7 +466,13 @@ fn check(source: &ShaderSource) -> Result<(Checked, ModuleInfo), ShaderError> {
       )));
    }
    bounded(&source.code).map_err(ShaderError::plain)?;
-   let full = format!("{}\n{PRELUDE}", source.code);
+   let code = uncommented(&source.code);
+   let buffer = BUFFER_NAMES.iter().any(|name| code.contains(name));
+   let full = if buffer {
+      format!("{}\n{PRELUDE}{BUFFER_PRELUDE}", source.code)
+   } else {
+      format!("{}\n{PRELUDE}", source.code)
+   };
    let place = Placer::new(source);
    let module = naga::front::wgsl::parse_str(&full).map_err(|err| {
       let label = err
@@ -425,8 +503,21 @@ fn check(source: &ShaderSource) -> Result<(Checked, ModuleInfo), ShaderError> {
          }
          place.error(err.location(&full), message)
       })?;
-   let fragment = check_interface(&module)?;
-   Ok((Checked { module, fragment }, info))
+   let (fragment, state) = check_interface(&module)?;
+   if buffer && !state {
+      return Err(ShaderError::plain(format!(
+         "sunbird_buffer reads what `{STATE_ENTRY}` draws: add a @fragment fn {STATE_ENTRY} \
+          returning @location(0) vec4f"
+      )));
+   }
+   Ok((
+      Checked {
+         module,
+         fragment,
+         state,
+      },
+      info,
+   ))
 }
 
 /// HLSL for one background shader, with the entry point names naga gave.
@@ -436,12 +527,21 @@ pub struct Hlsl {
    pub vertex_entry: String,
    pub pixel:        String,
    pub pixel_entry:  String,
+   /// The `state` pass's pixel shader and entry point.
+   pub state:        Option<(String, String)>,
 }
 
 /// Parses, validates and translates `source` to HLSL for shader model 5.0.
 #[cfg(windows)]
 pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
-   let (Checked { module, fragment }, info) = check(source)?;
+   let (
+      Checked {
+         module,
+         fragment,
+         state,
+      },
+      info,
+   ) = check(source)?;
    let options = hlsl::Options {
       shader_model: hlsl::ShaderModel::V5_0,
       ..hlsl::Options::default()
@@ -450,12 +550,19 @@ pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
       let pipeline = hlsl::PipelineOptions {
          entry_point: Some((stage, name.to_owned())),
       };
+      // The vertex stage feeds the main pass, which matches what it feeds
+      // `state`: both read builtins only.
+      let pass = if stage == ShaderStage::Fragment {
+         name
+      } else {
+         fragment.as_str()
+      };
       let mut out = String::new();
       let reflection = hlsl::Writer::new(&mut out, &options, &pipeline)
          .write(
             &module,
             &info,
-            hlsl::FragmentEntryPoint::new(&module, &fragment).as_ref(),
+            hlsl::FragmentEntryPoint::new(&module, pass).as_ref(),
          )
          .map_err(|err| ShaderError::plain(format!("writing HLSL: {err}")))?;
       let entry = reflection
@@ -468,11 +575,15 @@ pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
    };
    let (vertex, vertex_entry) = write(ShaderStage::Vertex, VERTEX_ENTRY)?;
    let (pixel, pixel_entry) = write(ShaderStage::Fragment, &fragment)?;
+   let state = state
+      .then(|| write(ShaderStage::Fragment, STATE_ENTRY))
+      .transpose()?;
    Ok(Hlsl {
       vertex,
       vertex_entry,
       pixel,
       pixel_entry,
+      state,
    })
 }
 
@@ -482,6 +593,8 @@ pub struct Spirv {
    pub words:          Vec<u32>,
    pub vertex_entry:   CString,
    pub fragment_entry: CString,
+   /// The `state` pass's entry point, which draws into the buffer.
+   pub state_entry:    Option<CString>,
 }
 
 /// Parses, validates and translates `source` to SPIR-V 1.0. `sunbird` moves
@@ -499,6 +612,7 @@ pub fn spirv(source: &ShaderSource) -> Result<Spirv, ShaderError> {
       Checked {
          mut module,
          fragment,
+         state,
       },
       _,
    ) = check(source)?;
@@ -526,27 +640,33 @@ pub fn spirv(source: &ShaderSource) -> Result<Spirv, ShaderError> {
       words,
       vertex_entry: name(VERTEX_ENTRY)?,
       fragment_entry: name(&fragment)?,
+      state_entry: state.then(|| name(STATE_ENTRY)).transpose()?,
    })
 }
 
-/// Checks that the theme gives exactly one `@fragment` entry point reading
-/// only builtins and returning one color, and binds nothing but `sunbird`.
-/// Returns the fragment entry point's name.
-fn check_interface(module: &Module) -> Result<String, ShaderError> {
-   let mut fragments = module
+/// Checks that the theme gives one `@fragment` entry point, and maybe a
+/// `state` one, each reading only builtins and returning one color, and
+/// binds nothing but `sunbird` and the buffer. Returns the main entry
+/// point's name and whether `state` is there.
+fn check_interface(module: &Module) -> Result<(String, bool), ShaderError> {
+   let (states, mains): (Vec<_>, Vec<_>) = module
       .entry_points
       .iter()
-      .filter(|ep| ep.stage == ShaderStage::Fragment);
-   let Some(entry) = fragments.next() else {
-      return Err(ShaderError::plain(
-         "no @fragment function: the background shader needs one returning @location(0) vec4f",
-      ));
+      .filter(|ep| ep.stage == ShaderStage::Fragment)
+      .partition(|ep| ep.name == STATE_ENTRY);
+   let entry = match mains.as_slice() {
+      [] => {
+         return Err(ShaderError::plain(
+            "no @fragment function: the background shader needs one returning @location(0) vec4f",
+         ));
+      },
+      [entry] => *entry,
+      _ => {
+         return Err(ShaderError::plain(format!(
+            "more than one @fragment function: keep one, plus `{STATE_ENTRY}` for a buffer"
+         )));
+      },
    };
-   if fragments.next().is_some() {
-      return Err(ShaderError::plain(
-         "more than one @fragment function: keep one",
-      ));
-   }
    let builtin_only = |binding: Option<&Binding>, ty| {
       match binding {
          Some(Binding::BuiltIn(_)) => true,
@@ -557,42 +677,51 @@ fn check_interface(module: &Module) -> Result<String, ShaderError> {
          },
       }
    };
-   if !entry
-      .function
-      .arguments
-      .iter()
-      .all(|arg| builtin_only(arg.binding.as_ref(), arg.ty))
-   {
-      return Err(ShaderError::plain(format!(
-         "{} can only take builtins such as @builtin(position): there is no vertex data",
-         entry.name
-      )));
+   for pass in mains.iter().chain(&states) {
+      if !pass
+         .function
+         .arguments
+         .iter()
+         .all(|arg| builtin_only(arg.binding.as_ref(), arg.ty))
+      {
+         return Err(ShaderError::plain(format!(
+            "{} can only take builtins such as @builtin(position): there is no vertex data",
+            pass.name
+         )));
+      }
+      let returns_color = pass.function.result.as_ref().is_some_and(|result| {
+         matches!(result.binding, Some(Binding::Location { location: 0, .. }))
+            && module.types[result.ty].inner
+               == TypeInner::Vector {
+                  size:   VectorSize::Quad,
+                  scalar: Scalar::F32,
+               }
+      });
+      if !returns_color {
+         return Err(ShaderError::plain(format!(
+            "{} must return @location(0) vec4f",
+            pass.name
+         )));
+      }
    }
-   let returns_color = entry.function.result.as_ref().is_some_and(|result| {
-      matches!(result.binding, Some(Binding::Location { location: 0, .. }))
-         && module.types[result.ty].inner
-            == TypeInner::Vector {
-               size:   VectorSize::Quad,
-               scalar: Scalar::F32,
-            }
-   });
-   if !returns_color {
-      return Err(ShaderError::plain(format!(
-         "{} must return @location(0) vec4f",
-         entry.name
-      )));
-   }
+   let ours = [
+      (SUNBIRD_BINDING, SUNBIRD_GLOBAL),
+      (BUFFER_BINDING, BUFFER_GLOBAL),
+   ];
    if let Some(other) = module.global_variables.iter().find(|(_, var)| {
       var.binding.is_some_and(|binding| {
-         binding != SUNBIRD_BINDING || var.name.as_deref() != Some(SUNBIRD_GLOBAL)
+         !ours
+            .iter()
+            .any(|&(at, name)| binding == at && var.name.as_deref() == Some(name))
       })
    }) {
       return Err(ShaderError::plain(format!(
-         "{} is bound to a resource, but background shaders only get `sunbird`",
+         "{} is bound to a resource, but background shaders only get `sunbird` and \
+          `sunbird_buffer`",
          other.1.name.as_deref().unwrap_or("a global")
       )));
    }
-   Ok(entry.name.clone())
+   Ok((entry.name.clone(), !states.is_empty()))
 }
 
 /// Maps a location in the theme's code plus [`PRELUDE`] back to the theme
@@ -637,6 +766,11 @@ pub fn compile(hlsl: &Hlsl) -> Result<Bytecode, String> {
    Ok(Bytecode {
       vertex: d3d_compile(&hlsl.vertex, &hlsl.vertex_entry, "vs_5_0")?,
       pixel:  d3d_compile(&hlsl.pixel, &hlsl.pixel_entry, "ps_5_0")?,
+      state:  hlsl
+         .state
+         .as_ref()
+         .map(|(pixel, entry)| d3d_compile(pixel, entry, "ps_5_0"))
+         .transpose()?,
    })
 }
 
@@ -967,6 +1101,16 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       }
    }
 
+   #[test]
+   fn names_in_comments_read_nothing() {
+      let commented = source(
+         "// sunbird_buffer(uv)\n/* sunbird_texel /* nested */ sunbird_buffer */\n@fragment fn \
+          main() -> @location(0) vec4f { return vec4f(1.0); }",
+      );
+      let (checked, _) = check(&commented).expect("needs no state pass");
+      assert!(!checked.state);
+   }
+
    /// A shader indexing an array with what it computes.
    const DYNAMIC_INDEX: &str = "
 @fragment
@@ -1029,9 +1173,11 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       for (name, at) in expected {
          assert_eq!(offset(name), Some(at), "{name}");
       }
-      // Two vec2f and every other member one f32.
-      assert_eq!(members.len(), size_of::<Uniforms>() / size_of::<f32>() - 2);
-      assert_eq!(span as usize, size_of::<Uniforms>());
+      assert_eq!(offset("frame"), Some(std::mem::offset_of!(Uniforms, frame)));
+      // Two vec2f and every other member one f32, before the padding.
+      let used = std::mem::offset_of!(Uniforms, padding);
+      assert_eq!(members.len(), used / size_of::<f32>() - 2);
+      assert_eq!((span as usize).next_multiple_of(16), size_of::<Uniforms>());
       assert_eq!(size_of::<Uniforms>() % 16, 0, "constant buffers come in 16 bytes");
    }
 
@@ -1049,5 +1195,59 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       #[cfg(windows)]
       compile(&translate(&source(code)).expect("translates")).expect("compiles");
       spirv(&source(code)).expect("writes SPIR-V");
+   }
+
+   /// Trails: `state` fades what it drew and adds a dot under the mouse,
+   /// the main pass shows it.
+   const TRAILS: &str = "
+@fragment
+fn state(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   let dot = step(distance(pos.xy, sunbird.mouse), 4.0);
+   let old = select(sunbird_buffer(pos.xy), vec4f(0.0), sunbird.frame < 0.5);
+   return max(old * 0.9, vec4f(dot));
+}
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   return vec4f(sunbird_texel(vec2i(pos.xy)).rgb, 1.0);
+}
+";
+
+   #[test]
+   fn a_state_pass_reads_the_buffer() {
+      const DECORATE: u32 = 71;
+      const BINDING: u32 = 33;
+      let spirv = spirv(&source(TRAILS)).expect("writes SPIR-V");
+      assert_eq!(spirv.fragment_entry.to_str(), Ok("main"));
+      assert_eq!(
+         spirv.state_entry.as_deref().map(std::ffi::CStr::to_str),
+         Some(Ok(STATE_ENTRY))
+      );
+      let ops = instructions(&spirv.words);
+      assert!(
+         ops.iter()
+            .any(|op| op[0] & 0xFFFF == DECORATE && op[2] == BINDING && op[3] == 1),
+         "the buffer sits at binding 1"
+      );
+      #[cfg(windows)]
+      {
+         let hlsl = translate(&source(TRAILS)).expect("translates");
+         let (state, _) = hlsl.state.as_ref().expect("a state pass");
+         assert!(state.contains("register(t1)"), "{state}");
+         let bytecode = compile(&hlsl).expect("compiles");
+         assert_eq!(
+            bytecode.state.as_deref().map(|code| &code[..4]),
+            Some(&b"DXBC"[..])
+         );
+      }
+   }
+
+   #[test]
+   fn the_buffer_needs_a_state_pass() {
+      let code = "@fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
+                  sunbird_buffer(pos.xy); }";
+      let err = check(&source(code)).err().expect("no state pass");
+      assert!(err.to_string().contains("fn state"), "{err}");
+      let plain = check(&source(GLOW)).expect("valid shader").0;
+      assert!(!plain.state, "no state pass without one");
    }
 }
