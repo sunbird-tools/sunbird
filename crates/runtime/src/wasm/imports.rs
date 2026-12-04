@@ -470,6 +470,38 @@ impl settings::Host for Guest {
          Control::Multi { .. } | Control::Button => settings::Value::None,
       }
    }
+
+   fn set(&mut self, key: String, value: settings::Value) -> bool {
+      let Some(kind) = lock(&self.plugin.specs)
+         .iter()
+         .find(|spec| spec.key == key)
+         .map(|spec| spec.kind.clone())
+      else {
+         return false;
+      };
+      let chosen = match (kind, value) {
+         (settings::Kind::Switch(_), settings::Value::Switch(on)) => Chosen::Switch(on),
+         (
+            settings::Kind::Text(_) | settings::Kind::Multiline(_) | settings::Kind::Secret(_),
+            settings::Value::Text(text),
+         ) => Chosen::Text(text),
+         (settings::Kind::Select(select), settings::Value::Text(value))
+            if select.options.iter().any(|option| option.value == value) =>
+         {
+            Chosen::Text(value)
+         },
+         (settings::Kind::Number(_), settings::Value::Number(number)) => Chosen::Number(number),
+         _ => return false,
+      };
+      lock(&self.plugin.chosen).insert(key, chosen);
+      self.sync_holds();
+      // Saving takes the JS engine, which may be waiting on this plugin.
+      std::thread::spawn(|| {
+         crate::save_choices();
+         crate::refresh_settings();
+      });
+      true
+   }
 }
 
 /// A gateway registration, either side of Discord's handler.
