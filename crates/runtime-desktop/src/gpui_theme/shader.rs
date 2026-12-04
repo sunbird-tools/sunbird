@@ -57,6 +57,7 @@ struct Sunbird {
    in_voice: f32,
    messages: f32,
    frame: f32,
+   date: vec4f,
 }
 @group(0) @binding(0) var<uniform> sunbird: Sunbird;
 @vertex
@@ -171,8 +172,11 @@ pub struct Uniforms {
    /// Frames drawn into the buffer since it was made, 0 on the first, for a
    /// theme with a `state` pass.
    pub frame:      f32,
-   /// Rounds the block up to the 16 bytes constant buffers come in.
+   /// Brings `date` to the 16 bytes a `vec4f` starts on.
    pub padding:    [f32; 3],
+   /// The local date and time, as Shadertoy's `iDate`: year, month from 0,
+   /// day of the month and seconds since midnight.
+   pub date:       [f32; 4],
 }
 
 impl Uniforms {
@@ -1253,9 +1257,11 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
          assert_eq!(offset(name), Some(at), "{name}");
       }
       assert_eq!(offset("frame"), Some(std::mem::offset_of!(Uniforms, frame)));
-      // Two vec2f and every other member one f32, before the padding.
+      assert_eq!(offset("date"), Some(std::mem::offset_of!(Uniforms, date)));
+      // Two vec2f and every other member one f32 before the padding, then
+      // `date`.
       let used = std::mem::offset_of!(Uniforms, padding);
-      assert_eq!(members.len(), used / size_of::<f32>() - 2);
+      assert_eq!(members.len(), used / size_of::<f32>() - 2 + 1);
       assert_eq!((span as usize).next_multiple_of(16), size_of::<Uniforms>());
       assert_eq!(size_of::<Uniforms>() % 16, 0, "constant buffers come in 16 bytes");
    }
@@ -1273,6 +1279,18 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 ";
       #[cfg(windows)]
       compile(&translate(&source(code), 100).expect("translates")).expect("compiles");
+      spirv(&source(code), 100).expect("writes SPIR-V");
+   }
+
+   #[test]
+   fn a_shader_can_read_the_date() {
+      let code = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   let day = sunbird.date.w / 86400.0;
+   return vec4f(day, sunbird.date.y / 11.0, sunbird.date.z / 31.0, 1.0);
+}
+";
       spirv(&source(code), 100).expect("writes SPIR-V");
    }
 

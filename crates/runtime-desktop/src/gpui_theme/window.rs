@@ -250,6 +250,7 @@ pub fn uniforms(renderer: usize, width: u32, height: u32, time: f32) -> Uniforms
       time,
       scale: 1.0,
       discord: crate::gpui_theme::events::signals(),
+      date: crate::gpui_theme::clock::date(),
       ..Uniforms::default()
    };
    let Some(hwnd) = window else {

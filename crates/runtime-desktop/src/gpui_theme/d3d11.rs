@@ -1386,4 +1386,22 @@ mod tests {
       assert!(full[2].abs_diff(half[2]) <= 1, "{full:?} {half:?}");
       assert_eq!(half[3], 255);
    }
+
+   #[test]
+   fn the_shader_reads_the_local_date() {
+      // Red when every field of `date` is in its range, which a `vec4f`
+      // read from the wrong place in the constant buffer wouldn't be.
+      let check = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   let d = sunbird.date;
+   let year = step(2024.0, d.x) * step(d.x, 2200.0);
+   let month = step(0.0, d.y) * step(d.y, 11.0);
+   let day = step(1.0, d.z) * step(d.z, 31.0);
+   let seconds = step(0.0, d.w) * step(d.w, 86401.0);
+   return vec4f(year * month * day * seconds, 0.0, 0.0, 1.0);
+}
+";
+      assert_eq!(render(check, 1, 10, 10)[2], 255);
+   }
 }

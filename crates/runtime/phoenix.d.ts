@@ -1108,9 +1108,11 @@ declare namespace Phoenix {
   /// `@location(0) vec4f`, drawn behind the whole window every frame. It reads
   /// `sunbird.resolution`, `sunbird.mouse` (physical pixels from the top left, like
   /// `@builtin(position)`), `sunbird.time` in seconds, `sunbird.scale`, `sunbird.focused` and
-  /// `sunbird.mouse_down` (scale 1 on X11). It also sees what happens in Discord, as seconds
-  /// since it last happened (1e6 when it hasn't): `sunbird.message` from someone else in any
-  /// channel you receive, `sunbird.mention` (you or @everyone), `sunbird.dm`, `sunbird.sent` by
+  /// `sunbird.mouse_down` (scale 1 on X11). `sunbird.date` is the local date and time, like
+  /// Shadertoy's `iDate`: the year, the month from 0, the day of the month and the seconds since
+  /// midnight. The shader also sees what happens in Discord, as seconds since it last happened
+  /// (1e6 when it hasn't): `sunbird.message` from someone else in any channel you receive,
+  /// `sunbird.mention` (you or @everyone), `sunbird.dm`, `sunbird.sent` by
   /// you and `sunbird.typing` by someone else. `sunbird.in_voice` is 1 while you are in a voice
   /// channel or call, `sunbird.voice_changed` the seconds since you joined or left one, and
   /// `sunbird.messages` counts messages from others (wrapping at 65536). A second

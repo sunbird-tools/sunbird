@@ -17,6 +17,7 @@ use phoenix_hook::image::Image;
 
 pub mod background;
 #[cfg(target_os = "linux")] mod blur;
+#[cfg(any(windows, target_os = "linux"))] mod clock;
 #[cfg(windows)] mod d3d11;
 #[cfg(any(windows, target_os = "linux"))] pub mod events;
 mod geometry;
