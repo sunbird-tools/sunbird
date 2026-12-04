@@ -32,6 +32,8 @@ use naga::{
 };
 use phoenix_themes::ShaderSource;
 
+use crate::gpui_theme::events::Signals;
+
 /// What every background shader can read as `sunbird`, appended after the
 /// theme's code so errors keep the theme's line numbers. Pixels match
 /// `@builtin(position)`: physical, from the window's top left.
@@ -43,6 +45,14 @@ struct Sunbird {
    scale: f32,
    focused: f32,
    mouse_down: f32,
+   message: f32,
+   mention: f32,
+   dm: f32,
+   sent: f32,
+   typing: f32,
+   voice_changed: f32,
+   in_voice: f32,
+   messages: f32,
 }
 @group(0) @binding(0) var<uniform> sunbird: Sunbird;
 @vertex
@@ -67,6 +77,7 @@ pub struct Uniforms {
    pub scale:      f32,
    pub focused:    f32,
    pub mouse_down: f32,
+   pub discord:    Signals,
 }
 
 /// Vertex and pixel shader bytecode for `ID3D11Device`.
@@ -780,5 +791,66 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
          let err = translate(&source(code)).err().expect(code);
          assert!(err.to_string().contains(expected), "{code}: {err}");
       }
+   }
+
+   #[test]
+   fn uniforms_match_the_prelude_layout() {
+      let module = naga::front::wgsl::parse_str(PRELUDE).expect("prelude parses");
+      let (members, span) = module
+         .types
+         .iter()
+         .find_map(|(_, ty)| {
+            match &ty.inner {
+               TypeInner::Struct { members, span } if ty.name.as_deref() == Some("Sunbird") => {
+                  Some((members, *span))
+               },
+               _ => None,
+            }
+         })
+         .expect("prelude declares Sunbird");
+      let offset = |name: &str| {
+         members
+            .iter()
+            .find(|m| m.name.as_deref() == Some(name))
+            .map(|m| m.offset as usize)
+      };
+      let discord = std::mem::offset_of!(Uniforms, discord);
+      let expected = [
+         ("resolution", std::mem::offset_of!(Uniforms, resolution)),
+         ("mouse", std::mem::offset_of!(Uniforms, mouse)),
+         ("time", std::mem::offset_of!(Uniforms, time)),
+         ("mouse_down", std::mem::offset_of!(Uniforms, mouse_down)),
+         ("message", discord + std::mem::offset_of!(Signals, message)),
+         (
+            "in_voice",
+            discord + std::mem::offset_of!(Signals, in_voice),
+         ),
+         (
+            "messages",
+            discord + std::mem::offset_of!(Signals, messages),
+         ),
+      ];
+      for (name, at) in expected {
+         assert_eq!(offset(name), Some(at), "{name}");
+      }
+      // Two vec2f and every other member one f32.
+      assert_eq!(members.len(), size_of::<Uniforms>() / size_of::<f32>() - 2);
+      assert_eq!(span as usize, size_of::<Uniforms>());
+      assert_eq!(size_of::<Uniforms>() % 16, 0, "constant buffers come in 16 bytes");
+   }
+
+   #[test]
+   fn a_shader_can_read_discord_events() {
+      let code = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   let ping = exp(-sunbird.mention * 2.0) + exp(-sunbird.message * 4.0) * 0.3;
+   let call = sunbird.in_voice * (0.5 + 0.5 * sin(sunbird.time));
+   let fresh = fract(sunbird.messages * 0.618) + step(sunbird.sent, 1.0) + sunbird.dm;
+   return vec4f(ping, call, fresh + sunbird.typing + sunbird.voice_changed, 1.0);
+}
+";
+      let hlsl = translate(&source(code)).expect("translates");
+      compile(&hlsl).expect("compiles");
    }
 }

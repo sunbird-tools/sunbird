@@ -1061,6 +1061,13 @@ impl Platform for Desktop {
       unsafe { staff::apply(store) };
    }
 
+   fn gateway_event<'a>(&self, name: &str, data: &dyn Fn() -> Option<&'a str>) {
+      #[cfg(windows)]
+      gpui_theme::events::record(name, data);
+      #[cfg(not(windows))]
+      let _ = (name, data);
+   }
+
    fn started(&self, _first_run: bool, _plugins: &[String]) {
       let Some(state) = phoenix_runtime::state() else {
          return;

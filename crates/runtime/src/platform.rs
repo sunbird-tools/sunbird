@@ -550,6 +550,10 @@ pub trait Platform: Sync {
    /// Runs first in every gateway handler call, with the store it received.
    fn gateway(&self, store: *mut c_void);
 
+   /// Sees each gateway event's name before the plugins do. `data` reads its
+   /// JSON, for the events that need it.
+   fn gateway_event<'a>(&self, _name: &str, _data: &dyn Fn() -> Option<&'a str>) {}
+
    /// A plugin hook changed the text of a message from `original` to `shown`.
    fn rewritten(&self, _original: String, _shown: String) {}
 

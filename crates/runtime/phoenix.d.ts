@@ -1107,8 +1107,13 @@ declare namespace Phoenix {
   /// JSON): WGSL with one `@fragment` function returning `@location(0) vec4f`, drawn behind the
   /// whole window every frame. It reads `sunbird.resolution`, `sunbird.mouse` (physical pixels
   /// from the top left, like `@builtin(position)`), `sunbird.time` in seconds, `sunbird.scale`,
-  /// `sunbird.focused` and `sunbird.mouse_down`. Translucent background colors let it show.
-  /// Settings and other modals use the same colors, so when `--bg-primary` or `--bg-secondary`
+  /// `sunbird.focused` and `sunbird.mouse_down`. It also sees what happens in Discord, as seconds
+  /// since it last happened (1e6 when it hasn't): `sunbird.message` from someone else in any
+  /// channel you receive, `sunbird.mention` (you or @everyone), `sunbird.dm`, `sunbird.sent` by
+  /// you and `sunbird.typing` by someone else. `sunbird.in_voice` is 1 while you are in a voice
+  /// channel or call, `sunbird.voice_changed` the seconds since you joined or left one, and
+  /// `sunbird.messages` counts messages from others (wrapping at 65536). Translucent background
+  /// colors let it show. Settings and other modals use the same colors, so when `--bg-primary` or `--bg-secondary`
   /// is under 90% opaque the screen behind them is covered with `--bg-tertiary` at 96%, unless the
   /// theme sets `--background-scrim`. Where the shader returns an alpha below 1 the desktop
   /// shows through the window, blurred when the header has `@backdrop blur` (`"backdrop": "blur"`

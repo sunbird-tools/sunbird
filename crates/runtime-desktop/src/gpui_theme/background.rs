@@ -64,6 +64,7 @@ pub(super) mod imp {
    use crate::{
       gpui_theme::{
          d3d11,
+         events,
          shader::{
             self,
             Bytecode,
@@ -163,7 +164,9 @@ pub(super) mod imp {
          started: Instant::now(),
       });
       READY.store(false, Ordering::Release);
-      ACTIVE.store(source.is_some() && FOUND.get().is_some(), Ordering::Release);
+      let active = source.is_some() && FOUND.get().is_some();
+      ACTIVE.store(active, Ordering::Release);
+      events::listen(active);
       drop(shared);
       sync_damage_tracking();
       let Some(source) = source.filter(|_| FOUND.get().is_some()).cloned() else {

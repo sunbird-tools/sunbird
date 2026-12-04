@@ -249,6 +249,7 @@ pub fn uniforms(renderer: usize, width: u32, height: u32, time: f32) -> Uniforms
       mouse: [width as f32 / 2.0, height as f32 / 2.0],
       time,
       scale: 1.0,
+      discord: crate::gpui_theme::events::signals(),
       ..Uniforms::default()
    };
    let Some(hwnd) = window else {

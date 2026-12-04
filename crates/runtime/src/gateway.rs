@@ -562,7 +562,8 @@ unsafe fn run_detour(
       .expect("slots point here only after GATEWAY is set");
    // SAFETY: the host passes a live event for the duration of the call.
    let event = unsafe { &*event };
-   if let Some(platform) = crate::platform() {
+   let platform = crate::platform();
+   if let Some(platform) = platform {
       platform.gateway(store);
    }
    if QUEUED.swap(false, Ordering::AcqRel) {
@@ -572,6 +573,9 @@ unsafe fn run_detour(
    let name = unsafe { text(event.name) };
    // SAFETY: data is a borrowed string that outlives the call.
    let data = || unsafe { text(event.data) };
+   if let (Some(platform), Some(name)) = (platform, name) {
+      platform.gateway_event(name, &data);
+   }
    let Some((id, name)) = name.and_then(|name| Some((gateway.registry.id(name)?, name))) else {
       if let Some(fallback) = fallback {
          log::warn!("gateway event without a registry entry, forwarding to original handler");

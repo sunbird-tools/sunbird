@@ -18,6 +18,8 @@ use phoenix_hook::image::Image;
 pub mod background;
 #[cfg(windows)]
 mod d3d11;
+#[cfg(windows)]
+pub mod events;
 mod geometry;
 mod radius;
 #[cfg(windows)]

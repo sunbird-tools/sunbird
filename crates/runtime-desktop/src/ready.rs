@@ -79,12 +79,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 /// `payload` is the live payload Phoenix passes the handler, laid out as
 /// `session` read from the handler's code.
 unsafe fn rewrite(payload: *mut u8, session: &ReadySession) {
-   let Some(event) = gateway::event("READY") else {
-      return;
-   };
-   if !gateway::listened(event) {
-      return;
-   }
+   let listened = gateway::event("READY").filter(|&event| gateway::listened(event));
    // SAFETY: the handler reads the raw `&str` at these offsets of the payload.
    let (raw, raw_len, kind) = unsafe {
       (
@@ -101,13 +96,9 @@ unsafe fn rewrite(payload: *mut u8, session: &ReadySession) {
       )
    };
    if ptr == 0 {
-      log::warn!("ready: a READY without its text passes unhooked");
-      return;
-   }
-   // READY's entries already borrow the original text, so a replacement leaves
-   // them dangling and every guild lookup fails.
-   if len > TEXT_MAX {
-      log::warn!("ready: READY of {} KB passes unhooked", len / 1024);
+      if listened.is_some() {
+         log::warn!("ready: a READY without its text passes unhooked");
+      }
       return;
    }
    // SAFETY: the payload borrows the text for the handler's call.
@@ -115,6 +106,16 @@ unsafe fn rewrite(payload: *mut u8, session: &ReadySession) {
    let Ok(text) = std::str::from_utf8(bytes) else {
       return;
    };
+   note(text);
+   let Some(event) = listened else {
+      return;
+   };
+   // READY's entries already borrow the original text, so a replacement leaves
+   // them dangling and every guild lookup fails.
+   if len > TEXT_MAX {
+      log::warn!("ready: READY of {} KB passes unhooked", len / 1024);
+      return;
+   }
    let Some(json) = gateway::intercept(event, text) else {
       return;
    };
@@ -136,12 +137,27 @@ fn intercept(text: &str) -> Option<String> {
    gateway::intercept(gateway::event("READY")?, text)
 }
 
+/// Hands READY to theme shaders' events, which keep the user's own id and
+/// session from it. READY skips the gateway's registry, so it doesn't reach
+/// them through it.
+#[cfg(windows)]
+fn note(text: &str) {
+   crate::gpui_theme::events::record("READY", &|| Some(text));
+}
+
+#[cfg(not(windows))]
+const fn note(_: &str) {}
+
 extern "C" fn text_ready(out: *mut u8, ptr: *const u8, len: usize) -> *mut u8 {
    // The jump is written just before `TEXT` is set, all before Discord runs.
    let original = *TEXT.wait();
    // SAFETY: Phoenix passes the text it is about to parse.
    let text = (!ptr.is_null()).then(|| unsafe { std::slice::from_raw_parts(ptr, len) });
-   let Some(json) = text.and_then(|text| intercept(std::str::from_utf8(text).ok()?)) else {
+   let text = text.and_then(|text| std::str::from_utf8(text).ok());
+   if let Some(text) = text {
+      note(text);
+   }
+   let Some(json) = text.and_then(intercept) else {
       // SAFETY: the trampoline runs the original parse with Phoenix's
       // arguments.
       return unsafe { original(out, ptr, len) };
