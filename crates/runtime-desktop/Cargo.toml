@@ -19,6 +19,7 @@ serde_json         = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 brotli-decompressor = "5"
+naga                = { workspace = true }
 sha2                = { default-features = false, version = "0.11" }
 tar                 = { default-features = false, version = "0.4" }
 

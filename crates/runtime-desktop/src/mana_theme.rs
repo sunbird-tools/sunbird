@@ -40,8 +40,10 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::mana_theme::ManaThemeLayout;
 use phoenix_themes::{
+   Backdrop,
    Color,
    ResolvedPalette,
+   ShaderSource,
    ThemeConfig,
    ThemeMode,
    ThemeSpec,
@@ -184,15 +186,23 @@ impl AlignedBuf {
 /// Pre-resolved dark and light palettes so the UI-thread detours never parse
 /// CSS or expand `var()` chains under the state lock.
 struct CachedSpec {
-   dark:  ResolvedPalette,
-   light: ResolvedPalette,
+   dark:       ResolvedPalette,
+   light:      ResolvedPalette,
+   background: Option<ShaderSource>,
+   backdrop:   Backdrop,
 }
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
-      (dark.is_active() || light.is_active()).then_some(Self { dark, light })
+      let background = spec.shaders.background.clone();
+      (dark.is_active() || light.is_active() || background.is_some()).then_some(Self {
+         dark,
+         light,
+         background,
+         backdrop: spec.meta.backdrop.unwrap_or_default(),
+      })
    }
 
    const fn for_mode(&self, base_mode: ThemeMode) -> &ResolvedPalette {
@@ -616,7 +626,7 @@ fn reload_watched(watched: &WatchedTheme) -> Result<(bool, Option<FileStamp>), S
    {
       return Ok((false, stamp));
    }
-   sync_radius_scale_for_state(&state, cached.as_ref());
+   sync_draw_controls(&state, cached.as_ref());
    state.active_spec = cached;
    drop(state);
    request_apply();
@@ -667,7 +677,7 @@ pub fn load_persisted(home: &Path) {
       state.home = Some(home.to_owned());
       state.config = config;
       state.ephemeral_active = false;
-      sync_radius_scale_for_state(&state, cached.as_ref());
+      sync_draw_controls(&state, cached.as_ref());
       state.active_spec = cached;
       (gen_id, state.base.is_some())
    };
@@ -689,7 +699,7 @@ pub fn set_css(css: &str) -> bool {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let gen_id = commit_generation(&mut state);
       state.ephemeral_active = true;
-      sync_radius_scale_for_state(&state, cached.as_ref());
+      sync_draw_controls(&state, cached.as_ref());
       state.active_spec = cached;
       gen_id
    };
@@ -716,7 +726,7 @@ pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
    let gen_id = commit_generation(&mut state);
    state.ephemeral_active = false;
    state.config.active = Some(file.to_owned());
-   sync_radius_scale_for_state(&state, cached.as_ref());
+   sync_draw_controls(&state, cached.as_ref());
    state.active_spec = cached;
    let save = state
       .home
@@ -770,7 +780,7 @@ pub fn restore_persisted() {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let gen_id = commit_generation(&mut state);
       state.ephemeral_active = false;
-      sync_radius_scale_for_state(&state, cached.as_ref());
+      sync_draw_controls(&state, cached.as_ref());
       state.active_spec = cached;
       gen_id
    };
@@ -812,7 +822,7 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
          None
       } else {
          let gen_id = commit_generation(&mut state);
-         sync_radius_scale_for_state(&state, cached.as_ref());
+         sync_draw_controls(&state, cached.as_ref());
          state.active_spec = cached;
          let watch = cfg
             .active
@@ -884,13 +894,38 @@ fn sync_radius_scale(scale: Option<f32>) -> u32 {
    bits
 }
 
-fn sync_radius_scale_for_state(state: &ThemeState, cached: Option<&CachedSpec>) {
+/// Publishes what the renderer draw hook reads for the new theme: its
+/// `--radius-scale` and its background shader.
+fn sync_draw_controls(state: &ThemeState, cached: Option<&CachedSpec>) {
    let base_mode = state
       .base
       .as_ref()
       .map_or(state.active_mode, |base| base.base_mode);
    let scale = cached.and_then(|c| c.for_mode(base_mode).radius_scale);
    let _ = sync_radius_scale(scale);
+   sync_background(base_mode, cached);
+}
+
+/// Hands the theme's background shader to the renderer draw hook. One that
+/// can't draw falls back to the theme's own lowest background in `mode`, made
+/// opaque.
+fn sync_background(mode: ThemeMode, cached: Option<&CachedSpec>) {
+   let base = cached
+      .and_then(|c| {
+         c.for_mode(mode)
+            .tokens
+            .get("background-base-lowest")
+            .copied()
+      })
+      .unwrap_or(match mode {
+         ThemeMode::Dark => Color::DARK_INK,
+         ThemeMode::Light => Color::WHITE,
+      });
+   crate::gpui_theme::background::set(
+      cached.and_then(|c| c.background.as_ref()),
+      crate::gpui_theme::background::fallback_color(base),
+      cached.map_or(Backdrop::Clear, |c| c.backdrop),
+   );
 }
 
 /// Lock-free active `--radius-scale` multiplier, or `None` when unset.
@@ -1349,6 +1384,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       let (colors, mode, hits, radius) =
          build_active_colors(hooks, base, state.active_spec.as_ref());
       sync_radius_scale(radius);
+      sync_background(base_mode, state.active_spec.as_ref());
       let patched = if hits > 0 {
          Some(make_patched_theme(hooks, &mut state, &base_raw, &colors))
       } else if own_ptr {

@@ -1,10 +1,12 @@
-//! Theme file helpers and cross-platform `--radius-scale` Scene hook.
+//! Theme file helpers, the cross-platform `--radius-scale` Scene hook, and
+//! background shaders.
 //!
 //! Color theming is handled natively through [`crate::mana_theme`] (Discord's
 //! `SemanticColors` table). This module keeps the `gpui::Scene` draw hook
 //! for scaling corner radii and repairing split quad masks when a theme sets
 //! `--radius-scale`. Geometry is restored around `draw` so re-presented scenes
-//! never compound-scale.
+//! never compound-scale. On Windows the same hook marks the draw a theme's
+//! `@shader background` is drawn under ([`background`]).
 
 use std::path::{
    Path,
@@ -13,12 +15,22 @@ use std::path::{
 
 use phoenix_hook::image::Image;
 
+pub mod background;
+#[cfg(windows)]
+mod d3d11;
 mod geometry;
 mod radius;
+#[cfg(windows)]
+mod shader;
+#[cfg(windows)]
+mod window;
 
-/// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`.
+/// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`,
+/// and on Windows locates what background shaders draw with.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    radius::install(image, ix);
+   #[cfg(windows)]
+   background::install(ix);
 }
 
 #[must_use]

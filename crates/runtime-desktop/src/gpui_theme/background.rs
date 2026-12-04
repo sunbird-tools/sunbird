@@ -1,0 +1,468 @@
+//! Theme background shaders (`@shader background { ... }`), drawn behind
+//! GPUI's whole scene. Windows only for now: the WGSL goes through naga to
+//! HLSL and D3D11, where GPUI's renderer draws.
+//!
+//! GPUI clears the back buffer before it draws a frame. While a theme has a
+//! background shader, the renderer draw hook marks its thread, and
+//! [`d3d11`](super::d3d11) makes the window's clear opaque in the theme's
+//! base color and replaces it with the shader, so the UI lands on top. Themes
+//! let it show through translucent background tokens. Where the shader
+//! returns an alpha below 1 the desktop shows through Discord, blurred with
+//! `@backdrop blur`. A shader that fails to compile or draw leaves the opaque
+//! clear alone, so a broken theme never shows the desktop.
+
+use phoenix_themes::Color;
+
+/// Opaque clear color standing in for a shader that can't draw.
+#[must_use]
+pub fn fallback_color(color: Color) -> [f32; 4] {
+   [
+      f32::from(color.r) / 255.0,
+      f32::from(color.g) / 255.0,
+      f32::from(color.b) / 255.0,
+      1.0,
+   ]
+}
+
+#[cfg(windows)]
+pub use imp::{
+   Frame,
+   install,
+   set,
+};
+
+#[cfg(windows)]
+pub(super) mod imp {
+   use std::{
+      cell::Cell,
+      ffi::c_void,
+      ptr::NonNull,
+      sync::{
+         Arc,
+         Mutex,
+         OnceLock,
+         PoisonError,
+         atomic::{
+            AtomicBool,
+            AtomicPtr,
+            AtomicU8,
+            Ordering,
+         },
+      },
+      time::{
+         Duration,
+         Instant,
+      },
+   };
+
+   use phoenix_sigs::locate::mana_theme::ThemeBackground;
+   use phoenix_themes::{
+      Backdrop,
+      ShaderSource,
+   };
+
+   use crate::{
+      gpui_theme::{
+         d3d11,
+         shader::{
+            self,
+            Bytecode,
+         },
+         window,
+      },
+      os::{
+         DesktopOs,
+         Os,
+      },
+   };
+
+   /// What the clear hook draws for the current theme.
+   #[derive(Clone)]
+   pub enum Program {
+      /// Still compiling: keep the clear opaque.
+      Pending,
+      Ready(Arc<Bytecode>),
+      /// Logged once: keep the clear opaque.
+      Failed,
+   }
+
+   struct Shared {
+      /// Bumped on every new source so a slow compile can't publish over a
+      /// newer theme, and so the render thread rebuilds its pipeline.
+      generation: u64,
+      source:     Option<ShaderSource>,
+      program:    Program,
+      fallback:   [f32; 4],
+      started:    Instant,
+   }
+
+   static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+   /// What the renderer draw needs, located once in `prepare`.
+   static FOUND: OnceLock<ThemeBackground> = OnceLock::new();
+   /// Whether a theme declares a background shader, so draws are armed to
+   /// make the window's clear opaque.
+   static ACTIVE: AtomicBool = AtomicBool::new(false);
+   /// Whether that shader compiled and draws, so it needs frames of its own.
+   /// Only changed under the `SHARED` lock.
+   static READY: AtomicBool = AtomicBool::new(false);
+   /// Whether that theme asks for `@backdrop blur`. Only changed under the
+   /// `SHARED` lock, with the theme it comes from.
+   static BLUR: AtomicBool = AtomicBool::new(false);
+   static PUMPING: AtomicBool = AtomicBool::new(false);
+   /// What Phoenix's damage switch held before a shader turned it off.
+   static DAMAGE_BEFORE: Mutex<Option<u8>> = Mutex::new(None);
+   /// The entry that runs `gpui::Window::present`, once hooked.
+   static PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+   /// About 60 frames a second while Discord has focus.
+   const FOCUSED_FRAME: Duration = Duration::from_millis(16);
+   /// And 20 while it doesn't.
+   const UNFOCUSED_FRAME: Duration = Duration::from_millis(50);
+   /// Where an `Rc`'s value starts, after its strong and weak counts.
+   const RC_VALUE: usize = 2 * size_of::<usize>();
+
+   type PresentFn = unsafe extern "C" fn(usize);
+
+   /// One frame's worth of what the clear hook needs.
+   pub struct Job {
+      pub generation: u64,
+      pub program:    Program,
+      pub fallback:   [f32; 4],
+      pub time:       f32,
+   }
+
+   /// Keeps what drawing a background takes on this build, or says why it
+   /// can't be drawn.
+   pub fn install(ix: &crate::located::LazyIndex<'_>) {
+      match crate::located::THEME_BACKGROUND.get(ix) {
+         Ok(found) => {
+            let _ = FOUND.set(found);
+         },
+         Err(err) => log::warn!("theme shader: backgrounds disabled: {err}"),
+      }
+   }
+
+   /// Shows `source` behind Discord, or nothing for `None`. `fallback` is
+   /// the opaque clear used while it compiles or when it fails, and
+   /// `backdrop` what shows where it is transparent.
+   pub fn set(source: Option<&ShaderSource>, fallback: [f32; 4], backdrop: Backdrop) {
+      let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+      BLUR.store(backdrop == Backdrop::Blur, Ordering::Release);
+      if let Some(current) = shared.as_mut()
+         && current.source.as_ref() == source
+      {
+         current.fallback = fallback;
+         return;
+      }
+      let generation = shared.as_ref().map_or(1, |s| s.generation + 1);
+      *shared = Some(Shared {
+         generation,
+         source: source.cloned(),
+         program: Program::Pending,
+         fallback,
+         started: Instant::now(),
+      });
+      READY.store(false, Ordering::Release);
+      ACTIVE.store(source.is_some() && FOUND.get().is_some(), Ordering::Release);
+      drop(shared);
+      sync_damage_tracking();
+      let Some(source) = source.filter(|_| FOUND.get().is_some()).cloned() else {
+         return;
+      };
+      // naga recurses once for each declaration another one waits on, which a
+      // 64 KB shader can chain thousands deep, and a stack overflow ends
+      // Discord. Only the pages the thread touches are committed.
+      let spawned = std::thread::Builder::new()
+         .name("sunbird-theme-shader".to_owned())
+         .stack_size(64 << 20)
+         .spawn(move || build(generation, &source));
+      if let Err(err) = spawned {
+         log::warn!("theme shader: starting the compiler thread: {err}");
+         publish(generation, Program::Failed);
+      }
+   }
+
+   fn build(generation: u64, source: &ShaderSource) {
+      let built = std::panic::catch_unwind(|| {
+         let hlsl = shader::translate(source).map_err(|err| err.to_string())?;
+         shader::compile(&hlsl)
+      });
+      let program = match built {
+         Ok(Ok(bytecode)) => Program::Ready(Arc::new(bytecode)),
+         Ok(Err(err)) => {
+            log::warn!("theme shader: {err}, drawing the plain background");
+            Program::Failed
+         },
+         Err(_) => {
+            log::warn!("theme shader: compiling panicked, drawing the plain background");
+            Program::Failed
+         },
+      };
+      publish(generation, program);
+   }
+
+   /// Hands `program` to the clear hook, unless a newer theme came since.
+   fn publish(generation: u64, program: Program) {
+      let ready = matches!(program, Program::Ready(_));
+      let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(current) = shared.as_mut().filter(|s| s.generation == generation) else {
+         return;
+      };
+      current.program = program;
+      current.started = Instant::now();
+      READY.store(ready, Ordering::Release);
+      drop(shared);
+      sync_damage_tracking();
+      if ready {
+         start_pump();
+      }
+      crate::modal::force_redraw();
+   }
+
+   /// Drops the shader of `generation` after it failed to draw, leaving the
+   /// opaque clear.
+   pub fn fail(generation: u64, err: &str) {
+      log::warn!("theme shader: {err}, drawing the plain background");
+      publish(generation, Program::Failed);
+   }
+
+   /// What to draw this frame, or `None` when no theme has a shader.
+   pub fn job() -> Option<Job> {
+      let shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+      let job = shared.as_ref().filter(|s| s.source.is_some()).map(|current| {
+         Job {
+            generation: current.generation,
+            program:    current.program.clone(),
+            fallback:   current.fallback,
+            time:       current.started.elapsed().as_secs_f32(),
+         }
+      });
+      drop(shared);
+      job
+   }
+
+   thread_local! {
+      /// Renderer draws running on this thread, more than one when a draw
+      /// renders part of its scene into a texture of its own.
+      static DEPTH: Cell<usize> = const { Cell::new(0) };
+   }
+
+   /// Marks the renderer draw running on this thread for the clear hook.
+   pub struct Frame {
+      armed: bool,
+   }
+
+   impl Frame {
+      /// Arms the clear hook for this draw of `renderer`, unless it draws a
+      /// popup or runs inside another draw, into a texture the window draw
+      /// then shows. A damage rectangle left from before damage tracking was
+      /// turned off would have GPUI redraw only that rectangle and leave the
+      /// rest of an animated background behind, so an armed draw drops it
+      /// and redraws everything.
+      ///
+      /// # Safety
+      ///
+      /// `renderer` is the `DirectXRenderer` about to draw on this thread.
+      #[must_use]
+      pub unsafe fn enter(renderer: usize) -> Self {
+         // The one value that leaves, so its drop undoes this count once.
+         let mut frame = Self { armed: false };
+         let outer = DEPTH.replace(DEPTH.get() + 1) == 0;
+         let Some(found) = FOUND.get().filter(|_| outer) else {
+            return frame;
+         };
+         let active = ACTIVE.load(Ordering::Acquire);
+         window::sync_blur(renderer, active && BLUR.load(Ordering::Acquire));
+         if !active {
+            d3d11::drop_pipeline();
+            return frame;
+         }
+         if !window::takes_background(renderer) || !d3d11::arm(renderer, found) {
+            return frame;
+         }
+         // SAFETY: the tag is an aligned `u32` of the renderer this thread
+         // has exclusive use of during its draw, at the offset the locator
+         // read from `draw`'s own test; 0 is `None`.
+         unsafe { std::ptr::with_exposed_provenance_mut::<u32>(renderer + found.damage).write(0) };
+         frame.armed = true;
+         frame
+      }
+   }
+
+   impl Drop for Frame {
+      fn drop(&mut self) {
+         DEPTH.set(DEPTH.get() - 1);
+         if self.armed {
+            d3d11::disarm();
+         }
+      }
+   }
+
+   /// Discord's GPUI tracks damage: it redraws only what changed and skips
+   /// the frames where nothing did, which would freeze an animated
+   /// background between UI changes. While a shader draws, this sets
+   /// Phoenix's `DISCORD_GPUI_DAMAGE` switch to `off`, as if Discord had
+   /// started with it, and puts the old value back once none does.
+   fn sync_damage_tracking() {
+      /// The switch once `off` was read.
+      const OFF: u8 = 1;
+      /// The highest value it holds, for `verify`.
+      const VERIFY: u8 = 3;
+      static TOLD: AtomicBool = AtomicBool::new(false);
+      let Some(found) = FOUND.get() else {
+         return;
+      };
+      // SAFETY: `damage_switch` is the byte the locator found Phoenix's
+      // switch in, which lives as long as Discord and is only ever accessed
+      // atomically.
+      let switch = unsafe {
+         AtomicU8::from_ptr(std::ptr::with_exposed_provenance_mut(found.damage_switch))
+      };
+      let mut before = DAMAGE_BEFORE.lock().unwrap_or_else(PoisonError::into_inner);
+      if !READY.load(Ordering::Acquire) {
+         if let Some(old) = before.take() {
+            let _ = switch.compare_exchange(OFF, old, Ordering::Relaxed, Ordering::Relaxed);
+         }
+         return;
+      }
+      if before.is_some() {
+         return;
+      }
+      let old = switch.load(Ordering::Relaxed);
+      if old > VERIFY {
+         if !TOLD.swap(true, Ordering::Relaxed) {
+            log::warn!(
+               "theme shader: Phoenix's damage switch holds {old}, the background only moves when \
+                Discord redraws"
+            );
+         }
+         return;
+      }
+      switch.store(OFF, Ordering::Relaxed);
+      *before = Some(old);
+   }
+
+   /// Hooks GPUI's `Window::present`, which draws a window's last scene
+   /// again without laying anything out, so that an animated background can
+   /// move on its own without Discord rebuilding its whole UI every frame.
+   /// Only done once a theme's shader draws.
+   fn hook_present() -> bool {
+      static HOOKED: OnceLock<bool> = OnceLock::new();
+      *HOOKED.get_or_init(|| {
+         let Some(found) = FOUND.get() else {
+            return false;
+         };
+         let target = NonNull::new(std::ptr::with_exposed_provenance_mut::<c_void>(found.present));
+         let detour = NonNull::new((present_detour as *const ()).cast_mut().cast());
+         let (Some(target), Some(detour)) = (target, detour) else {
+            return false;
+         };
+         // SAFETY: `found.present` is `Window::present(&self)`, whose
+         // signature the detour has, and the detour reads the original from
+         // the slot sunhook fills before the jump.
+         match unsafe { phoenix_hook::Inline::attach_into(target, detour, &PRESENT) } {
+            Ok(_) => {
+               log::info!("theme shader: hooked Window::present @ {:#x}", found.present);
+               true
+            },
+            Err(err) => {
+               log::warn!(
+                  "theme shader: hooking Window::present: {err}, backgrounds only move when \
+                   Discord redraws"
+               );
+               false
+            },
+         }
+      })
+   }
+
+   /// Presents the window, then asks GPUI to present it again on its next
+   /// frame request when the background was drawn under it.
+   unsafe extern "C" fn present_detour(window: usize) {
+      let entry = PRESENT.load(Ordering::Acquire);
+      // SAFETY: sunhook stores the original's entry before the jump goes in.
+      let orig = unsafe { std::mem::transmute::<*mut c_void, PresentFn>(entry) };
+      let _ = d3d11::take_drawn();
+      // SAFETY: forwarding `&self`.
+      unsafe { orig(window) };
+      if !d3d11::take_drawn() || !READY.load(Ordering::Acquire) {
+         return;
+      }
+      let Some(found) = FOUND.get() else {
+         return;
+      };
+      let Some(flag) = needs_present(window, found.needs_present) else {
+         return;
+      };
+      // SAFETY: `flag` is the value of the window's `Rc<Cell<bool>>`, which
+      // read as one, alive while it presents, and GPUI only reads or sets it
+      // on this thread, the one presenting.
+      unsafe { std::ptr::with_exposed_provenance_mut::<u8>(flag).write(1) };
+   }
+
+   /// Where the `bool` of `window`'s `needs_present` sits, when the word at
+   /// `offset` in it reads as an `Rc<Cell<bool>>`: an aligned pointer to
+   /// counts that hold it and a value that is a `bool`.
+   fn needs_present(window: usize, offset: usize) -> Option<usize> {
+      let word = |bytes: &[u8]| Some(usize::from_ne_bytes(bytes.try_into().ok()?));
+      let rc = d3d11::read_word(window.checked_add(offset)?)?;
+      if rc == 0 || !rc.is_multiple_of(align_of::<usize>()) {
+         return None;
+      }
+      let rc_box = phoenix_hook::x86::read_memory(rc, RC_VALUE + 1)?;
+      let (counts, value) = rc_box.split_at_checked(RC_VALUE)?;
+      let (strong, weak) = counts.split_at_checked(size_of::<usize>())?;
+      // The window holds it, and every `Rc` keeps one weak count.
+      let held = word(strong)? > 0 && word(weak)? > 0;
+      (held && value.first().is_some_and(|&flag| flag <= 1)).then(|| rc + RC_VALUE)
+   }
+
+   /// An animated background needs frames of its own. Each one presents the
+   /// last scene again through `needs_present` and a repaint, which costs
+   /// the draw alone.
+   fn start_pump() {
+      // READY was set before: see the frame thread's fence.
+      std::sync::atomic::fence(Ordering::SeqCst);
+      if !hook_present() || PUMPING.swap(true, Ordering::AcqRel) {
+         return;
+      }
+      let spawned = std::thread::Builder::new()
+         .name("sunbird-theme-frames".to_owned())
+         .spawn(|| {
+            loop {
+               if !READY.load(Ordering::Acquire) {
+                  PUMPING.store(false, Ordering::Release);
+                  // With the one in `start_pump`: either this sees READY set
+                  // again, or that sees PUMPING cleared and starts a thread.
+                  std::sync::atomic::fence(Ordering::SeqCst);
+                  if !READY.load(Ordering::Acquire) || PUMPING.swap(true, Ordering::AcqRel) {
+                     return;
+                  }
+               }
+               Os::force_redraw(0);
+               let wait = if window::focused().is_some() { FOCUSED_FRAME } else { UNFOCUSED_FRAME };
+               std::thread::sleep(wait);
+            }
+         });
+      if let Err(err) = spawned {
+         PUMPING.store(false, Ordering::Release);
+         log::warn!("theme shader: starting the frame thread: {err}");
+      }
+   }
+}
+
+#[cfg(not(windows))]
+pub fn set(
+   source: Option<&phoenix_themes::ShaderSource>,
+   _fallback: [f32; 4],
+   _backdrop: phoenix_themes::Backdrop,
+) {
+   use std::sync::atomic::{
+      AtomicBool,
+      Ordering,
+   };
+   static TOLD: AtomicBool = AtomicBool::new(false);
+   if source.is_some() && !TOLD.swap(true, Ordering::Relaxed) {
+      log::info!("theme shader: background shaders only draw on Windows for now");
+   }
+}

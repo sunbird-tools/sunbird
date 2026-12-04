@@ -44,6 +44,7 @@ libc                    = "0.2"
 log                     = "0.4"
 memchr                  = "2"
 misstep                 = { features = [ "panic-hook", "pretty" ], version = "0.4.1" }
+naga                    = { features = [ "hlsl-out", "wgsl-in" ], version = "30" }
 object                  = { default-features = false, features = [ "elf", "macho", "pe", "read_core", "std" ], version = "0.41" }
 patcher                 = { path = "crates/patcher" }
 phoenix-hook            = { path = "crates/hook" }

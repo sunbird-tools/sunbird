@@ -266,6 +266,11 @@ pub static MANA_THEME: Locator<ManaTheme> =
    Locator::new("mana_theme::mana_theme", |ix| mana_theme::mana_theme(ix));
 pub static SCENE_DRAW: Locator<SceneDraw> =
    Locator::new("mana_theme::scene_draw", |ix| mana_theme::scene_draw(ix));
+#[cfg(windows)]
+pub static THEME_BACKGROUND: Locator<mana_theme::ThemeBackground> =
+   Locator::new("mana_theme::theme_background", |ix| {
+      mana_theme::theme_background(ix)
+   });
 pub static COMMANDS: Locator<Commands> =
    Locator::new("commands::commands", |ix| commands::commands(ix));
 pub static GUILD_AFK: Locator<GuildAfk> =
@@ -338,6 +343,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &VIEWS,
       &PANE_COMMANDS,
       &SCENE_DRAW,
+      #[cfg(windows)]
+      &THEME_BACKGROUND,
       &AVATAR_VIEWER,
       &FAVORITE_MEDIA,
       &PENDING_COUNTS,
