@@ -972,6 +972,27 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "theme background",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows only".to_owned());
+         }
+         let found = mana_theme::theme_background(ix)?;
+         Ok(format!(
+            "damage +{:#x}, target +{:#x}, context +{:#x}, damage switch {:#x}, present {}, \
+             needs_present +{:#x}",
+            found.damage,
+            found.target,
+            found.context,
+            found.damage_switch,
+            hookable(ix, found.present)?,
+            found.needs_present
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "optimistic delete",
       families: DESKTOP,
       run:      |ix| {
