@@ -312,6 +312,32 @@ mod tests {
    }
 
    #[test]
+   fn resolution_comes_from_the_header_or_json() {
+      use crate::ThemeSpec;
+
+      let css = |text: &str| ThemeSpec::parse_css(text).meta.resolution;
+      assert_eq!(
+         css("/**\n * @name H\n * @resolution 50%\n */\n:root {}"),
+         Some(50)
+      );
+      assert_eq!(css("/* @resolution 40 */"), Some(40));
+      assert_eq!(css("/* @resolution 5% */"), Some(25));
+      assert_eq!(css("/* @resolution 300% */"), Some(100));
+      assert_eq!(css("/* @resolution low */"), None);
+      assert_eq!(css("/* @resolution 0 */"), None);
+      let half = ThemeSpec::parse_css("/* @resolution 50% */");
+      let odd = ThemeSpec::parse_css("/* @resolution low */");
+      assert_eq!(half.merge(&odd).meta.resolution, Some(50));
+
+      let json = |text: &str| ThemeSpec::parse_json(text).expect("json").meta.resolution;
+      assert_eq!(json(r#"{ "name": "J", "resolution": 50 }"#), Some(50));
+      assert_eq!(json(r#"{ "name": "J", "resolution": 0.5 }"#), None);
+      assert_eq!(json(r#"{ "name": "J", "resolution": 50.6 }"#), Some(51));
+      assert_eq!(json(r#"{ "name": "J", "resolution": 70000 }"#), Some(100));
+      assert_eq!(css("/* @resolution 70000% */"), Some(100));
+   }
+
+   #[test]
    fn unclosed_block_runs_to_the_end() {
       let (rest, shaders) = extract(":root{}\n@shader background {\nfn f() {");
       assert_eq!(rest, ":root{}\n");

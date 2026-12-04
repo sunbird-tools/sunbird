@@ -189,6 +189,8 @@ struct CachedSpec {
    dark:       ResolvedPalette,
    light:      ResolvedPalette,
    background: Option<ShaderSource>,
+   /// The percent of the window's size the background shader draws at.
+   resolution: u8,
    backdrop:   Backdrop,
 }
 
@@ -201,6 +203,7 @@ impl CachedSpec {
          dark,
          light,
          background,
+         resolution: spec.meta.resolution.unwrap_or(100),
          backdrop: spec.meta.backdrop.unwrap_or_default(),
       })
    }
@@ -923,6 +926,7 @@ fn sync_background(mode: ThemeMode, cached: Option<&CachedSpec>) {
       });
    crate::gpui_theme::background::set(
       cached.and_then(|c| c.background.as_ref()),
+      cached.map_or(100, |c| c.resolution),
       crate::gpui_theme::background::fallback_color(base),
       cached.map_or(Backdrop::Clear, |c| c.backdrop),
    );

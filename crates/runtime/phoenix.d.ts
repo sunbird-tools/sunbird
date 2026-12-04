@@ -1119,6 +1119,10 @@ declare namespace Phoenix {
   /// `sunbird_texel(p)` (one texel) read back. In `state` they read the frame before, in the main
   /// function what `state` just drew. The buffer starts at zero and starts over when the window
   /// is resized or the shader changes; `sunbird.frame` counts the frames since, 0 on the first.
+  /// `@resolution 50%` in the header (`"resolution": 50` in JSON, from 25 to 100) draws a shader
+  /// without `state` at that share of the window's size and stretches it over the window, for
+  /// about a quarter of the work at 50%. `sunbird.resolution`, `sunbird.mouse` and
+  /// `sunbird.scale` shrink with it. A shader with `state` always draws at full size.
   /// Translucent background colors let it show. Settings and other modals use the same colors,
   /// so when `--bg-primary` or `--bg-secondary` is under 90% opaque the screen behind them is
   /// covered with `--bg-tertiary` at 96%, unless the theme sets `--background-scrim`. Where the

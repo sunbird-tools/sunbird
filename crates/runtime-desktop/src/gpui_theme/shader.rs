@@ -92,6 +92,10 @@ fn sunbird_buffer(p: vec2f) -> vec4f {
 const VERTEX_ENTRY: &str = "sunbird_fullscreen";
 /// The optional pass drawing into the buffer, before the main one.
 const STATE_ENTRY: &str = "state";
+/// The main pass of a shader drawn at a `@resolution` below 100%: its own
+/// main function draws into the buffer, as `state` would, and this stretches
+/// the buffer over the window.
+const STRETCH_ENTRY: &str = "sunbird_stretch";
 /// What the theme's code names to read the buffer.
 const BUFFER_NAMES: [&str; 2] = ["sunbird_buffer", "sunbird_texel"];
 /// Big enough for any hand-written effect, small enough that a broken theme
@@ -171,13 +175,45 @@ pub struct Uniforms {
    pub padding:    [f32; 3],
 }
 
+impl Uniforms {
+   /// What a shader drawing at `resolution` percent of the window these
+   /// uniforms describe, into a buffer of `size`, reads: that size, and the
+   /// mouse and the scale shrunk as the stretch reads the buffer.
+   #[must_use]
+   #[expect(
+      clippy::cast_precision_loss,
+      reason = "buffers are far below 2^24 pixels wide"
+   )]
+   pub fn shrunk(self, resolution: u8, size: (u32, u32)) -> Self {
+      let share = f32::from(resolution.clamp(1, 100)) / 100.0;
+      let [x, y] = self.mouse;
+      Self {
+         resolution: [size.0 as f32, size.1 as f32],
+         mouse: [x * share, y * share],
+         scale: self.scale * share,
+         ..self
+      }
+   }
+}
+
+/// What the buffer measures for a window of `size` when the shader draws at
+/// `resolution` percent of it.
+#[must_use]
+pub fn buffer_size(resolution: u8, size: (u32, u32)) -> (u32, u32) {
+   let percent = u32::from(resolution.clamp(1, 100));
+   let shrink = |side: u32| side.saturating_mul(percent).div_ceil(100).max(1);
+   (shrink(size.0), shrink(size.1))
+}
+
 /// Vertex and pixel shader bytecode for `ID3D11Device`.
 #[cfg(windows)]
 pub struct Bytecode {
-   pub vertex: Vec<u8>,
-   pub pixel:  Vec<u8>,
+   pub vertex:     Vec<u8>,
+   pub pixel:      Vec<u8>,
    /// The `state` pass's pixel shader, which draws into the buffer.
-   pub state:  Option<Vec<u8>>,
+   pub state:      Option<Vec<u8>>,
+   /// The percent of the window's size the buffer measures.
+   pub resolution: u8,
 }
 
 /// One SPIR-V module holding every stage, `sunbird` read from push
@@ -434,31 +470,37 @@ impl fmt::Display for ShaderError {
    }
 }
 
-/// Builds what this OS draws `source` with.
+/// Builds what this OS draws `source` with, at `resolution` percent of the
+/// window's size.
 #[cfg(windows)]
-pub fn build(source: &ShaderSource) -> Result<Bytecode, String> {
-   let hlsl = translate(source).map_err(|err| err.to_string())?;
+pub fn build(source: &ShaderSource, resolution: u8) -> Result<Bytecode, String> {
+   let hlsl = translate(source, resolution).map_err(|err| err.to_string())?;
    compile(&hlsl)
 }
 
-/// Builds what this OS draws `source` with.
+/// Builds what this OS draws `source` with, at `resolution` percent of the
+/// window's size.
 #[cfg(target_os = "linux")]
-pub fn build(source: &ShaderSource) -> Result<Bytecode, String> {
-   spirv(source).map_err(|err| err.to_string())
+pub fn build(source: &ShaderSource, resolution: u8) -> Result<Bytecode, String> {
+   spirv(source, resolution).map_err(|err| err.to_string())
 }
 
 /// A theme's shader, parsed, validated and checked against what the draw
 /// feeds it.
 struct Checked {
-   module:   Module,
+   module:     Module,
    /// The main `@fragment` entry point's name.
-   fragment: String,
-   /// Whether a `state` pass draws into the buffer first.
-   state:    bool,
+   fragment:   String,
+   /// The entry point drawing into the buffer first, if any.
+   state:      Option<String>,
+   /// The percent of the window's size the buffer measures.
+   resolution: u8,
 }
 
 /// Parses and validates `source` with [`PRELUDE`] and checks its interface.
-fn check(source: &ShaderSource) -> Result<(Checked, ModuleInfo), ShaderError> {
+/// Below 100 percent, the theme's main function draws into the buffer at
+/// that share of the window's size, and [`STRETCH_ENTRY`] is the main pass.
+fn check(source: &ShaderSource, resolution: u8) -> Result<(Checked, ModuleInfo), ShaderError> {
    if source.code.len() > MAX_SOURCE_BYTES {
       return Err(ShaderError::plain(format!(
          "the shader is {} bytes, over the {MAX_SOURCE_BYTES} byte limit",
@@ -468,11 +510,20 @@ fn check(source: &ShaderSource) -> Result<(Checked, ModuleInfo), ShaderError> {
    bounded(&source.code).map_err(ShaderError::plain)?;
    let code = uncommented(&source.code);
    let buffer = BUFFER_NAMES.iter().any(|name| code.contains(name));
-   let full = if buffer {
-      format!("{}\n{PRELUDE}{BUFFER_PRELUDE}", source.code)
-   } else {
-      format!("{}\n{PRELUDE}", source.code)
-   };
+   let resolution = resolution.clamp(1, 100);
+   let stretch = resolution < 100;
+   let mut full = format!("{}\n{PRELUDE}", source.code);
+   if buffer || stretch {
+      full.push_str(BUFFER_PRELUDE);
+   }
+   if stretch {
+      // Window pixels to buffer pixels; at 100 percent `pos.xy` itself.
+      let _ = write!(
+         full,
+         "@fragment\nfn {STRETCH_ENTRY}(@builtin(position) pos: vec4f) -> @location(0) vec4f \
+          {{\n   return sunbird_buffer(pos.xy * {resolution}.0 / 100.0);\n}}\n"
+      );
+   }
    let place = Placer::new(source);
    let module = naga::front::wgsl::parse_str(&full).map_err(|err| {
       let label = err
@@ -510,14 +561,33 @@ fn check(source: &ShaderSource) -> Result<(Checked, ModuleInfo), ShaderError> {
           returning @location(0) vec4f"
       )));
    }
-   Ok((
-      Checked {
-         module,
-         fragment,
-         state,
+   let checked = match (stretch, state) {
+      (false, state) => {
+         Checked {
+            module,
+            fragment,
+            state: state.then(|| STATE_ENTRY.to_owned()),
+            resolution,
+         }
       },
-      info,
-   ))
+      (true, false) => {
+         Checked {
+            module,
+            fragment: STRETCH_ENTRY.to_owned(),
+            state: Some(fragment),
+            resolution,
+         }
+      },
+      (true, true) => {
+         // The buffer is the theme's own: it picks what it draws small.
+         log::warn!(
+            "theme shader: @resolution only applies to shaders without a `{STATE_ENTRY}` pass, \
+             drawing at full size"
+         );
+         return check(source, 100);
+      },
+   };
+   Ok((checked, info))
 }
 
 /// HLSL for one background shader, with the entry point names naga gave.
@@ -529,19 +599,22 @@ pub struct Hlsl {
    pub pixel_entry:  String,
    /// The `state` pass's pixel shader and entry point.
    pub state:        Option<(String, String)>,
+   /// The percent of the window's size the buffer measures.
+   pub resolution:   u8,
 }
 
 /// Parses, validates and translates `source` to HLSL for shader model 5.0.
 #[cfg(windows)]
-pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
+pub fn translate(source: &ShaderSource, resolution: u8) -> Result<Hlsl, ShaderError> {
    let (
       Checked {
          module,
          fragment,
          state,
+         resolution,
       },
       info,
-   ) = check(source)?;
+   ) = check(source, resolution)?;
    let options = hlsl::Options {
       shader_model: hlsl::ShaderModel::V5_0,
       ..hlsl::Options::default()
@@ -576,7 +649,7 @@ pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
    let (vertex, vertex_entry) = write(ShaderStage::Vertex, VERTEX_ENTRY)?;
    let (pixel, pixel_entry) = write(ShaderStage::Fragment, &fragment)?;
    let state = state
-      .then(|| write(ShaderStage::Fragment, STATE_ENTRY))
+      .map(|state| write(ShaderStage::Fragment, &state))
       .transpose()?;
    Ok(Hlsl {
       vertex,
@@ -584,6 +657,7 @@ pub fn translate(source: &ShaderSource) -> Result<Hlsl, ShaderError> {
       pixel,
       pixel_entry,
       state,
+      resolution,
    })
 }
 
@@ -595,6 +669,8 @@ pub struct Spirv {
    pub fragment_entry: CString,
    /// The `state` pass's entry point, which draws into the buffer.
    pub state_entry:    Option<CString>,
+   /// The percent of the window's size the buffer measures.
+   pub resolution:     u8,
 }
 
 /// Parses, validates and translates `source` to SPIR-V 1.0. `sunbird` moves
@@ -603,7 +679,7 @@ pub struct Spirv {
 /// fullscreen triangle covers either way, and `@builtin(position)` already
 /// counts from the top left.
 #[cfg(any(target_os = "linux", test))]
-pub fn spirv(source: &ShaderSource) -> Result<Spirv, ShaderError> {
+pub fn spirv(source: &ShaderSource, resolution: u8) -> Result<Spirv, ShaderError> {
    use naga::{
       AddressSpace,
       back::spv,
@@ -613,9 +689,10 @@ pub fn spirv(source: &ShaderSource) -> Result<Spirv, ShaderError> {
          mut module,
          fragment,
          state,
+         resolution,
       },
       _,
-   ) = check(source)?;
+   ) = check(source, resolution)?;
    for (_, var) in module.global_variables.iter_mut() {
       if var.binding == Some(SUNBIRD_BINDING) {
          var.space = AddressSpace::Immediate;
@@ -640,7 +717,8 @@ pub fn spirv(source: &ShaderSource) -> Result<Spirv, ShaderError> {
       words,
       vertex_entry: name(VERTEX_ENTRY)?,
       fragment_entry: name(&fragment)?,
-      state_entry: state.then(|| name(STATE_ENTRY)).transpose()?,
+      state_entry: state.as_deref().map(name).transpose()?,
+      resolution,
    })
 }
 
@@ -652,7 +730,7 @@ fn check_interface(module: &Module) -> Result<(String, bool), ShaderError> {
    let (states, mains): (Vec<_>, Vec<_>) = module
       .entry_points
       .iter()
-      .filter(|ep| ep.stage == ShaderStage::Fragment)
+      .filter(|ep| ep.stage == ShaderStage::Fragment && ep.name != STRETCH_ENTRY)
       .partition(|ep| ep.name == STATE_ENTRY);
    let entry = match mains.as_slice() {
       [] => {
@@ -764,13 +842,14 @@ impl Placer {
 #[cfg(windows)]
 pub fn compile(hlsl: &Hlsl) -> Result<Bytecode, String> {
    Ok(Bytecode {
-      vertex: d3d_compile(&hlsl.vertex, &hlsl.vertex_entry, "vs_5_0")?,
-      pixel:  d3d_compile(&hlsl.pixel, &hlsl.pixel_entry, "ps_5_0")?,
-      state:  hlsl
+      vertex:     d3d_compile(&hlsl.vertex, &hlsl.vertex_entry, "vs_5_0")?,
+      pixel:      d3d_compile(&hlsl.pixel, &hlsl.pixel_entry, "ps_5_0")?,
+      state:      hlsl
          .state
          .as_ref()
          .map(|(pixel, entry)| d3d_compile(pixel, entry, "ps_5_0"))
          .transpose()?,
+      resolution: hlsl.resolution,
    })
 }
 
@@ -944,7 +1023,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       const PUSH_CONSTANT: u32 = 9;
       const BINDING: u32 = 33;
       const DESCRIPTOR_SET: u32 = 34;
-      let spirv = spirv(&source(GLOW)).expect("valid shader");
+      let spirv = spirv(&source(GLOW), 100).expect("valid shader");
       assert_eq!(spirv.words[0], 0x0723_0203, "SPIR-V magic");
       assert_eq!(spirv.vertex_entry.to_str(), Ok(VERTEX_ENTRY));
       assert_eq!(spirv.fragment_entry.to_str(), Ok("main"));
@@ -973,7 +1052,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    #[cfg(windows)]
    #[test]
    fn compiles_a_mouse_glow_to_d3d_bytecode() {
-      let hlsl = translate(&source(GLOW)).expect("valid shader");
+      let hlsl = translate(&source(GLOW), 100).expect("valid shader");
       assert!(hlsl.pixel.contains("register(b0)"), "{}", hlsl.pixel);
       let bytecode = compile(&hlsl).expect("D3DCompile");
       // Every DXBC container starts with its magic.
@@ -984,7 +1063,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    #[test]
    fn points_errors_at_the_theme_file() {
       let code = "\n@fragment\nfn main() -> @location(0) vec4f {\n   return vec4f(nope);\n}\n";
-      let err = check(&source(code)).err().expect("unknown identifier");
+      let err = check(&source(code), 100).err().expect("unknown identifier");
       assert_eq!(err.line, Some(13), "{err}");
       assert!(err.message.contains("nope"), "{err}");
    }
@@ -998,10 +1077,10 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
          ))
       };
       let passes = |source: &ShaderSource, what: &str| {
-         check(source).expect(what);
+         check(source, 100).expect(what);
       };
       let refused = |source: &ShaderSource, expected: &str| {
-         let err = check(source).err().expect("refused");
+         let err = check(source, 100).err().expect("refused");
          assert!(err.to_string().contains(expected), "{err}");
       };
       refused(
@@ -1096,7 +1175,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
          ),
       ];
       for (code, expected) in cases {
-         let err = check(&source(code)).err().expect(code);
+         let err = check(&source(code), 100).err().expect(code);
          assert!(err.to_string().contains(expected), "{code}: {err}");
       }
    }
@@ -1107,8 +1186,8 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
          "// sunbird_buffer(uv)\n/* sunbird_texel /* nested */ sunbird_buffer */\n@fragment fn \
           main() -> @location(0) vec4f { return vec4f(1.0); }",
       );
-      let (checked, _) = check(&commented).expect("needs no state pass");
-      assert!(!checked.state);
+      let (checked, _) = check(&commented, 100).expect("needs no state pass");
+      assert!(checked.state.is_none());
    }
 
    /// A shader indexing an array with what it computes.
@@ -1124,7 +1203,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    fn clamps_computed_indices_on_spirv() {
       const OP_EXT_INST: u32 = 12;
       const UMIN: u32 = 38;
-      let spirv = spirv(&source(DYNAMIC_INDEX)).expect("valid shader");
+      let spirv = spirv(&source(DYNAMIC_INDEX), 100).expect("valid shader");
       assert!(
          instructions(&spirv.words)
             .iter()
@@ -1193,8 +1272,8 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 }
 ";
       #[cfg(windows)]
-      compile(&translate(&source(code)).expect("translates")).expect("compiles");
-      spirv(&source(code)).expect("writes SPIR-V");
+      compile(&translate(&source(code), 100).expect("translates")).expect("compiles");
+      spirv(&source(code), 100).expect("writes SPIR-V");
    }
 
    /// Trails: `state` fades what it drew and adds a dot under the mouse,
@@ -1216,7 +1295,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    fn a_state_pass_reads_the_buffer() {
       const DECORATE: u32 = 71;
       const BINDING: u32 = 33;
-      let spirv = spirv(&source(TRAILS)).expect("writes SPIR-V");
+      let spirv = spirv(&source(TRAILS), 100).expect("writes SPIR-V");
       assert_eq!(spirv.fragment_entry.to_str(), Ok("main"));
       assert_eq!(
          spirv.state_entry.as_deref().map(std::ffi::CStr::to_str),
@@ -1230,7 +1309,7 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       );
       #[cfg(windows)]
       {
-         let hlsl = translate(&source(TRAILS)).expect("translates");
+         let hlsl = translate(&source(TRAILS), 100).expect("translates");
          let (state, _) = hlsl.state.as_ref().expect("a state pass");
          assert!(state.contains("register(t1)"), "{state}");
          let bytecode = compile(&hlsl).expect("compiles");
@@ -1245,9 +1324,58 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    fn the_buffer_needs_a_state_pass() {
       let code = "@fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
                   sunbird_buffer(pos.xy); }";
-      let err = check(&source(code)).err().expect("no state pass");
+      let err = check(&source(code), 100).err().expect("no state pass");
       assert!(err.to_string().contains("fn state"), "{err}");
-      let plain = check(&source(GLOW)).expect("valid shader").0;
-      assert!(!plain.state, "no state pass without one");
+      let plain = check(&source(GLOW), 100).expect("valid shader").0;
+      assert!(plain.state.is_none(), "no state pass without one");
+   }
+
+   #[test]
+   fn a_lower_resolution_draws_main_into_the_buffer() {
+      let (checked, _) = check(&source(GLOW), 50).expect("valid shader");
+      assert_eq!(checked.fragment, STRETCH_ENTRY);
+      assert_eq!(checked.state.as_deref(), Some("main"));
+      assert_eq!(checked.resolution, 50);
+      let spirv = spirv(&source(GLOW), 50).expect("writes SPIR-V");
+      assert_eq!(spirv.fragment_entry.to_str(), Ok(STRETCH_ENTRY));
+      assert_eq!(spirv.resolution, 50);
+      assert_eq!(
+         spirv.state_entry.as_deref().map(std::ffi::CStr::to_str),
+         Some(Ok("main"))
+      );
+      #[cfg(windows)]
+      {
+         let hlsl = translate(&source(GLOW), 50).expect("translates");
+         let bytecode = compile(&hlsl).expect("compiles");
+         assert!(bytecode.state.is_some(), "main draws into the buffer");
+         assert_eq!(bytecode.resolution, 50);
+      }
+      // A theme with its own buffer keeps it, at full size.
+      let (trails, _) = check(&source(TRAILS), 50).expect("valid shader");
+      assert_eq!(trails.fragment, "main");
+      assert_eq!(trails.state.as_deref(), Some(STATE_ENTRY));
+      assert_eq!(trails.resolution, 100);
+      let (full, _) = check(&source(GLOW), 100).expect("valid shader");
+      assert_eq!((full.fragment.as_str(), full.state), ("main", None));
+   }
+
+   #[test]
+   fn a_lower_resolution_shrinks_what_the_shader_sees() {
+      let window = Uniforms {
+         resolution: [1001.0, 600.0],
+         mouse: [500.0, 300.0],
+         scale: 1.5,
+         ..Uniforms::default()
+      };
+      assert_eq!(buffer_size(50, (1001, 600)), (501, 300));
+      // The size of the buffer it draws, rounded up from 500.5.
+      let half = window.shrunk(50, (501, 300));
+      assert_eq!(half.resolution, [501.0, 300.0]);
+      assert_eq!(half.mouse, [250.0, 150.0]);
+      assert!((half.scale - 0.75).abs() < f32::EPSILON);
+      let whole = window.shrunk(100, (1001, 600));
+      assert_eq!(whole.resolution, window.resolution);
+      assert_eq!(buffer_size(25, (3, 1)), (1, 1));
+      assert_eq!(buffer_size(100, (1920, 1080)), (1920, 1080));
    }
 }

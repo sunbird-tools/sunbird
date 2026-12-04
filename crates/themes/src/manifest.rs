@@ -37,6 +37,9 @@ pub struct ThemeManifest {
    pub mode:         Option<ThemeMode>,
    #[serde(default, skip_serializing_if = "Option::is_none")]
    pub backdrop:     Option<Backdrop>,
+   /// Percent of the window's size the background shader draws at.
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub resolution:   Option<f32>,
    /// Base variables applied in both dark and light modes (with or without
    /// leading `--`).
    #[serde(default)]
@@ -84,6 +87,9 @@ impl From<ThemeManifest> for ThemeSpec {
             source:      manifest.source,
             mode:        manifest.mode,
             backdrop:    manifest.backdrop,
+            resolution:  manifest
+               .resolution
+               .and_then(|percent| crate::css::resolution_percent(f64::from(percent))),
          },
          root:         normalize_map(manifest.tokens),
          dark:         normalize_map(manifest.dark_tokens),

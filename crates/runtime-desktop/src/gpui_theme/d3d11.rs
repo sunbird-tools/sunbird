@@ -37,6 +37,7 @@ use crate::gpui_theme::{
    shader::{
       Bytecode,
       Uniforms,
+      buffer_size,
    },
    window,
 };
@@ -1079,22 +1080,34 @@ unsafe fn draw(
       constants,
       blend,
    } = unsafe { objects(c, job.generation, bytecode) }?;
+   let small = buffer_size(bytecode.resolution, (width, height));
    let buffer = if state.is_null() {
       drop_buffer();
       None
    } else {
       // SAFETY: `c` is live, of the pipeline's live device.
-      Some(unsafe { next_buffer(c, device, renderer, job.generation, (width, height)) }?)
+      Some(unsafe { next_buffer(c, device, renderer, job.generation, small) }?)
    };
-   let mut uniforms = window::uniforms(renderer, width, height, job.time);
+   let mut uniforms =
+      window::uniforms(renderer, width, height, job.time).shrunk(bytecode.resolution, small);
    if let Some(pass) = &buffer {
       uniforms.frame = pass.frame as f32;
    }
-   let viewport = Viewport {
-      width: width as f32,
-      height: height as f32,
-      max_depth: 1.0,
-      ..Viewport::default()
+   let set_viewport = |(width, height): (u32, u32)| {
+      let viewport = Viewport {
+         width: width as f32,
+         height: height as f32,
+         max_depth: 1.0,
+         ..Viewport::default()
+      };
+      // SAFETY: `c` is live and `viewport` outlives the call.
+      unsafe {
+         method::<unsafe extern "system" fn(Obj, u32, *const Viewport)>(c, ctx::RS_SET_VIEWPORTS)(
+            c,
+            1,
+            &raw const viewport,
+         );
+      }
    };
    // SAFETY: `c` is live, the pipeline's objects belong to its device, and
    // every pointer passed outlives the call. State is put back afterwards.
@@ -1118,11 +1131,6 @@ unsafe fn draw(
             ctx::OM_SET_BLEND_STATE,
          )(c, state, std::ptr::null(), u32::MAX);
       };
-      method::<unsafe extern "system" fn(Obj, u32, *const Viewport)>(c, ctx::RS_SET_VIEWPORTS)(
-         c,
-         1,
-         &raw const viewport,
-      );
       method::<unsafe extern "system" fn(Obj, Obj)>(c, ctx::RS_SET_STATE)(c, std::ptr::null_mut());
       method::<unsafe extern "system" fn(Obj, Obj)>(c, ctx::IA_SET_INPUT_LAYOUT)(
          c,
@@ -1137,12 +1145,14 @@ unsafe fn draw(
       if let Some(pass) = &buffer {
          // `state` draws into one texture, unblended, reading the other.
          set_targets(c, pass.target, std::ptr::null_mut());
+         set_viewport(small);
          set_blend(std::ptr::null_mut());
          set_shader(c, ctx::PS_SET_SHADER, state);
          set_resource(c, pass.previous);
          method::<unsafe extern "system" fn(Obj, u32, u32)>(c, ctx::DRAW)(c, 3, 0);
       }
       set_targets(c, view, std::ptr::null_mut());
+      set_viewport((width, height));
       if let Some(pass) = &buffer {
          set_resource(c, pass.current);
       }
@@ -1201,12 +1211,25 @@ mod tests {
    /// does and draws `wgsl` over it, `frames` times, then returns its pixel
    /// at (x, y) as BGRA.
    fn render(wgsl: &str, frames: u32, x: u32, y: u32) -> [u8; 4] {
-      render_in(wgsl, 1, frames, x, y)
+      render_at(wgsl, 100, frames, x, y)
    }
 
-   /// [`render`], each frame drawn by `windows` renderers in turn into the
-   /// same target.
-   fn render_in(wgsl: &str, windows: usize, frames: u32, x: u32, y: u32) -> [u8; 4] {
+   /// [`render`] with the shader drawn at `resolution` percent of the
+   /// target's size.
+   fn render_at(wgsl: &str, resolution: u8, frames: u32, x: u32, y: u32) -> [u8; 4] {
+      render_in(wgsl, resolution, 1, frames, x, y)
+   }
+
+   /// [`render_at`], each frame drawn by `windows` renderers in turn into
+   /// the same target.
+   fn render_in(
+      wgsl: &str,
+      resolution: u8,
+      windows: usize,
+      frames: u32,
+      x: u32,
+      y: u32,
+   ) -> [u8; 4] {
       const DRIVER_WARP: u32 = 5;
       const SDK_VERSION: u32 = 7;
       const FORMAT_B8G8R8A8: u32 = 87;
@@ -1218,7 +1241,7 @@ mod tests {
          code: wgsl.to_owned(),
          line: 1,
       };
-      let hlsl = shader::translate(&source).expect("valid WGSL");
+      let hlsl = shader::translate(&source, resolution).expect("valid WGSL");
       let bytecode = shader::compile(&hlsl).expect("D3DCompile");
       let job = Job {
          generation: 1,
@@ -1339,11 +1362,28 @@ mod tests {
           sunbird_buffer(pos.xy) + vec4f(0.25); }
           @fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
           vec4f(sunbird_buffer(pos.xy).r, sunbird.frame / 5.0, 0.0, 1.0); }",
+         100,
          2,
          3,
          10,
          20,
       );
       assert_eq!(pixel, [0, 102, 191, 255]);
+   }
+
+   #[test]
+   fn a_lower_resolution_is_stretched_over_the_window() {
+      // A red ramp across the window, and in green the width the shader
+      // sees out of the target's 64.
+      let ramp = "@fragment fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f { return \
+                  vec4f(pos.x / sunbird.resolution.x, sunbird.resolution.x / 64.0, 0.0, 1.0); }";
+      let full = render(ramp, 1, 20, 20);
+      let half = render_at(ramp, 50, 1, 20, 20);
+      // BGRA: the ramp lands where it would at full size, from half as
+      // many pixels, and the shader saw a 32 pixel wide window.
+      assert_eq!(full[1], 255);
+      assert_eq!(half[1], 128);
+      assert!(full[2].abs_diff(half[2]) <= 1, "{full:?} {half:?}");
+      assert_eq!(half[3], 255);
    }
 }

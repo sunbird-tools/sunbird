@@ -97,6 +97,9 @@ impl ThemeSpec {
       if overlay.meta.mode.is_some() {
          out.meta.mode = overlay.meta.mode;
       }
+      if overlay.meta.resolution.is_some() {
+         out.meta.resolution = overlay.meta.resolution;
+      }
       if overlay.meta.backdrop.is_some() {
          out.meta.backdrop = overlay.meta.backdrop;
       }
