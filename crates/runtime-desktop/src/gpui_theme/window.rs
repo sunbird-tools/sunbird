@@ -251,6 +251,7 @@ pub fn uniforms(renderer: usize, width: u32, height: u32, time: f32) -> Uniforms
       scale: 1.0,
       discord: crate::gpui_theme::events::signals(),
       date: crate::gpui_theme::clock::date(),
+      audio: crate::gpui_theme::audio::levels(),
       ..Uniforms::default()
    };
    let Some(hwnd) = window else {

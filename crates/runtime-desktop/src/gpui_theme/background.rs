@@ -208,6 +208,8 @@ pub(super) mod imp {
       let active = source.is_some() && FOUND.get().is_some();
       ACTIVE.store(active, Ordering::Release);
       events::listen(active);
+      #[cfg(windows)]
+      crate::gpui_theme::audio::listen(active && source.is_some_and(shader::reads_audio));
       drop(shared);
       sync_damage_tracking();
       let Some(source) = source.filter(|_| FOUND.get().is_some()).cloned() else {

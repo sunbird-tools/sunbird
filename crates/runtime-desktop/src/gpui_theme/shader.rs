@@ -58,6 +58,7 @@ struct Sunbird {
    messages: f32,
    frame: f32,
    date: vec4f,
+   audio: vec4f,
 }
 @group(0) @binding(0) var<uniform> sunbird: Sunbird;
 @vertex
@@ -130,6 +131,20 @@ const BUFFER_BINDING: ResourceBinding = ResourceBinding {
 /// The global [`BUFFER_PRELUDE`] declares.
 const BUFFER_GLOBAL: &str = "sunbird_buffer_texture";
 
+/// Whether `source` reads `sunbird.audio`, so Discord's sound is listened to
+/// for it. Any `.audio` counts, so reading it from a copy of `sunbird` does.
+#[cfg(any(windows, test))]
+#[must_use]
+pub fn reads_audio(source: &ShaderSource) -> bool {
+   let code = uncommented(&source.code);
+   code.match_indices('.').any(|(at, _)| {
+      code[at + 1..]
+         .trim_start()
+         .strip_prefix("audio")
+         .is_some_and(|rest| !rest.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
+   })
+}
+
 /// `code` without its comments, so a name only a comment mentions isn't
 /// read. WGSL block comments nest.
 fn uncommented(code: &str) -> String {
@@ -177,6 +192,9 @@ pub struct Uniforms {
    /// The local date and time, as Shadertoy's `iDate`: year, month from 0,
    /// day of the month and seconds since midnight.
    pub date:       [f32; 4],
+   /// How loud Discord's sound is, from 0 to 1: all of it, then its lows,
+   /// mids and highs.
+   pub audio:      [f32; 4],
 }
 
 impl Uniforms {
@@ -1187,11 +1205,25 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    #[test]
    fn names_in_comments_read_nothing() {
       let commented = source(
-         "// sunbird_buffer(uv)\n/* sunbird_texel /* nested */ sunbird_buffer */\n@fragment fn \
-          main() -> @location(0) vec4f { return vec4f(1.0); }",
+         "// sunbird.audio\n/* sunbird_buffer /* nested */ sunbird_texel */\n@fragment fn main() \
+          -> @location(0) vec4f { return vec4f(1.0); }",
       );
+      assert!(!reads_audio(&commented));
       let (checked, _) = check(&commented, 100).expect("needs no state pass");
       assert!(checked.state.is_none());
+   }
+
+   #[test]
+   fn hears_audio_read_through_a_copy() {
+      let main = |body: &str| {
+         source(&format!(
+            "@fragment fn main() -> @location(0) vec4f {{ {body} }}"
+         ))
+      };
+      assert!(reads_audio(&main("return sunbird.audio;")));
+      assert!(reads_audio(&main("let s = sunbird; return s . audio;")));
+      assert!(!reads_audio(&main("let audio = 1.0; return vec4f(audio);")));
+      assert!(!reads_audio(&main("return vec4f(sunbird.audio_ish);")));
    }
 
    /// A shader indexing an array with what it computes.
@@ -1258,12 +1290,17 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       }
       assert_eq!(offset("frame"), Some(std::mem::offset_of!(Uniforms, frame)));
       assert_eq!(offset("date"), Some(std::mem::offset_of!(Uniforms, date)));
+      assert_eq!(offset("audio"), Some(std::mem::offset_of!(Uniforms, audio)));
       // Two vec2f and every other member one f32 before the padding, then
-      // `date`.
+      // `date` and `audio`.
       let used = std::mem::offset_of!(Uniforms, padding);
-      assert_eq!(members.len(), used / size_of::<f32>() - 2 + 1);
+      assert_eq!(members.len(), used / size_of::<f32>() - 2 + 2);
       assert_eq!((span as usize).next_multiple_of(16), size_of::<Uniforms>());
-      assert_eq!(size_of::<Uniforms>() % 16, 0, "constant buffers come in 16 bytes");
+      assert_eq!(
+         size_of::<Uniforms>() % 16,
+         0,
+         "constant buffers come in 16 bytes"
+      );
    }
 
    #[test]
@@ -1291,6 +1328,20 @@ fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
    return vec4f(day, sunbird.date.y / 11.0, sunbird.date.z / 31.0, 1.0);
 }
 ";
+      spirv(&source(code), 100).expect("writes SPIR-V");
+   }
+
+   #[test]
+   fn a_shader_can_read_the_audio() {
+      let code = "
+@fragment
+fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+   let beat = sunbird.audio.x * (0.5 + 0.5 * sunbird.audio.y);
+   return vec4f(beat, sunbird.audio.z, sunbird.audio.w, 1.0);
+}
+";
+      #[cfg(windows)]
+      compile(&translate(&source(code), 100).expect("translates")).expect("compiles");
       spirv(&source(code), 100).expect("writes SPIR-V");
    }
 

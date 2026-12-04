@@ -246,7 +246,7 @@ fn d3d11_module() -> Option<usize> {
 }
 
 /// The module `addr` lies in.
-fn module_at(addr: usize) -> Option<usize> {
+pub(super) fn module_at(addr: usize) -> Option<usize> {
    const FROM_ADDRESS: u32 = 4;
    const UNCHANGED_REFCOUNT: u32 = 2;
    let mut module = std::ptr::null_mut();
