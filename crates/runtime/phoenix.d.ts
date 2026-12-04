@@ -1110,9 +1110,9 @@ declare namespace Phoenix {
   /// `@builtin(position)`), `sunbird.time` in seconds, `sunbird.scale`, `sunbird.focused` and
   /// `sunbird.mouse_down` (scale 1 on X11). `sunbird.date` is the local date and time, like
   /// Shadertoy's `iDate`: the year, the month from 0, the day of the month and the seconds since
-  /// midnight. On Windows `sunbird.audio` is how loud Discord's sound is, from 0 to 1: `x` all
-  /// of it, `y` the lows, `z` the mids and `w` the highs, so voices in a call, a stream or
-  /// Discord's own sounds can move a theme (0 on Linux for now). The shader also sees what
+  /// midnight. `sunbird.audio` is how loud Discord's sound is, from 0 to 1: `x` all of it, `y`
+  /// the lows, `z` the mids and `w` the highs, so voices in a call, a stream or Discord's own
+  /// sounds can move a theme. The shader also sees what
   /// happens in Discord, as seconds since it last happened
   /// (1e6 when it hasn't): `sunbird.message` from someone else in any channel you receive,
   /// `sunbird.mention` (you or @everyone), `sunbird.dm`, `sunbird.sent` by

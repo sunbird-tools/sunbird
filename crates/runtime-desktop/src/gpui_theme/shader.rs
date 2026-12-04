@@ -185,7 +185,6 @@ pub fn reads_image(source: &ShaderSource) -> bool {
 
 /// Whether `source` reads `sunbird.audio`, so Discord's sound is listened to
 /// for it. Any `.audio` counts, so reading it from a copy of `sunbird` does.
-#[cfg(any(windows, test))]
 #[must_use]
 pub fn reads_audio(source: &ShaderSource) -> bool {
    let code = uncommented(&source.code);

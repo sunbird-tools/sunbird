@@ -473,7 +473,6 @@ pub(super) mod imp {
    /// is parsed or measured for a shader that doesn't draw.
    fn listen(source: Option<&ShaderSource>) {
       events::listen(source.is_some());
-      #[cfg(windows)]
       crate::gpui_theme::audio::listen(source.is_some_and(shader::reads_audio));
    }
 

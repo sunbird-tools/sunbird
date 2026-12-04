@@ -2503,6 +2503,7 @@ fn window_uniforms(area: Rect, surface: u64, job: &Job) -> Uniforms {
       focused: f32::from(u8::from(input.focused)),
       discord: events::signals(),
       date: crate::gpui_theme::clock::date(),
+      audio: crate::gpui_theme::audio::levels(),
       ..Uniforms::default()
    }
 }

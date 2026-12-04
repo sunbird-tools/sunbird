@@ -15,7 +15,7 @@ use std::path::{
 
 use phoenix_hook::image::Image;
 
-#[cfg(windows)] mod audio;
+#[cfg(any(windows, target_os = "linux"))] mod audio;
 pub mod background;
 #[cfg(target_os = "linux")] mod blur;
 #[cfg(any(windows, target_os = "linux"))] mod clock;
