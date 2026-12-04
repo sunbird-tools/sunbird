@@ -56,6 +56,7 @@ use crate::gpui_theme::{
       fail,
       job,
    },
+   blur,
    events,
    input::{
       self,
@@ -757,6 +758,16 @@ fn surfaces() -> MutexGuard<'static, Vec<(u64, Window)>> {
    SURFACES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Discord's main window: the one the largest swapchain shows.
+pub fn main_window() -> Option<Window> {
+   let surface = devices()
+      .iter()
+      .filter_map(Device::largest)
+      .max_by_key(|known| u64::from(known.extent[0]) * u64::from(known.extent[1]))
+      .map(|known| known.surface)?;
+   window_of(surface)
+}
+
 /// The window `surface` shows.
 fn window_of(surface: u64) -> Option<Window> {
    surfaces()
@@ -1417,7 +1428,8 @@ unsafe fn create_surface<Info>(
    if let (SUCCESS, Some(info)) = (result, unsafe { info.as_ref() }) {
       // SAFETY: a successful create wrote the surface.
       let handle = unsafe { *surface };
-      surfaces().push((handle, window(info)));
+      let window = window(info);
+      surfaces().push((handle, window));
    }
    result
 }
@@ -1436,7 +1448,10 @@ unsafe extern "system" fn create_wayland_surface(
          info,
          allocator,
          surface,
-         |info| Window::Wayland(info.surface.addr()),
+         |info| {
+            blur::note_display(info.display);
+            Window::Wayland(info.surface.addr())
+         },
       )
    }
 }
@@ -1485,7 +1500,19 @@ unsafe extern "system" fn destroy_surface(
    surface: u64,
    allocator: *const c_void,
 ) {
-   surfaces().retain(|(known, _)| *known != surface);
+   let gone = {
+      let mut known = surfaces();
+      let gone = known
+         .iter()
+         .find(|(known, _)| *known == surface)
+         .map(|&(_, window)| window);
+      known.retain(|(known, _)| *known != surface);
+      gone
+   };
+   // Its `wl_surface` still lives, so the blur behind it can still go.
+   if let Some(Window::Wayland(surface)) = gone {
+      blur::forget(surface);
+   }
    // SAFETY: the app passes a live instance.
    if let Some(destroy) = unsafe { instance_proc::<DestroyFn>(instance, c"vkDestroySurfaceKHR") } {
       // SAFETY: forwarding the caller's own arguments.

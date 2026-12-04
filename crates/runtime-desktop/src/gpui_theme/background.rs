@@ -8,10 +8,11 @@
 //! side ([`d3d11`](super::d3d11) or [`vulkan`](super::vulkan)) makes the
 //! window's clear opaque in the theme's base color and replaces it with the
 //! shader, so the UI lands on top. Themes let it show through translucent
-//! background tokens. On Windows, where the shader returns an alpha below 1
-//! the desktop shows through Discord, blurred with `@backdrop blur`. A shader
-//! that fails to compile or draw leaves the opaque clear alone, so a broken
-//! theme never shows the desktop.
+//! background tokens. Where the shader returns an alpha below 1 the desktop
+//! shows through Discord, blurred with `@backdrop blur` on Windows and where
+//! the Wayland compositor blurs on Linux. A shader that fails to compile or
+//! draw leaves the opaque clear alone, so a broken theme never shows the
+//! desktop.
 
 use phoenix_themes::Color;
 
@@ -64,7 +65,10 @@ pub(super) mod imp {
    };
 
    #[cfg(target_os = "linux")]
-   use crate::gpui_theme::vulkan as gpu;
+   use crate::gpui_theme::{
+      blur,
+      vulkan as gpu,
+   };
    #[cfg(windows)]
    use crate::gpui_theme::{
       d3d11 as gpu,
@@ -115,7 +119,6 @@ pub(super) mod imp {
    static READY: AtomicBool = AtomicBool::new(false);
    /// Whether that theme asks for `@backdrop blur`. Only changed under the
    /// `SHARED` lock, with the theme it comes from.
-   #[cfg(windows)]
    static BLUR: AtomicBool = AtomicBool::new(false);
    static PUMPING: AtomicBool = AtomicBool::new(false);
    /// What Phoenix's damage switch held before a shader turned it off.
@@ -159,12 +162,7 @@ pub(super) mod imp {
    /// `backdrop` what shows where it is transparent.
    pub fn set(source: Option<&ShaderSource>, fallback: [f32; 4], backdrop: Backdrop) {
       let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-      #[cfg(windows)]
       BLUR.store(backdrop == Backdrop::Blur, Ordering::Release);
-      #[cfg(not(windows))]
-      if backdrop == Backdrop::Blur {
-         log::info!("theme shader: @backdrop blur only blurs on Windows");
-      }
       if let Some(current) = shared.as_mut()
          && current.source.as_ref() == source
       {
@@ -286,6 +284,8 @@ pub(super) mod imp {
          let active = ACTIVE.load(Ordering::Acquire);
          #[cfg(windows)]
          window::sync_blur(renderer, active && BLUR.load(Ordering::Acquire));
+         #[cfg(target_os = "linux")]
+         blur::sync(gpu::main_window(), active && BLUR.load(Ordering::Acquire));
          if !active {
             gpu::drop_pipeline();
             return frame;
