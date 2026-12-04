@@ -9,8 +9,13 @@ use serde::{
 
 use crate::{
    css::{
+      Backdrop,
       ThemeMeta,
       ThemeMode,
+   },
+   shader::{
+      ShaderSource,
+      ThemeShaders,
    },
    spec::ThemeSpec,
 };
@@ -30,6 +35,8 @@ pub struct ThemeManifest {
    pub source:       Option<String>,
    #[serde(default, skip_serializing_if = "Option::is_none")]
    pub mode:         Option<ThemeMode>,
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub backdrop:     Option<Backdrop>,
    /// Base variables applied in both dark and light modes (with or without
    /// leading `--`).
    #[serde(default)]
@@ -40,6 +47,15 @@ pub struct ThemeManifest {
    pub light_tokens: BTreeMap<String, String>,
    #[serde(default, skip_serializing_if = "Option::is_none")]
    pub radius_scale: Option<f32>,
+   #[serde(default)]
+   pub shaders:      ManifestShaders,
+}
+
+/// WGSL sources a `.theme.json` draws, named like `@shader` blocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestShaders {
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub background: Option<String>,
 }
 
 fn normalize_map(input: BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -67,11 +83,18 @@ impl From<ThemeManifest> for ThemeSpec {
             version:     manifest.version,
             source:      manifest.source,
             mode:        manifest.mode,
+            backdrop:    manifest.backdrop,
          },
          root:         normalize_map(manifest.tokens),
          dark:         normalize_map(manifest.dark_tokens),
          light:        normalize_map(manifest.light_tokens),
          radius_scale: manifest.radius_scale.filter(|v| (0.0..=2.5).contains(v)),
+         shaders:      ThemeShaders {
+            background: manifest
+               .shaders
+               .background
+               .map(|code| ShaderSource { code, line: 1 }),
+         },
       }
    }
 }
