@@ -8,8 +8,10 @@
 //! the sample format of each stream Discord opens, and on
 //! `IAudioRenderClient`'s `GetBuffer` and `ReleaseBuffer`, to read what it
 //! writes. All four are AudioSes.dll's, found through a client of our own.
-//! A stream opened before the hooks went in is taken to use the output's mix
-//! format, and is skipped if its blocks don't read that way.
+//! A stream opened before the hooks went in, like a call already running
+//! when the theme is applied, is first read in the output's mix format. If
+//! its blocks don't read as float it is read as 16-bit stereo, what Discord's
+//! voice engine writes.
 
 use std::{
    cell::{
@@ -178,8 +180,12 @@ const RELEASE_SECS: f32 = 0.15;
 /// level reaches 1.
 const FLOOR_DB: f32 = -60.0;
 const RANGE_DB: f32 = 50.0;
-/// Blocks in a row a stream may fail to read as float before it's left out.
+/// Blocks in a row a stream may fail to read as its samples before it's
+/// left out.
 const BAD_LIMIT: u32 = 50;
+/// Blocks in a row a stream opened before the hooks may fail to read as
+/// float before it's read as 16-bit stereo.
+const GUESS_LIMIT: u32 = 3;
 /// Formats remembered per table, the oldest forgotten first.
 const KEPT: usize = 32;
 /// Channels of a stream that are measured, enough for 7.1. Any past them
@@ -377,12 +383,13 @@ fn note(table: &Table, at: usize, format: Result<Format, String>) {
 }
 
 /// The format of render client `render`: the one it was opened with, or the
-/// mix format for one opened before the hooks. `None` when it can't be read.
-fn format_of(render: usize) -> Option<Format> {
+/// mix format for one opened before the hooks, then `true` for a guess.
+/// `None` when it can't be read.
+fn format_of(render: usize) -> Option<(Format, bool)> {
    let table = lock(&RENDERERS);
    match table.iter().find(|(known, _)| *known == render) {
-      Some((_, format)) => format.as_ref().ok().copied(),
-      None => MIX.get().copied(),
+      Some((_, format)) => format.as_ref().ok().map(|format| (*format, false)),
+      None => MIX.get().map(|format| (*format, true)),
    }
 }
 
@@ -678,10 +685,11 @@ unsafe extern "system" fn get_service_detour(client: Obj, iid: *const Guid, out:
          log::info!("theme shader: Discord opened a sound stream of {err}, left out");
          Err(err)
       },
+      // Opened before the hooks: left out here, so its format is guessed from
+      // the mix and can still turn out to be 16-bit.
       None => {
-         MIX.get()
-            .copied()
-            .ok_or_else(|| "an unknown format".to_owned())
+         lock(&RENDERERS).retain(|(at, _)| *at != render);
+         return hr;
       },
    };
    note(&RENDERERS, render, format);
@@ -727,7 +735,7 @@ unsafe extern "system" fn release_buffer_detour(client: Obj, frames: u32, flags:
 /// Measures the `frames` Discord wrote at `at` for render client `client`.
 fn measure(client: usize, at: usize, frames: u32, flags: u32) {
    const SILENT: u32 = 2;
-   let Some(format) = format_of(client) else {
+   let Some((format, guessed)) = format_of(client) else {
       return;
    };
    // A thread on its way out has no streams left, where `with` would panic
@@ -764,8 +772,21 @@ fn measure(client: usize, at: usize, frames: u32, flags: u32) {
          publish(mean_squares);
       } else {
          stream.bad += 1;
-         if stream.bad == BAD_LIMIT {
-            log::info!("theme shader: a sound stream doesn't read as float, left out");
+         if guessed && stream.bad == GUESS_LIMIT {
+            log::info!(
+               "theme shader: a sound stream opened before the hooks reads as 16-bit stereo"
+            );
+            let voices = Format {
+               sample: Sample::Int16,
+               channels: 2,
+               ..format
+            };
+            note(&RENDERERS, client, Ok(voices));
+         } else if stream.bad == BAD_LIMIT {
+            log::info!(
+               "theme shader: a sound stream doesn't read as {} samples, left out",
+               format.sample.name()
+            );
          }
       }
    });
@@ -940,6 +961,30 @@ mod tests {
       assert_eq!(level(1.0), 1.0);
       let speech = level(10.0f32.powf(-2.5));
       assert!((0.6..0.8).contains(&speech), "{speech}");
+   }
+
+   #[test]
+   fn a_call_running_before_the_hooks_reads_as_16_bit() {
+      // The mix format is float stereo, the voices 16-bit stereo. Twice the
+      // block is there, as a ring buffer would have, since reading it as
+      // float reads twice the bytes.
+      let _ = MIX.set(stream(3, 32).format);
+      #[expect(clippy::cast_possible_truncation, reason = "the tone stays within 0.5")]
+      let bytes = tone(900.0, 9600)
+         .flat_map(|s| ((s * 32_768.0) as i16).to_le_bytes())
+         .collect::<Vec<u8>>();
+      let client = bytes.as_ptr().addr();
+      for _ in 0..=GUESS_LIMIT {
+         measure(client, client, 4800, 0);
+      }
+      let (format, guessed) = format_of(client).expect("a format");
+      assert_eq!(
+         (format.sample, format.channels, guessed),
+         (Sample::Int16, 2, false)
+      );
+      let mut voices = Stream::new(client, format);
+      let mid = measured(&mut voices, &bytes[..4800 * 4]).expect("16-bit");
+      assert!((mid[0] - 0.125).abs() < 0.01, "{mid:?}");
    }
 
    #[test]
