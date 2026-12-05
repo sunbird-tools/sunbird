@@ -31,10 +31,22 @@ fi
 
 no_runtime=''
 launcher_only=''
+gst_good=''
 while :; do
    case ${1:-} in
       --no-runtime | --gate-only) no_runtime=1 ;;
       --launcher-only) launcher_only=1 ;;
+      --gst-plugins-good)
+         if [ -z "${2:-}" ] || [ ! -f "$2/libgstisomp4.so" ]; then
+            echo "--gst-plugins-good needs the directory containing libgstisomp4.so (the MP4 reader)." >&2
+            exit 1
+         fi
+         case $2 in
+            /*) gst_good=$2 ;;
+            *) gst_good=$(pwd -P)/$2 ;;
+         esac
+         shift
+         ;;
       *) break ;;
    esac
    shift
@@ -216,6 +228,16 @@ if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
       sleep 0.5
    done
 fi
+if [ -z "\${SUNBIRD_GATE_ONLY+x}" ]; then
+   gst_good="\$home/gst-plugins-good"
+   if [ -f "\$gst_good/libgstisomp4.so" ]; then
+      # The versioned variable takes precedence over the unversioned one in GStreamer.
+      gst_path=\${GST_PLUGIN_PATH_1_0-\${GST_PLUGIN_PATH-}}
+      export GST_PLUGIN_PATH_1_0="\${gst_path:+\$gst_path:}\$gst_good"
+   elif [ -L "\$gst_good" ]; then
+      echo "Sunbird: \$gst_good/libgstisomp4.so is missing. Using the existing GStreamer plugin path." >&2
+   fi
+fi
 export LD_PRELOAD="\$home/libphoenix.so\${LD_PRELOAD:+:\$LD_PRELOAD}"
 EOF
 if [ -n "$runner" ]; then
@@ -262,7 +284,14 @@ Categories=Network;InstantMessaging;
 EOF
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
 
+save_gst_plugins() {
+   if [ -n "$gst_good" ] && [ "$gst_good" != "$home/gst-plugins-good" ]; then
+      ln -sfnT "$gst_good" "$home/gst-plugins-good"
+   fi
+}
+
 if [ -n "$launcher_only" ] && [ -f "$home/libphoenix.so" ]; then
+   save_gst_plugins
    echo "Sunbird's launcher is refreshed."
    exit 0
 fi
@@ -272,6 +301,7 @@ fi
 echo "Downloading Sunbird..."
 rm -f "$home/version"
 "$home/sunbird" --update
+save_gst_plugins
 if [ -f "$home/libphoenix.so" ]; then
    echo "Sunbird is installed. Open \"Sunbird\" from your app menu to start Discord with it."
 else
