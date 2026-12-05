@@ -72,12 +72,19 @@ pub mod buttons {
          atomic::Ordering,
          mpsc,
       },
+      time::{
+         Duration,
+         Instant,
+      },
    };
 
    use phoenix_hook::image::Image;
    use phoenix_sigs::locate::{
       clickable,
-      composer,
+      composer::{
+         self,
+         ComposerEditor,
+      },
    };
 
    use crate::{
@@ -146,6 +153,39 @@ pub mod buttons {
 
    static ORIG: OnceLock<RenderFn> = OnceLock::new();
 
+   /// `update_entity_dyn(app, &Entity, type_name, len, data, vtable)`, which
+   /// leases the entity and runs the closure's `call_mut` on it.
+   type UpdateEntityFn =
+      unsafe extern "C" fn(*mut c_void, *const u8, *const u8, usize, *mut u8, *const RcFnVtbl);
+   /// `Entity::downgrade(&self) -> WeakEntity`, through the return slot.
+   type DowngradeFn = unsafe extern "C" fn(*mut u8, *const u8) -> *mut u8;
+   /// Drops the `Weak` inside a `WeakEntity`.
+   type WeakDropFn = unsafe extern "C" fn(*mut u8);
+   /// `RichTextState::insert_text(&mut self, ptr, len, &mut Context<_>)`.
+   type InsertTextFn = unsafe extern "C" fn(*mut u8, *const u8, usize, *mut u8);
+
+   /// What types into the message box, the way Discord's own "mention the
+   /// author" action does.
+   struct Editor {
+      found:     ComposerEditor,
+      update:    UpdateEntityFn,
+      downgrade: DowngradeFn,
+      weak_drop: WeakDropFn,
+      /// Where a `WeakEntity` keeps its `Weak`.
+      weak_ptr:  usize,
+   }
+
+   static EDITOR: OnceLock<Editor> = OnceLock::new();
+   /// Text plugins asked to type and when, typed on the bar's next render.
+   static TYPED: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+   /// How long text waits for a message box to draw. Later it would land in
+   /// whatever draft opens next.
+   const TYPED_FOR: Duration = Duration::from_secs(2);
+   /// The type name `update_entity_dyn` takes for the editor.
+   const RICH_TEXT_STATE: &str = "mana_gpui::components::rich_text::state::RichTextState";
+   /// A `Context<RichTextState>`: `&mut App` and the entity's `WeakEntity`.
+   const CONTEXT_WORDS: usize = 5;
+
    /// Adds or replaces the button with `button.id` in `place` and redraws.
    pub fn set(place: Place, button: Button) {
       let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
@@ -211,6 +251,150 @@ pub mod buttons {
       log::info!("composer buttons: hooked the button row @ {func:#x}");
       install_ids(image);
       install_tooltips(ix);
+      install_editor(ix);
+   }
+
+   /// Finds what types into the message box, from the bar's render once it is
+   /// hooked.
+   fn install_editor(ix: &crate::located::LazyIndex<'_>) {
+      let found = crate::located::TEXT_FIELDS.get(ix).and_then(|fields| {
+         crate::located::get("composer::composer_editor", || {
+            composer::composer_editor(ix, fields.update_entity_dyn)
+         })
+         .map(|found| (found, fields))
+      });
+      let (found, fields) = match found {
+         Ok(found) => found,
+         Err(err) => {
+            log::warn!("composer editor: {err}, plugins can't type in the message box");
+            return;
+         },
+      };
+      // SAFETY: the locators found these with the signatures above.
+      let editor = unsafe {
+         Editor {
+            found,
+            update: std::mem::transmute::<usize, UpdateEntityFn>(fields.update_entity_dyn),
+            downgrade: std::mem::transmute::<usize, DowngradeFn>(fields.entity_downgrade),
+            weak_drop: std::mem::transmute::<usize, WeakDropFn>(fields.weak_drop),
+            weak_ptr: fields.layout.weak_ptr,
+         }
+      };
+      log::info!(
+         "composer editor: pane+{:#x}, insert_text @ {:#x}",
+         found.editor,
+         found.insert_text
+      );
+      let _ = EDITOR.set(editor);
+   }
+
+   /// Types `text` at the caret of the message box on the bar's next render.
+   /// False where the box can't be typed in.
+   pub fn type_text(text: &str) -> bool {
+      if EDITOR.get().is_none() || ORIG.get().is_none() {
+         return false;
+      }
+      let mut typed = TYPED.lock().unwrap_or_else(PoisonError::into_inner);
+      typed.retain(|(at, _)| at.elapsed() < TYPED_FOR);
+      typed.push((Instant::now(), text.to_owned()));
+      drop(typed);
+      accessories::invalidate_discord_windows();
+      true
+   }
+
+   /// What the typing closure carries.
+   struct Typing {
+      text:   *const u8,
+      len:    usize,
+      /// The pane's `Entity<RichTextState>`.
+      entity: *const u8,
+   }
+
+   static TYPING_VTBL: RcFnVtbl = RcFnVtbl {
+      drop_in_place: noop_drop as *const c_void,
+      size:          size_of::<Typing>(),
+      align:         align_of::<Typing>(),
+      call_once:     type_into as *const c_void,
+      call_mut:      type_into as *const c_void,
+      call:          type_into as *const c_void,
+      extra:         ptr::null(),
+   };
+
+   /// Types what plugins asked for into the pane's editor, before the bar
+   /// draws so it shows the new text.
+   ///
+   /// # Safety
+   ///
+   /// `pane` is the `ChatPaneView` the bar renders and `cx` its live
+   /// `Context`, on Discord's UI thread.
+   unsafe fn type_pending(pane: usize, cx: usize) {
+      let Some(editor) = EDITOR.get() else {
+         return;
+      };
+      let typed = std::mem::take(&mut *TYPED.lock().unwrap_or_else(PoisonError::into_inner));
+      if typed.is_empty() || pane == 0 || cx == 0 {
+         return;
+      }
+      // SAFETY: a `Context` starts with its `&mut App`.
+      let app = unsafe { (cx as *const *mut c_void).read() };
+      let entity = (pane as *const u8).wrapping_offset(editor.found.editor);
+      for (at, text) in &typed {
+         if at.elapsed() >= TYPED_FOR {
+            log::warn!("composer editor: no message box drew in time, plugin text dropped");
+            continue;
+         }
+         let mut typing = Typing {
+            text: text.as_ptr(),
+            len: text.len(),
+            entity,
+         };
+         // SAFETY: Discord updates this entity the same way from this render,
+         // and `type_into` only uses `typing` while the call runs.
+         unsafe {
+            (editor.update)(
+               app,
+               entity,
+               RICH_TEXT_STATE.as_ptr(),
+               RICH_TEXT_STATE.len(),
+               (&raw mut typing).cast(),
+               &raw const TYPING_VTBL,
+            );
+         }
+      }
+   }
+
+   /// The closure's `call_mut`, Rust ABI like `mouse_press`: types the text
+   /// into the leased `RichTextState` through a `Context` built for it.
+   unsafe fn type_into(
+      typing: *const Typing,
+      state: *mut u8,
+      _vtable: *const u8,
+      app: *mut c_void,
+   ) {
+      let Some(editor) = EDITOR.get() else {
+         return;
+      };
+      let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+         // SAFETY: `typing` is the one `type_pending` passed.
+         let typing = unsafe { &*typing };
+         let mut context = [0usize; CONTEXT_WORDS];
+         context[0] = app as usize;
+         let context = context.as_mut_ptr().cast::<u8>();
+         // SAFETY: the context's `WeakEntity` follows its `&mut App`, and is
+         // dropped once `insert_text` returned.
+         unsafe {
+            (editor.downgrade)(context.add(size_of::<usize>()), typing.entity);
+            (editor.insert_text())(state, typing.text, typing.len, context);
+            (editor.weak_drop)(context.add(size_of::<usize>() + editor.weak_ptr));
+         }
+      }));
+   }
+
+   impl Editor {
+      fn insert_text(&self) -> InsertTextFn {
+         // SAFETY: the locator found `insert_text` with this signature.
+         unsafe { std::mem::transmute::<usize, InsertTextFn>(self.found.insert_text) }
+      }
    }
 
    type DivIdFn = unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *const u8, usize) -> *mut RawDiv;
@@ -535,6 +719,8 @@ pub mod buttons {
       a4: usize,
    ) -> RawAnyElement {
       let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
+      // SAFETY: the render's arguments are its pane and, last, its `Context`.
+      unsafe { type_pending(a0, a4) };
       // The emoji button's wrapper is named while the bar renders.
       IN_BAR.set(true);
       // SAFETY: forwards every argument to the render.

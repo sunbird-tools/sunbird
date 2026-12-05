@@ -44,6 +44,7 @@ use phoenix_hook::image::Image;
 use phoenix_runtime::{
    Align,
    ButtonStyle,
+   DialogSpec,
    IconSpec,
    PageEvent,
    PageKind,
@@ -209,10 +210,12 @@ pub enum ModalSection {
       on_change:   Arc<dyn Fn(String) + Send + Sync>,
    },
    /// A wasm plugin's node tree, drawn as built, reporting to `on_event`.
+   /// With `dialog`, the modal takes its subtitle, size and footer.
    Tree {
       page:     u64,
       root:     PageNode,
       on_event: Arc<dyn Fn(PageEvent) + Send + Sync>,
+      dialog:   Option<DialogSpec>,
    },
    /// A dropdown showing `chosen`. `toggle` opens and closes its menu of
    /// `options` (label, whether chosen, what picking it does), drawn under it
@@ -985,6 +988,26 @@ struct PageFieldState {
 /// Page text boxes by section id, kept while Discord runs.
 static PAGE_FIELDS: LazyLock<Mutex<HashMap<String, PageFieldState>>> =
    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// What starts the id of a wasm page tree's nodes, followed by the page id and
+/// the node key.
+const TREE_ID: &str = "sunbird-tree-";
+
+/// Drops the text boxes and open selects of wasm page nodes `live` rejects,
+/// by page id and node key.
+pub fn retain_tree_nodes(live: impl Fn(u64, u32) -> bool) {
+   PAGE_FIELDS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .retain(|id, _| tree_node(id).is_none_or(|(page, key)| live(page, key)));
+   controls::retain_selects(&live);
+}
+
+/// The page id and node key in a wasm page tree's node id.
+fn tree_node(id: &str) -> Option<(u64, u32)> {
+   let (page, key) = id.strip_prefix(TREE_ID)?.split_once('-')?;
+   Some((page.parse().ok()?, key.parse().ok()?))
+}
 
 type PageJob = Box<dyn FnOnce() + Send>;
 
@@ -3204,6 +3227,7 @@ fn build_page_body(
             page,
             root,
             on_event,
+            ..
          } => {
             let tree = Tree {
                msym,
@@ -3232,7 +3256,7 @@ struct Tree<'a> {
 
 impl Tree<'_> {
    fn id(&self, node: &PageNode) -> String {
-      format!("sunbird-tree-{}-{}", self.page, node.key)
+      format!("{TREE_ID}{}-{}", self.page, node.key)
    }
 
    fn children(&self, mut div: RawDiv, node: &PageNode) -> RawDiv {
@@ -3245,6 +3269,14 @@ impl Tree<'_> {
    }
 
    fn build(&self, node: &PageNode) -> Option<RawDiv> {
+      let div = self.draw(node)?;
+      Some(match &node.layout {
+         Some(layout) => controls::laid_out(div, layout),
+         None => div,
+      })
+   }
+
+   fn draw(&self, node: &PageNode) -> Option<RawDiv> {
       match &node.kind {
          PageKind::Row { gap, align, wrap } => {
             let mut row = gpui::h_row(gap.px(), false)?;
@@ -3339,6 +3371,8 @@ impl Tree<'_> {
          },
          PageKind::Icon(IconSpec::Url(url)) => image_div(url, 20, 20),
          PageKind::Image { url, width, height } => image_div(url, *width, *height),
+         // The kinds `control` adds.
+         _ => self.control(node),
       }
    }
 
@@ -3638,18 +3672,30 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       make_modal_button(id, label, variant, BtnSize::Medium, action)
    };
 
-   let (title, subtitle, size_code, body_opt, footer_buttons): (
+   let (title, subtitle, size_code, body_opt, footer_buttons, icon): (
       String,
       Option<String>,
       u8,
       Option<RawDiv>,
       Vec<RawButton>,
+      Option<IconSpec>,
    ) = match modal_snapshot {
       Snapshot::Page(spec) => {
          let body = build_page_body(msym, &spec, instance_id, window, app);
          let buttons = spec.sections.iter().filter_map(|section| {
             match section {
                ModalSection::Footer(buttons) => Some(buttons),
+               _ => None,
+            }
+         });
+         let dialog = spec.sections.iter().find_map(|section| {
+            match section {
+               ModalSection::Tree {
+                  page,
+                  on_event,
+                  dialog: Some(dialog),
+                  ..
+               } => Some((*page, on_event, dialog)),
                _ => None,
             }
          });
@@ -3669,13 +3715,29 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                ModalAction::PageButton(Arc::clone(&button.on_press)),
             ));
          }
-         footer.extend(footer_button(
-            "sunbird-modal-close",
-            "Close",
-            BtnVariant::Secondary,
-            ModalAction::Close,
-         ));
-         (spec.title, None, 3, body, footer)
+         let (subtitle, size, icon, own_footer) = if let Some((page, on_event, dialog)) = dialog {
+            if let Some(buttons) = &dialog.footer {
+               footer.extend(controls::footer_buttons(page, buttons, on_event));
+            }
+            (
+               dialog.subtitle.clone(),
+               controls::dialog_scale(dialog.size),
+               dialog.icon.clone(),
+               dialog.footer.is_some(),
+            )
+         } else {
+            (None, 3, None, false)
+         };
+         // A dialog's own footer buttons replace Close.
+         if !own_footer {
+            footer.extend(footer_button(
+               "sunbird-modal-close",
+               "Close",
+               BtnVariant::Secondary,
+               ModalAction::Close,
+            ));
+         }
+         (spec.title, subtitle, size, body, footer, icon)
       },
       Snapshot::Choice(spec) => {
          // A dialog's options are its footer buttons, the first one rightmost
@@ -3714,7 +3776,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             sections,
          };
          let body = build_page_body(msym, &spec, instance_id, window, app);
-         (spec.title, None, 2, body, footer)
+         (spec.title, None, 2, body, footer, None)
       },
       Snapshot::CodeEditor(ed) => {
          let mut body = gpui::v_stack(10.0);
@@ -3809,6 +3871,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             3,
             body,
             footer.into_iter().flatten().collect(),
+            None,
          )
       },
       Snapshot::InstallUrl(inst) => {
@@ -3880,12 +3943,17 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                )
             },
          };
-         (title, subtitle, 2, body, footer)
+         (title, subtitle, 2, body, footer, None)
       },
    };
 
    let mut body_div = body_opt?;
    let close_rc = gpui::alloc_rc_u64(0)?;
+   let icon = icon.as_ref().and_then(controls::title_icon);
+   let title = match icon {
+      Some(_) => controls::icon_title(&title),
+      None => title,
+   };
 
    // Build `mana_html::hosted::modal::Modal`.
    let at = &msym.layout;
@@ -3915,6 +3983,10 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       let mut any = MaybeUninit::<RawAnyElement>::uninit();
       (msym.modal_into_any)(any.as_mut_ptr(), &raw mut m);
       any.assume_init()
+   };
+   let modal_any = match icon {
+      Some(icon) => controls::with_title_icon(modal_any, icon)?,
+      None => modal_any,
    };
 
    let alpha = progress.clamp(0.0, 1.0);
@@ -3955,6 +4027,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
    Some(gpui::push_div(scrim, card))
 }
+
+mod controls;
 
 #[cfg(test)]
 mod tests {

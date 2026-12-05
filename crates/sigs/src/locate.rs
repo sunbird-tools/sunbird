@@ -546,6 +546,22 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "composer editor",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("none off Windows, where plugins can't type in the message box".to_owned());
+         }
+         let fields = fields::text_fields(ix)?;
+         let found = composer::composer_editor(ix, fields.update_entity_dyn)?;
+         Ok(format!(
+            "editor at pane+{:#x}, insert_text {:#x}",
+            found.editor, found.insert_text
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "native text fields",
       families: DESKTOP,
       run:      |ix| {

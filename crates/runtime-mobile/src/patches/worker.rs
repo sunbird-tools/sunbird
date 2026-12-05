@@ -173,6 +173,11 @@ pub enum Job {
       id:    String,
       frame: Vec<u8>,
    },
+   /// Add `text` at the end of message box `input`.
+   InsertComposer {
+      input: i32,
+      text:  String,
+   },
    /// A press on sticker `id` in the picker, held for the `onStickerPick`
    /// handlers.
    Sticker {
@@ -295,7 +300,7 @@ pub fn run(job: Job) -> Vec<Op> {
          id,
          title,
          sections,
-      } => patches().open_page(id, &title, sections),
+      } => pages::open_sections(id, &title, sections),
       Job::OpenTree { id, title, root } => pages::open(id, &title, root),
       Job::ReplaceTree { id, root } => patches().replace_tree(id, root),
       Job::TreeEvent { page, event } => {
@@ -321,6 +326,7 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::Pick { input, name } => patches().pick(input, &name),
       Job::Submit { input, text, frame } => commands::submit(input, &text, &frame),
       Job::Emoji { input, id, frame } => emoji::pick(input, &id, &frame),
+      Job::InsertComposer { input, text } => commands::insert(input, &text),
       Job::Sticker { id, frame } => emoji::pick_sticker_press(&id, &frame),
       Job::RefreshPropPatches => patches().refresh_list_patches(),
       Job::UpdateNode { node, props } => vec![Op::Update { id: node, props }],

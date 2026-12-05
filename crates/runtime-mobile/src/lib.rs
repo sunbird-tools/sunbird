@@ -317,6 +317,14 @@ impl Platform for Mobile {
       install::restart().map_err(phoenix_runtime::LookError::Failed)
    }
 
+   fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
+      if patches::commands::insert_composer(text) {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
    fn copy(&self, text: &str) -> Result<(), UiRefusal> {
       picker::copy(text).map_err(|err| {
          log::warn!("copy: {err}");

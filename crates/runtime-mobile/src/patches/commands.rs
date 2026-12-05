@@ -296,6 +296,38 @@ pub fn force_text(input: i32, text: &str) -> Op {
    }
 }
 
+/// Queues `text` for the end of the open message box. False when none is
+/// open.
+pub fn insert_composer(text: &str) -> bool {
+   let Some((input, _)) = patches().mirror.composer() else {
+      return false;
+   };
+   queue(Job::InsertComposer {
+      input,
+      text: text.to_owned(),
+   });
+   true
+}
+
+/// Puts `text` at the end of message box `input`, while it is the open one.
+pub fn insert(input: i32, text: &str) -> Vec<Op> {
+   let current = patches()
+      .mirror
+      .composer()
+      .filter(|&(open, _)| open == input)
+      .map(|(_, typed)| typed.to_owned() + text);
+   let Some(text) = current else {
+      log::warn!("patches: the message box changed before the text went in");
+      return Vec::new();
+   };
+   if !bridge::inject(&change_text(input, &text)) {
+      log::warn!("patches: the message box did not take the text");
+      return Vec::new();
+   }
+   patches().mirror.set_composer_text(input, text.clone());
+   vec![force_text(input, &text)]
+}
+
 /// Runs the commands and send interceptors on `text`, then sends what they
 /// left, or nothing.
 pub fn submit(input: i32, text: &str, frame: &[u8]) -> Vec<Op> {

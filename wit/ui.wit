@@ -67,6 +67,99 @@ interface ui {
       divider,
    }
 
+   /// Where a row or column puts its children along its own direction.
+   enum justify { start, center, end, between }
+
+   variant width {
+      /// As wide as what it holds.
+      fit,
+      /// As wide as its parent.
+      fill,
+      /// In logical pixels.
+      px(u32),
+   }
+
+   /// What a node draws behind itself.
+   enum surface {
+      none,
+      /// A raised box with a border, like a settings card.
+      card,
+      /// A sunken box, like behind a text field.
+      inset,
+   }
+
+   /// How a node sits in its parent, which `node.set-layout` gives any node. A node without one
+   /// keeps the platform's layout for its component.
+   record layout {
+      justify: justify,
+      /// Takes the room its row or column has left.
+      grow: bool,
+      width: width,
+      padding: space,
+      surface: surface,
+   }
+
+   /// One of the options of a radio list, a select or a segmented control.
+   record entry {
+      /// What `input` reports when the user picks it.
+      value: string,
+      label: string,
+      /// Under the label, in radio lists.
+      description: option<string>,
+      /// At the end of the row, muted, in radio lists and selects.
+      detail: option<string>,
+      icon: option<icon>,
+      disabled: bool,
+   }
+
+   record picker {
+      entries: list<entry>,
+      /// The value of the entry picked. The user's pick shows until the plugin updates it.
+      selected: option<string>,
+      /// What a select shows while nothing is picked.
+      placeholder: string,
+   }
+
+   record checkbox {
+      label: string,
+      description: option<string>,
+      checked: bool,
+      disabled: bool,
+   }
+
+   /// A short label in a colored pill, like a count or a "new". Empty text
+   /// hides the pill.
+   record badge {
+      text: string,
+      color: option<rgb>,
+   }
+
+   /// Components made with `node.create-control`. A pick reports `input(value)` and a checkbox
+   /// `toggled`, like the components of `component`.
+   variant control {
+      /// One row per entry, with a radio button.
+      radio(picker),
+      /// A field that opens a menu of the entries.
+      select(picker),
+      /// The entries side by side in one bar, like tabs.
+      segmented(picker),
+      checkbox(checkbox),
+      /// A bar filled from 0 to 1.
+      progress(f32),
+      badge(badge),
+   }
+
+   enum dialog-size { small, medium, large }
+
+   record dialog {
+      title: string,
+      /// Before the title, on desktop.
+      icon: option<icon>,
+      /// Under the title, muted.
+      subtitle: option<string>,
+      size: dialog-size,
+   }
+
    enum ui-error {
       not-on-this-platform,
       not-found-in-this-build,
@@ -104,6 +197,11 @@ interface ui {
       set-input: func(text: string);
       /// Toggle syntax highlighting on a code text node. Plain code still supports selection.
       set-code-highlight: func(enabled: bool) -> result<_, ui-error>;
+      /// A node drawing `control`, which `update-control` changes later.
+      create-control: static func(tag: u32, control: control) -> result<node, ui-error>;
+      /// `wrong-kind` on a node made from a `component`, or from another kind of control.
+      update-control: func(control: control) -> result<_, ui-error>;
+      set-layout: func(layout: layout);
    }
 
    /// 0xAARRGGBB.
@@ -227,6 +325,10 @@ interface ui {
    /// `root` and everything under it as a page of its own, redrawn as nodes change. The root's
    /// tag gets `dismissed` when the user closes it.
    open-page: func(title: string, root: borrow<node>) -> result<mounted, ui-error>;
+   /// `root` as a dialog sized by `dialog`, with `footer`'s buttons in its footer in place of
+   /// Close. A footer button sends `press` to its tag, and the root's tag gets `dismissed` when the
+   /// user closes the dialog. Phones show it as a page with the footer under `root`.
+   open-dialog: func(dialog: dialog, root: borrow<node>, footer: option<borrow<node>>) -> result<mounted, ui-error>;
    /// Draws in the place named `where`, like `message-content`, which the SDK's `Decoration` names.
    decorate: func(tag: u32, where: string, priority: s32) -> result<decorator, ui-error>;
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
@@ -241,7 +343,7 @@ interface ui {
 
    /// The channel open on screen, which composer and header buttons act on.
    current-place: func() -> place;
-   /// Types `text` at the cursor in the open channel's message box.
+   /// Types `text` at the cursor in the open channel's message box, at its end on phones.
    insert-composer: func(text: string) -> result<_, ui-error>;
    /// Sends `press` to `tag` when `shortcut` is pressed while Discord is focused, which Discord then
    /// never sees. Desktop only.

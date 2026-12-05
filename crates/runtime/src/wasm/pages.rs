@@ -1,5 +1,5 @@
-//! `ui.open-page`: a plugin's node tree drawn as a page of its own, redrawn
-//! whenever a node in it changes.
+//! `ui.open-page` and `ui.open-dialog`: a plugin's node tree drawn as a page
+//! of its own, redrawn whenever a node in it changes.
 
 use std::{
    collections::BTreeMap,
@@ -19,14 +19,21 @@ use wasmtime::component::Resource;
 use crate::{
    Align,
    ButtonStyle,
+   DialogSize,
+   DialogSpec,
    IconSpec,
+   Justify,
+   NodeLayout,
    PageEvent,
    PageKind,
    PageNode,
    PageSpec,
+   PickEntry,
    Space,
+   Surface,
    TextStyle,
    WasmTab,
+   Width,
    wasm::{
       Guest,
       bindings::{
@@ -45,6 +52,12 @@ use crate::{
    },
 };
 
+/// What a node draws: a `component`, or a `control` added after it.
+pub(crate) enum Made {
+   Component(ui::Component),
+   Control(ui::Control),
+}
+
 /// A node as the host keeps it: a page holds its root, and each node holds
 /// its children, so nodes outlive the handles the plugin drops.
 pub struct NodeData {
@@ -52,42 +65,101 @@ pub struct NodeData {
    /// so a text box keeps its state while nodes around it change.
    key:                  u32,
    pub(crate) tag:       u32,
-   pub(crate) component: ui::Component,
+   pub(crate) made:      Made,
+   pub(crate) layout:    Option<ui::Layout>,
    pub(crate) children:  Vec<Arc<Mutex<Self>>>,
    pub(crate) parent:    Weak<Mutex<Self>>,
    /// The platform id while the node is mounted as a button slot's root.
    pub(crate) mounted:   Option<u64>,
-   /// The page id while the node is an open page's root.
+   /// The page id while the node is an open page's root or footer.
    pub(crate) page:      Option<u64>,
-   /// What the user typed into an input, which replaces its `initial`.
+   /// What the user typed into an input or picked in a control, which
+   /// replaces the plugin's text or pick until the plugin sets it again.
    pub(crate) typed:     Option<String>,
+   /// Whether the user checked a checkbox, until the plugin updates it.
+   pub(crate) checked:   Option<bool>,
    pub(crate) highlight: bool,
 }
 
 impl NodeData {
-   pub(crate) fn new(tag: u32, component: ui::Component) -> Arc<Mutex<Self>> {
-      static NEXT: AtomicU32 = AtomicU32::new(0);
-
+   pub(crate) fn new(tag: u32, made: Made) -> Arc<Mutex<Self>> {
       Arc::new(Mutex::new(Self {
-         key: NEXT.fetch_add(1, Ordering::Relaxed),
+         key: NEXT_KEY.fetch_add(1, Ordering::Relaxed),
          tag,
-         component,
+         made,
+         layout: None,
          children: Vec::new(),
          parent: Weak::new(),
          mounted: None,
          page: None,
          typed: None,
+         checked: None,
          highlight: false,
       }))
    }
+
+   /// Gives the node a new key, so platforms draw it as a new node: a text
+   /// box on screen keeps its own text otherwise.
+   pub(crate) fn rekey(&mut self) {
+      self.key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
+   }
+
+   /// The component, for a node made from one.
+   pub(crate) const fn component(&self) -> Option<&ui::Component> {
+      match &self.made {
+         Made::Component(component) => Some(component),
+         Made::Control(_) => None,
+      }
+   }
 }
+
+static NEXT_KEY: AtomicU32 = AtomicU32::new(0);
 
 struct Page {
    session: Weak<Session>,
    title:   String,
    root:    Arc<Mutex<NodeData>>,
+   /// Set when the plugin opened the page as a dialog.
+   dialog:  Option<Dialog>,
    /// The node behind each key of the last drawing.
    keys:    BTreeMap<u32, Weak<Mutex<NodeData>>>,
+}
+
+struct Dialog {
+   icon:     Option<IconSpec>,
+   subtitle: Option<String>,
+   size:     DialogSize,
+   footer:   Option<Arc<Mutex<NodeData>>>,
+}
+
+impl Page {
+   /// What the platforms draw, numbering nodes into `keys`.
+   fn spec(&self, keys: &mut BTreeMap<u32, Weak<Mutex<NodeData>>>) -> PageSpec {
+      PageSpec {
+         title:  self.title.clone(),
+         root:   draw(&self.root, keys),
+         dialog: self.dialog.as_ref().map(|dialog| {
+            DialogSpec {
+               icon:     dialog.icon.clone(),
+               subtitle: dialog.subtitle.clone(),
+               size:     dialog.size,
+               footer:   dialog.footer.as_ref().map(|footer| draw(footer, keys)),
+            }
+         }),
+      }
+   }
+
+   /// Lets go of the page's trees, so they can be shown again.
+   fn release(&self) {
+      lock(&self.root).page = None;
+      if let Some(footer) = self
+         .dialog
+         .as_ref()
+         .and_then(|dialog| dialog.footer.as_ref())
+      {
+         lock(footer).page = None;
+      }
+   }
 }
 
 static PAGES: Mutex<BTreeMap<u64, Page>> = Mutex::new(BTreeMap::new());
@@ -97,18 +169,23 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
    let data = lock(node);
    let key = data.key;
    keys.insert(key, Arc::downgrade(node));
-   let kind = kind(&data);
+   let kind = match &data.made {
+      Made::Component(component) => kind(&data, component),
+      Made::Control(control) => control_kind(&data, control),
+   };
+   let layout = data.layout.map(NodeLayout::from);
    let children = data.children.clone();
    drop(data);
    PageNode {
       key,
       kind,
+      layout,
       children: children.iter().map(|child| draw(child, keys)).collect(),
    }
 }
 
-fn kind(data: &NodeData) -> PageKind {
-   match &data.component {
+fn kind(data: &NodeData, component: &ui::Component) -> PageKind {
+   match component {
       ui::Component::Row(stack) => {
          PageKind::Row {
             gap:   stack.gap.into(),
@@ -176,6 +253,97 @@ fn kind(data: &NodeData) -> PageKind {
    }
 }
 
+fn control_kind(data: &NodeData, control: &ui::Control) -> PageKind {
+   let entries = |picker: &ui::Picker| picker.entries.iter().map(PickEntry::from).collect();
+   let selected = |picker: &ui::Picker| data.typed.clone().or_else(|| picker.selected.clone());
+   match control {
+      ui::Control::Radio(picker) => {
+         PageKind::Radio {
+            entries:  entries(picker),
+            selected: selected(picker),
+         }
+      },
+      ui::Control::Select(picker) => {
+         PageKind::Select {
+            entries:     entries(picker),
+            selected:    selected(picker),
+            placeholder: picker.placeholder.clone(),
+         }
+      },
+      ui::Control::Segmented(picker) => {
+         PageKind::Segmented {
+            entries:  entries(picker),
+            selected: selected(picker),
+         }
+      },
+      ui::Control::Checkbox(checkbox) => {
+         PageKind::Checkbox {
+            label:       checkbox.label.clone(),
+            description: checkbox.description.clone(),
+            checked:     data.checked.unwrap_or(checkbox.checked),
+            disabled:    checkbox.disabled,
+         }
+      },
+      // `clamp` keeps a NaN, which would reach the renderers.
+      ui::Control::Progress(value) if value.is_nan() => PageKind::Progress(0.0),
+      ui::Control::Progress(value) => PageKind::Progress(value.clamp(0.0, 1.0)),
+      ui::Control::Badge(badge) => {
+         PageKind::Badge {
+            text:  badge.text.clone(),
+            color: badge.color,
+         }
+      },
+   }
+}
+
+impl From<&ui::Entry> for PickEntry {
+   fn from(entry: &ui::Entry) -> Self {
+      Self {
+         value:       entry.value.clone(),
+         label:       entry.label.clone(),
+         description: entry.description.clone(),
+         detail:      entry.detail.clone(),
+         icon:        entry.icon.clone().map(IconSpec::from),
+         disabled:    entry.disabled,
+      }
+   }
+}
+
+impl From<ui::Layout> for NodeLayout {
+   fn from(layout: ui::Layout) -> Self {
+      Self {
+         justify: match layout.justify {
+            ui::Justify::Start => Justify::Start,
+            ui::Justify::Center => Justify::Center,
+            ui::Justify::End => Justify::End,
+            ui::Justify::Between => Justify::Between,
+         },
+         grow:    layout.grow,
+         width:   match layout.width {
+            ui::Width::Fit => Width::Fit,
+            ui::Width::Fill => Width::Fill,
+            ui::Width::Px(px) => Width::Px(px),
+         },
+         padding: layout.padding.into(),
+         surface: match layout.surface {
+            ui::Surface::None => Surface::None,
+            ui::Surface::Card => Surface::Card,
+            ui::Surface::Inset => Surface::Inset,
+         },
+      }
+   }
+}
+
+impl From<ui::DialogSize> for DialogSize {
+   fn from(size: ui::DialogSize) -> Self {
+      match size {
+         ui::DialogSize::Small => Self::Small,
+         ui::DialogSize::Medium => Self::Medium,
+         ui::DialogSize::Large => Self::Large,
+      }
+   }
+}
+
 impl From<ui::Space> for Space {
    fn from(space: ui::Space) -> Self {
       match space {
@@ -231,17 +399,13 @@ pub(crate) fn redraw(node: &Arc<Mutex<NodeData>>) {
    let Some(id) = lock(&root).page else {
       return;
    };
-   let mut keys = BTreeMap::new();
-   let drawn = draw(&root, &mut keys);
    let mut pages = lock(&PAGES);
    let Some(page) = pages.get_mut(&id) else {
       return;
    };
+   let mut keys = BTreeMap::new();
+   let spec = page.spec(&mut keys);
    page.keys = keys;
-   let spec = PageSpec {
-      title: page.title.clone(),
-      root:  drawn,
-   };
    drop(pages);
    if let Some(platform) = crate::platform() {
       platform.update_page(id, &spec);
@@ -257,37 +421,83 @@ impl Guest {
       root: &Resource<Node>,
       tab: Option<(&WasmTab, u64)>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
-      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      self.show(title, root, None, tab)
+   }
+
+   /// Shows `root`'s tree as a dialog, with `footer`'s buttons in its footer.
+   pub(crate) fn show_dialog(
+      &mut self,
+      dialog: ui::Dialog,
+      root: &Resource<Node>,
+      footer: Option<&Resource<Node>>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let footer = footer.map(|footer| self.free_tree(footer)).transpose()?;
+      let shown = Dialog {
+         icon: dialog.icon.map(IconSpec::from),
+         subtitle: dialog.subtitle,
+         size: dialog.size.into(),
+         footer,
+      };
+      self.show(dialog.title, root, Some(shown), None)
+   }
+
+   /// A tree no page shows and no node holds, which a page can show.
+   fn free_tree(&self, node: &Resource<Node>) -> Result<Arc<Mutex<NodeData>>, ui::UiError> {
       let tree = Arc::clone(
          &self
             .table
-            .get(root)
+            .get(node)
             .map_err(|_| ui::UiError::NotOnThisPlatform)?
             .0,
       );
       if lock(&tree).page.is_some() || lock(&tree).parent.upgrade().is_some() {
          return Err(ui::UiError::WrongKind);
       }
+      Ok(tree)
+   }
+
+   fn show(
+      &mut self,
+      title: String,
+      root: &Resource<Node>,
+      dialog: Option<Dialog>,
+      tab: Option<(&WasmTab, u64)>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let tree = self.free_tree(root)?;
+      if let Some(footer) = dialog.as_ref().and_then(|dialog| dialog.footer.as_ref())
+         && Arc::ptr_eq(footer, &tree)
+      {
+         return Err(ui::UiError::WrongKind);
+      }
       let id = next_id();
-      let mut keys = BTreeMap::new();
-      let spec = PageSpec {
-         title: title.clone(),
-         root:  draw(&tree, &mut keys),
-      };
-      lock(&PAGES).insert(id, Page {
+      let page = Page {
          session: self.session.clone(),
          title,
          root: Arc::clone(&tree),
-         keys,
-      });
+         dialog,
+         keys: BTreeMap::new(),
+      };
+      let mut keys = BTreeMap::new();
+      let spec = page.spec(&mut keys);
       lock(&tree).page = Some(id);
+      if let Some(footer) = page
+         .dialog
+         .as_ref()
+         .and_then(|dialog| dialog.footer.as_ref())
+      {
+         lock(footer).page = Some(id);
+      }
+      lock(&PAGES).insert(id, Page { keys, ..page });
       let shown = match tab {
          Some((tab, user)) => platform.show_tab(tab, user, id, &spec),
          None => platform.open_page(id, &spec),
       };
       if let Err(refused) = shown {
-         lock(&PAGES).remove(&id);
-         lock(&tree).page = None;
+         let page = lock(&PAGES).remove(&id);
+         if let Some(page) = page {
+            page.release();
+         }
          return Err(refusal(refused));
       }
       self
@@ -302,7 +512,7 @@ pub(crate) fn close(id: u64) {
    let Some(page) = lock(&PAGES).remove(&id) else {
       return;
    };
-   lock(&page.root).page = None;
+   page.release();
    if let Some(platform) = crate::platform() {
       platform.close_page(id);
    }
@@ -327,7 +537,7 @@ pub fn event(id: u64, event: PageEvent) {
          .flatten();
       drop(pages);
       if let Some(page) = closed {
-         lock(&page.root).page = None;
+         page.release();
       }
       node.map(|node| (session, node))
    };
@@ -336,9 +546,15 @@ pub fn event(id: u64, event: PageEvent) {
    };
    let mut data = lock(&node);
    let tag = data.tag;
+   let control = matches!(data.made, Made::Control(_));
    let ui_event = match event {
       PageEvent::Pressed(_) => UiEvent::Press,
-      PageEvent::Toggled(_, on) => UiEvent::Toggled(on),
+      PageEvent::Toggled(_, on) => {
+         if matches!(data.made, Made::Control(ui::Control::Checkbox(_))) {
+            data.checked = Some(on);
+         }
+         UiEvent::Toggled(on)
+      },
       PageEvent::Typed(_, text) => {
          data.typed = Some(text.clone());
          UiEvent::Input(text)
@@ -346,12 +562,21 @@ pub fn event(id: u64, event: PageEvent) {
       PageEvent::Dismissed => UiEvent::Dismissed,
    };
    drop(data);
+   // Controls draw from the page's snapshot, so the user's pick only shows
+   // once the page draws again. That redraw runs as the plugin's job, which
+   // holds its store like the plugin's own redraws, so an older drawing can't
+   // land after a newer one.
+   let feedback =
+      (control && matches!(ui_event, UiEvent::Toggled(_) | UiEvent::Input(_))).then_some(node);
    let Some(session) = session.upgrade() else {
       return;
    };
    let place = place_here();
    session.run(Box::new(move |accessor, exports| {
       Box::pin(async move {
+         if let Some(node) = feedback {
+            redraw(&node);
+         }
          match exports.ui.as_ref() {
             Some(handler) => handler.call_on_event(accessor, tag, ui_event, place).await,
             None => Ok(()),

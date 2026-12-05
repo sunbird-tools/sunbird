@@ -115,6 +115,7 @@ use crate::{
       },
       pages::{
          self,
+         Made,
          NodeData,
       },
       picks::PickHook,
@@ -143,6 +144,101 @@ fn snowflake(json: Option<&Json>) -> Option<u64> {
 }
 
 impl types::Host for Guest {}
+
+/// How many minutes local time is ahead of UTC at `at_ms`, or 0 where the
+/// platform can't say.
+#[cfg_attr(not(any(unix, windows)), allow(clippy::missing_const_for_fn))]
+fn local_offset(at_ms: u64) -> i32 {
+   let Ok(secs) = i64::try_from(at_ms / 1000) else {
+      return 0;
+   };
+   #[cfg(unix)]
+   {
+      // `time_t` is `i64` on 64-bit targets, where this can't fail.
+      let Some(at) = libc::time_t::try_from(secs).ok() else {
+         return 0;
+      };
+      // SAFETY: `localtime_r` only writes `tm`, and returns null on failure.
+      let tm = unsafe {
+         let mut tm = std::mem::zeroed::<libc::tm>();
+         if libc::localtime_r(&raw const at, &raw mut tm).is_null() {
+            return 0;
+         }
+         tm
+      };
+      #[cfg_attr(
+         target_pointer_width = "32",
+         expect(clippy::useless_conversion, reason = "`c_long` is already `i32` there")
+      )]
+      let minutes = i32::try_from(tm.tm_gmtoff / 60);
+      minutes.unwrap_or(0)
+   }
+   #[cfg(windows)]
+   {
+      #[repr(C)]
+      #[derive(Default)]
+      struct SystemTime {
+         year:         u16,
+         month:        u16,
+         day_of_week:  u16,
+         day:          u16,
+         hour:         u16,
+         minute:       u16,
+         second:       u16,
+         milliseconds: u16,
+      }
+
+      /// A `DYNAMIC_TIME_ZONE_INFORMATION`, which only Windows reads.
+      #[repr(C, align(4))]
+      struct DynamicZone([u8; 432]);
+
+      #[link(name = "kernel32")]
+      unsafe extern "system" {
+         fn FileTimeToSystemTime(file_time: *const u64, out: *mut SystemTime) -> i32;
+         fn GetDynamicTimeZoneInformation(zone: *mut DynamicZone) -> u32;
+         fn SystemTimeToTzSpecificLocalTimeEx(
+            zone: *const DynamicZone,
+            utc: *const SystemTime,
+            local: *mut SystemTime,
+         ) -> i32;
+         fn SystemTimeToFileTime(time: *const SystemTime, out: *mut u64) -> i32;
+      }
+      /// What `GetDynamicTimeZoneInformation` returns when it fails.
+      const TIME_ZONE_ID_INVALID: u32 = u32::MAX;
+
+      // FILETIME counts 100 ns ticks from 1601, 11644473600 s before 1970.
+      let Some(ticks) = secs
+         .checked_add(11_644_473_600)
+         .and_then(|from_1601| u64::try_from(from_1601).ok())
+         .and_then(|from_1601| from_1601.checked_mul(10_000_000))
+      else {
+         return 0;
+      };
+      let (mut utc, mut local) = (SystemTime::default(), SystemTime::default());
+      let mut zone = DynamicZone([0; 432]);
+      let mut local_ticks = 0;
+      // SAFETY: each call reads and writes the structs passed. The dynamic
+      // zone carries the daylight saving rules of each year, where the plain
+      // conversion applies this year's to every date.
+      let converted = unsafe {
+         FileTimeToSystemTime(&raw const ticks, &raw mut utc) != 0
+            && GetDynamicTimeZoneInformation(&raw mut zone) != TIME_ZONE_ID_INVALID
+            && SystemTimeToTzSpecificLocalTimeEx(&raw const zone, &raw const utc, &raw mut local)
+               != 0
+            && SystemTimeToFileTime(&raw const local, &raw mut local_ticks) != 0
+      };
+      if !converted {
+         return 0;
+      }
+      let minutes = (i128::from(local_ticks) - i128::from(ticks)) / 600_000_000;
+      i32::try_from(minutes).unwrap_or(0)
+   }
+   #[cfg(not(any(unix, windows)))]
+   {
+      let _ = secs;
+      0
+   }
+}
 
 impl host::Host for Guest {
    fn running_on(&mut self) -> types::Platform {
@@ -173,6 +269,10 @@ impl host::Host for Guest {
          .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
          })
+   }
+
+   fn local_offset(&mut self, at: u64) -> i32 {
+      local_offset(at)
    }
 
    fn defer(&mut self, tag: u32, id: u64) {
@@ -1815,6 +1915,23 @@ impl Guest {
          ui::Component::Button(button) => button.icon.as_ref().and_then(icon_uri),
          _ => None,
       };
+      self.image_allowed(uri)
+   }
+
+   fn control_allowed(&self, control: &ui::Control) -> Result<(), ui::UiError> {
+      let (ui::Control::Radio(picker)
+      | ui::Control::Select(picker)
+      | ui::Control::Segmented(picker)) = control
+      else {
+         return Ok(());
+      };
+      picker
+         .entries
+         .iter()
+         .try_for_each(|entry| self.image_allowed(entry.icon.as_ref().and_then(icon_uri)))
+   }
+
+   fn image_allowed(&self, uri: Option<&str>) -> Result<(), ui::UiError> {
       match uri {
          Some(uri) if !self.plugin.permissions.image(uri) => Err(ui::UiError::Refused),
          _ => Ok(()),
@@ -1959,7 +2076,7 @@ impl ui::HostUserPanel for Guest {
 }
 
 fn button_of(node: &NodeData) -> Option<ButtonSpec> {
-   let ui::Component::Button(button) = &node.component else {
+   let Some(ui::Component::Button(button)) = node.component() else {
       return None;
    };
    let menu = node
@@ -1967,7 +2084,7 @@ fn button_of(node: &NodeData) -> Option<ButtonSpec> {
       .iter()
       .filter_map(|child| {
          let child = lock(child);
-         let ui::Component::Toggle(toggle) = &child.component else {
+         let Some(ui::Component::Toggle(toggle)) = child.component() else {
             return None;
          };
          Some(MenuEntry {
@@ -2016,7 +2133,7 @@ impl ui::HostNode for Guest {
       self.allowed(&component)?;
       self
          .table
-         .push(Node(NodeData::new(tag, component)))
+         .push(Node(NodeData::new(tag, Made::Component(component))))
          .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 
@@ -2024,10 +2141,10 @@ impl ui::HostNode for Guest {
       self.allowed(&component)?;
       let tree = self.tree(&node)?;
       let mut data = lock(&tree);
-      if kind_of(&data.component) != kind_of(&component) {
+      if data.component().map(kind_of) != Some(kind_of(&component)) {
          return Err(ui::UiError::WrongKind);
       }
-      data.component = component;
+      data.made = Made::Component(component);
       drop(data);
       update_mounted(&tree);
       pages::redraw(&tree);
@@ -2095,14 +2212,60 @@ impl ui::HostNode for Guest {
       let Ok(tree) = self.tree(&node) else {
          return;
       };
-      lock(&tree).typed = Some(text);
+      let mut data = lock(&tree);
+      data.typed = Some(text);
+      data.rekey();
+      drop(data);
+      pages::redraw(&tree);
+   }
+
+   fn create_control(
+      &mut self,
+      tag: u32,
+      control: ui::Control,
+   ) -> Result<Resource<Node>, ui::UiError> {
+      self.control_allowed(&control)?;
+      self
+         .table
+         .push(Node(NodeData::new(tag, Made::Control(control))))
+         .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn update_control(
+      &mut self,
+      node: Resource<Node>,
+      control: ui::Control,
+   ) -> Result<(), ui::UiError> {
+      self.control_allowed(&control)?;
+      let tree = self.tree(&node)?;
+      let mut data = lock(&tree);
+      let Made::Control(known) = &data.made else {
+         return Err(ui::UiError::WrongKind);
+      };
+      if std::mem::discriminant(known) != std::mem::discriminant(&control) {
+         return Err(ui::UiError::WrongKind);
+      }
+      data.made = Made::Control(control);
+      // The plugin's pick replaces the user's.
+      data.typed = None;
+      data.checked = None;
+      drop(data);
+      pages::redraw(&tree);
+      Ok(())
+   }
+
+   fn set_layout(&mut self, node: Resource<Node>, layout: ui::Layout) {
+      let Ok(tree) = self.tree(&node) else {
+         return;
+      };
+      lock(&tree).layout = Some(layout);
       pages::redraw(&tree);
    }
 
    fn set_code_highlight(&mut self, node: Resource<Node>, enabled: bool) -> Result<(), ui::UiError> {
       let tree = self.tree(&node)?;
       let mut data = lock(&tree);
-      if !matches!(&data.component, ui::Component::Text(text) if text.style == ui::TextStyle::Code) {
+      if !matches!(data.component(), Some(ui::Component::Text(text)) if text.style == ui::TextStyle::Code) {
          return Err(ui::UiError::WrongKind);
       }
       data.highlight = enabled;
@@ -2261,6 +2424,16 @@ impl ui::Host for Guest {
       root: Resource<Node>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       self.show_page(title, &root, None)
+   }
+
+   fn open_dialog(
+      &mut self,
+      dialog: ui::Dialog,
+      root: Resource<Node>,
+      footer: Option<Resource<Node>>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      self.image_allowed(dialog.icon.as_ref().and_then(icon_uri))?;
+      self.show_dialog(dialog, &root, footer.as_ref())
    }
 
    fn decorate(

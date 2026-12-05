@@ -38,6 +38,7 @@ members  = [
   "reviewdb",
   "scroll-speed-fix",
   "send-and-forget",
+  "send-timestamps",
   "server-list-indicators",
   "show-timeout-duration",
   "silent-message-toggle",

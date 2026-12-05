@@ -271,8 +271,28 @@ pub struct WasmTab {
 /// A wasm plugin's page: its title and the node tree it built.
 #[derive(Clone, Debug)]
 pub struct PageSpec {
-   pub title: String,
-   pub root:  PageNode,
+   pub title:  String,
+   pub root:   PageNode,
+   /// Set when the plugin opened it as a dialog.
+   pub dialog: Option<DialogSpec>,
+}
+
+/// What makes a page a dialog.
+#[derive(Clone, Debug)]
+pub struct DialogSpec {
+   /// Drawn before the title.
+   pub icon:     Option<IconSpec>,
+   pub subtitle: Option<String>,
+   pub size:     DialogSize,
+   /// Its buttons go in the footer in place of Close.
+   pub footer:   Option<PageNode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogSize {
+   Small,
+   Medium,
+   Large,
 }
 
 /// One node of a page. `key` names it in [`PageEvent`]s.
@@ -280,7 +300,51 @@ pub struct PageSpec {
 pub struct PageNode {
    pub key:      u32,
    pub kind:     PageKind,
+   /// How it sits in its parent, when the plugin set it.
+   pub layout:   Option<NodeLayout>,
    pub children: Vec<Self>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeLayout {
+   pub justify: Justify,
+   pub grow:    bool,
+   pub width:   Width,
+   pub padding: Space,
+   pub surface: Surface,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Justify {
+   Start,
+   Center,
+   End,
+   Between,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+   Fit,
+   Fill,
+   Px(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+   None,
+   Card,
+   Inset,
+}
+
+/// One option of a radio list, a select or a segmented control.
+#[derive(Clone, Debug)]
+pub struct PickEntry {
+   pub value:       String,
+   pub label:       String,
+   pub description: Option<String>,
+   pub detail:      Option<String>,
+   pub icon:        Option<IconSpec>,
+   pub disabled:    bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,6 +444,45 @@ pub enum PageKind {
       on:    bool,
    },
    Divider,
+   /// One row per entry with a radio button. Picks report [`PageEvent::Typed`]
+   /// with the entry's value, like the select and the segmented control.
+   Radio {
+      entries:  Vec<PickEntry>,
+      selected: Option<String>,
+   },
+   Select {
+      entries:     Vec<PickEntry>,
+      selected:    Option<String>,
+      placeholder: String,
+   },
+   Segmented {
+      entries:  Vec<PickEntry>,
+      selected: Option<String>,
+   },
+   Checkbox {
+      label:       String,
+      description: Option<String>,
+      checked:     bool,
+      disabled:    bool,
+   },
+   /// Filled from 0 to 1.
+   Progress(f32),
+   Badge {
+      text:  String,
+      /// 0xRRGGBB.
+      color: Option<u32>,
+   },
+}
+
+impl PageKind {
+   /// Whether a badge on `rgb` (0xRRGGBB) needs dark text, white being hard
+   /// to read on it.
+   #[must_use]
+   pub fn dark_badge_text(rgb: u32) -> bool {
+      let [_, r, g, b] = rgb.to_be_bytes();
+      // Rec. 601 luma, 255 000 for white.
+      u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 > 150_000
+   }
 }
 
 /// What the user did on a wasm plugin's page.

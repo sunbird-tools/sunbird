@@ -28,6 +28,9 @@ interface host {
    current-user: func() -> option<snowflake>;
    /// Milliseconds since the Unix epoch.
    now: func() -> u64;
+   /// How many minutes local time is ahead of UTC at `at`, milliseconds since the Unix epoch,
+   /// daylight saving time included.
+   local-offset: func(at: u64) -> s32;
    /// At most an hour.
    sleep: async func(ms: u32);
    /// Calls the plugin's `lifecycle.deferred(tag, id)` once the current call
