@@ -41,6 +41,13 @@ fn is_alias_only(name: &str) -> bool {
    )
 }
 
+/// Base surfaces less opaque than this let the app show through modals.
+const SEE_THROUGH: u8 = 230;
+
+/// Opacity of the scrim behind modals over see-through surfaces: enough to
+/// hide the app, with a hint of the background left.
+const SCRIM_ALPHA: u8 = 245;
+
 fn pick(vars: &BTreeMap<String, String>, keys: &[&str]) -> Option<Color> {
    keys.iter().find_map(|key| parse_css_color(vars.get(*key)?))
 }
@@ -125,6 +132,17 @@ fn expand_surfaces(
          ("background-modifier-selected", active.with_alpha(180)),
       ] {
          tokens.insert(name.to_owned(), color);
+      }
+
+      // Discord paints its settings and other modals with the same base
+      // surfaces as the app. When those let the app show through, so would
+      // the modals, so the scrim behind them turns into the theme's lowest
+      // surface, nearly opaque. `--background-scrim` still wins.
+      if primary.a.min(secondary.a) < SEE_THROUGH {
+         tokens.insert(
+            "background-scrim".to_owned(),
+            tertiary.with_alpha(SCRIM_ALPHA),
+         );
       }
 
       let chat_input =
@@ -299,4 +317,49 @@ pub fn build_token_map(
    }
 
    tokens
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   fn tokens(vars: &[(&str, &str)]) -> BTreeMap<String, Color> {
+      let vars = vars
+         .iter()
+         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+         .collect();
+      build_token_map(&vars, ThemeMode::Dark)
+   }
+
+   #[test]
+   fn see_through_surfaces_get_a_nearly_opaque_scrim() {
+      let map = tokens(&[
+         ("--bg-tertiary", "rgb(12 3 22 / 12%)"),
+         ("--bg-secondary", "rgb(16 4 28 / 8%)"),
+         ("--bg-primary", "rgb(20 6 34 / 6%)"),
+      ]);
+      let tertiary = parse_css_color("rgb(12 3 22)").expect("color");
+      assert_eq!(
+         map.get("background-scrim"),
+         Some(&tertiary.with_alpha(SCRIM_ALPHA))
+      );
+   }
+
+   #[test]
+   fn opaque_surfaces_keep_discords_scrim() {
+      let map = tokens(&[("--bg-secondary", "#101010"), ("--bg-primary", "#181818")]);
+      assert!(!map.contains_key("background-scrim"));
+   }
+
+   #[test]
+   fn an_explicit_scrim_wins() {
+      let map = tokens(&[
+         ("--bg-primary", "rgb(20 6 34 / 6%)"),
+         ("--background-scrim", "rgb(0 0 0 / 50%)"),
+      ]);
+      assert_eq!(
+         map.get("background-scrim").copied(),
+         parse_css_color("rgb(0 0 0 / 50%)")
+      );
+   }
 }

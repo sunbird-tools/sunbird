@@ -11,12 +11,24 @@ use serde::{
    Serialize,
 };
 
+use crate::shader::ThemeShaders;
+
 /// Whether a theme or block targets Discord's dark or light mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
    Dark,
    Light,
+}
+
+/// What shows through where a background shader returns an alpha below 1:
+/// the desktop as it is, or blurred.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backdrop {
+   #[default]
+   Clear,
+   Blur,
 }
 
 /// Header metadata extracted from leading `/* ... */` comments in `.theme.css`
@@ -35,16 +47,27 @@ pub struct ThemeMeta {
    pub source:      Option<String>,
    #[serde(default, skip_serializing_if = "Option::is_none")]
    pub mode:        Option<ThemeMode>,
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub backdrop:    Option<Backdrop>,
+   /// The share of the window's size, in percent, a background shader draws
+   /// at before it is stretched over the window.
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub resolution:  Option<u8>,
+   /// The picture a background shader reads with `sunbird_image`: a file in
+   /// the themes folder or a `data:` URL.
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub image:       Option<String>,
 }
 
 /// Raw custom properties extracted from a `.theme.css` stylesheet, split by
 /// `:root` vs `.theme-dark` vs `.theme-light` selector blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedCss {
-   pub meta:  ThemeMeta,
-   pub root:  BTreeMap<String, String>,
-   pub dark:  BTreeMap<String, String>,
-   pub light: BTreeMap<String, String>,
+   pub meta:    ThemeMeta,
+   pub root:    BTreeMap<String, String>,
+   pub dark:    BTreeMap<String, String>,
+   pub light:   BTreeMap<String, String>,
+   pub shaders: ThemeShaders,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,7 +170,8 @@ fn classify_selector(selector_list: &str) -> Option<Scope> {
    }
 }
 /// Strips `/* ... */` comments while reading `@name`, `@description`,
-/// `@author`, `@version`, `@source`, and `@mode` tags.
+/// `@author`, `@version`, `@source`, `@mode`, `@backdrop`, `@resolution` and
+/// `@image` tags.
 fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
    let mut clean = String::with_capacity(css.len());
    let mut meta = ThemeMeta::default();
@@ -187,6 +211,17 @@ fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
                   _ => None,
                };
             },
+            "backdrop" if meta.backdrop.is_none() => {
+               meta.backdrop = match value.to_ascii_lowercase().as_str() {
+                  "clear" => Some(Backdrop::Clear),
+                  "blur" => Some(Backdrop::Blur),
+                  _ => None,
+               };
+            },
+            "resolution" if meta.resolution.is_none() => {
+               meta.resolution = parse_resolution(value);
+            },
+            "image" if meta.image.is_none() => meta.image = parse_image(value),
             _ => {},
          }
       }
@@ -194,6 +229,43 @@ fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
    }
    clean.push_str(rest);
    (clean, meta)
+}
+
+/// Reads `@resolution` as a percent of the window's size, with or without
+/// the `%`.
+#[must_use]
+pub fn parse_resolution(value: &str) -> Option<u8> {
+   resolution_percent(value.trim().trim_end_matches('%').trim_end().parse().ok()?)
+}
+
+/// Rounds a resolution percent and keeps it between 25 and 100, or gives
+/// `None` below 1.
+#[must_use]
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "the percent is clamped to 25..=100 first"
+)]
+pub fn resolution_percent(percent: f64) -> Option<u8> {
+   (percent >= 1.0).then(|| percent.round().clamp(25.0, 100.0) as u8)
+}
+
+/// Reads `@image` as a file name or a `data:` URL, bare, quoted or in
+/// `url(...)` as CSS writes it.
+#[must_use]
+pub fn parse_image(value: &str) -> Option<String> {
+   let value = value.trim();
+   let value = value
+      .strip_prefix("url(")
+      .and_then(|inner| inner.strip_suffix(')'))
+      .unwrap_or(value)
+      .trim();
+   let value = ['"', '\'']
+      .into_iter()
+      .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+      .unwrap_or(value)
+      .trim();
+   (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// Extracts `--name: value` declarations from a single declaration block body.
@@ -309,9 +381,11 @@ const MAX_MEDIA_DEPTH: usize = 8;
 /// Parses `.theme.css` into header metadata and scoped custom property maps.
 #[must_use]
 pub fn parse_css(css: &str) -> ParsedCss {
-   let (clean, meta) = strip_comments_and_meta(css);
+   let (css, shaders) = crate::shader::extract(css);
+   let (clean, meta) = strip_comments_and_meta(&css);
    let mut parsed = ParsedCss {
       meta,
+      shaders,
       ..ParsedCss::default()
    };
    let found_block = parse_blocks(&clean, 0, None, &mut parsed);

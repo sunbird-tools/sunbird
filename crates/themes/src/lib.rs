@@ -7,6 +7,7 @@ pub mod aliases;
 pub mod color;
 pub mod css;
 pub mod manifest;
+pub mod shader;
 pub mod spec;
 pub mod store;
 
@@ -16,10 +17,15 @@ pub use color::{
    parse_css_color,
 };
 pub use css::{
+   Backdrop,
    ThemeMeta,
    ThemeMode,
 };
 pub use manifest::ThemeManifest;
+pub use shader::{
+   ShaderSource,
+   ThemeShaders,
+};
 pub use spec::{
    ResolvedPalette,
    ThemeSpec,

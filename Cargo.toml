@@ -44,6 +44,7 @@ libc                    = "0.2"
 log                     = "0.4"
 memchr                  = "2"
 misstep                 = { features = [ "panic-hook", "pretty" ], version = "0.4.1" }
+naga                    = { features = [ "hlsl-out", "wgsl-in" ], version = "30" }
 object                  = { default-features = false, features = [ "elf", "macho", "pe", "read_core", "std" ], version = "0.41" }
 patcher                 = { path = "crates/patcher" }
 phoenix-hook            = { path = "crates/hook" }
@@ -55,6 +56,7 @@ phoenix-themes          = { path = "crates/themes" }
 phoenix-ui-desktop      = { path = "crates/ui-desktop" }
 phoenix-ui-mobile       = { path = "crates/ui-mobile" }
 phoenix-wire            = { path = "crates/wire" }
+png                     = "0.18"
 proc-macro2             = "1"
 quote                   = "1"
 regress                 = "0.12"
@@ -77,6 +79,8 @@ wasmparser              = { default-features = false, features = [ "component-mo
 wit-component           = "0.263"
 wit-parser              = "0.263"
 zip                     = { default-features = false, version = "9" }
+zune-core               = "0.5"
+zune-jpeg               = "0.5"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

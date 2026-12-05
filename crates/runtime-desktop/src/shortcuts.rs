@@ -141,6 +141,8 @@ fn worker() -> &'static mpsc::Sender<Shortcut> {
 
 /// Linux GPUI reads keys from libwayland-client and libxcb, both shared
 /// libraries, so their event paths are hooked there and need no locator.
+/// The same hooks pass the pointer and focus on to theme shaders
+/// ([`crate::gpui_theme::input`]).
 /// Keys are matched by evdev code, the physical key, as `X11` key codes are
 /// evdev codes plus 8.
 #[cfg(target_os = "linux")]
@@ -169,10 +171,11 @@ pub mod linux {
    use phoenix_hook::Inline;
    use phoenix_ui_desktop::Shortcut;
 
-   /// libwayland-client's `wl_dispatcher_func_t`, with `union wl_argument`
-   /// read as the 8-byte words it is.
-   type Dispatcher =
-      unsafe extern "C" fn(*const c_void, *mut c_void, u32, *const c_void, *const u64) -> c_int;
+   use crate::gpui_theme::input::{
+      self,
+      Dispatcher,
+   };
+
    type AddDispatcher =
       unsafe extern "C" fn(*mut c_void, Dispatcher, *const c_void, *mut c_void) -> c_int;
    type GetClass = unsafe extern "C" fn(*mut c_void) -> *const c_char;
@@ -309,6 +312,8 @@ pub mod linux {
          if event.is_null() {
             return event;
          }
+         // SAFETY: an event xcb just returned.
+         unsafe { input::x11_event(event) };
          // SAFETY: every xcb event is at least 32 bytes; a key event has its
          // key code at 1 and its `u16` modifier state at 28.
          let (kind, code, state) = unsafe {
@@ -342,7 +347,7 @@ pub mod linux {
    }
 
    /// Puts [`keyboard_detour`] in front of wayland-backend's dispatcher on
-   /// each `wl_keyboard`.
+   /// each `wl_keyboard`, and [`input`]'s on the proxies it reads.
    unsafe extern "C" fn add_dispatcher_detour(
       proxy: *mut c_void,
       dispatcher: Dispatcher,
@@ -353,22 +358,30 @@ pub mod linux {
       let original = unsafe {
          std::mem::transmute::<*mut c_void, AddDispatcher>(ADD_DISPATCHER.load(Ordering::Acquire))
       };
-      let keyboard = GET_CLASS.get().is_some_and(|get_class| {
+      let class = GET_CLASS.get().and_then(|get_class| {
          // SAFETY: `proxy` is live and has its interface from creation, whose
          // name is a static NUL-terminated string.
          unsafe {
             let class = get_class(proxy);
-            !class.is_null() && CStr::from_ptr(class) == c"wl_keyboard"
+            (!class.is_null()).then(|| CStr::from_ptr(class))
          }
       });
-      let wrapped = keyboard && ptr::fn_addr_eq(*KEYBOARD.get_or_init(|| dispatcher), dispatcher);
-      let dispatcher = if wrapped { keyboard_detour } else { dispatcher };
+      let dispatcher = match class {
+         Some(class)
+            if class == c"wl_keyboard"
+               && ptr::fn_addr_eq(*KEYBOARD.get_or_init(|| dispatcher), dispatcher) =>
+         {
+            keyboard_detour
+         },
+         Some(class) => input::wayland_detour(class, dispatcher).unwrap_or(dispatcher),
+         None => dispatcher,
+      };
       // SAFETY: forwards the caller's arguments.
       unsafe { original(proxy, dispatcher, implementation, data) }
    }
 
-   /// Tracks `wl_keyboard.modifiers` and drops `wl_keyboard.key` events that
-   /// [`filter`] takes.
+   /// Tracks `wl_keyboard.modifiers` and which surface has focus, and drops
+   /// `wl_keyboard.key` events that [`filter`] takes.
    unsafe extern "C" fn keyboard_detour(
       implementation: *const c_void,
       proxy: *mut c_void,
@@ -376,6 +389,7 @@ pub mod linux {
       message: *const c_void,
       args: *const u64,
    ) -> c_int {
+      const ENTER: u32 = 1;
       const LEAVE: u32 = 2;
       const KEY: u32 = 3;
       const MODIFIERS_EVENT: u32 = 4;
@@ -386,7 +400,12 @@ pub mod linux {
       let word = |at: usize| unsafe { args.add(at).cast::<u32>().read() };
       match opcode {
          MODIFIERS_EVENT => MODIFIERS.store(word(1) | word(2), Ordering::Relaxed),
-         LEAVE => MODIFIERS.store(0, Ordering::Relaxed),
+         // SAFETY: `enter(serial, surface, keys)`, whose surface is a word.
+         ENTER => input::keyboard_focus(usize::try_from(unsafe { args.add(1).read() }).ok()),
+         LEAVE => {
+            MODIFIERS.store(0, Ordering::Relaxed);
+            input::keyboard_focus(None);
+         },
          KEY if filter(word(2), word(3) != 0, MODIFIERS.load(Ordering::Relaxed)) => {
             return 0;
          },

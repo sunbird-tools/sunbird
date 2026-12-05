@@ -1105,6 +1105,50 @@ declare namespace Phoenix {
   /// `--accent-color`, `--text-normal`, `--text-muted`, `--ui-border-color`, and `--radius-scale`
   /// in a `.theme.css` or `.theme.json` file. Unloading the plugin that applied one brings back
   /// Discord's colors.
+  ///
+  /// On x86-64 Windows, on x86-64 Linux with Vulkan and on Apple silicon Macs a theme can also
+  /// draw `@shader background { ... }`
+  /// (`shaders.background` in JSON): WGSL with one `@fragment` function returning
+  /// `@location(0) vec4f`, drawn behind the whole window every frame. It reads
+  /// `sunbird.resolution`, `sunbird.mouse` (physical pixels from the top left, like
+  /// `@builtin(position)`), `sunbird.time` in seconds, `sunbird.scale`, `sunbird.focused` and
+  /// `sunbird.mouse_down` (scale 1 on X11). `sunbird.date` is the local date and time, like
+  /// Shadertoy's `iDate`: the year, the month from 0, the day of the month and the seconds since
+  /// midnight. `sunbird.audio` is how loud Discord's sound is, from 0 to 1: `x` all of it, `y`
+  /// the lows, `z` the mids and `w` the highs, so voices in a call, a stream or Discord's own
+  /// sounds can move a theme (0 on macOS for now). The shader also sees what
+  /// happens in Discord, as seconds since it last happened
+  /// (1e6 when it hasn't): `sunbird.message` from someone else in any channel you receive,
+  /// `sunbird.mention` (you or @everyone), `sunbird.dm`, `sunbird.sent` by
+  /// you and `sunbird.typing` by someone else. `sunbird.in_voice` is 1 while you are in a voice
+  /// channel or call, `sunbird.voice_changed` the seconds since you joined or left one, and
+  /// `sunbird.messages` counts messages from others (wrapping at 65536). A second
+  /// `@fragment fn state` gives the shader a memory: it draws, unblended, into a buffer of half
+  /// floats the size of the window, which `sunbird_buffer(p)` (bilinear, `p` in pixels) and
+  /// `sunbird_texel(p)` (one texel) read back. In `state` they read the frame before, in the main
+  /// function what `state` just drew. The buffer starts at zero and starts over when the window
+  /// is resized or the shader changes; `sunbird.frame` counts the frames since, 0 on the first.
+  /// `@resolution 50%` in the header (`"resolution": 50` in JSON, from 25 to 100) draws a shader
+  /// without `state` at that share of the window's size and stretches it over the window, for
+  /// about a quarter of the work at 50%. `sunbird.resolution`, `sunbird.mouse` and
+  /// `sunbird.scale` shrink with it. A shader with `state` always draws at full size.
+  /// `@image photo.jpg` in the header (`"image"` in JSON) gives the shader a PNG or JPEG
+  /// picture, a file in the themes folder or a `data:` URL, shrunk to 4096 pixels at most on its
+  /// longest side. `sunbird_image(uv)` reads it, bilinear, with `uv` from 0 to 1 from its top
+  /// left, `sunbird_image_texel(p)` reads one pixel and `sunbird_image_size()` is its size in
+  /// pixels. `sunbird_cover(p)` is the `uv` that window pixel `p` falls on when the picture
+  /// covers the window, like CSS `background-size: cover`. A picture that can't be read shows
+  /// as black.
+  /// Translucent background colors let it show. Settings and other modals use the same colors,
+  /// so when `--bg-primary` or `--bg-secondary` is under 90% opaque the screen behind them is
+  /// covered with `--bg-tertiary` at 96%, unless the theme sets `--background-scrim`. Where the
+  /// shader returns an alpha below 1 the desktop shows through the window, blurred when the
+  /// header has `@backdrop blur` (`"backdrop": "blur"` in JSON), on Linux only where the Wayland
+  /// compositor blurs, like KDE's. On macOS the window stays opaque, and only titled or opaque
+  /// windows get a background, so popups don't. A shader that fails to compile or draw is logged
+  /// and leaves an opaque background. One that makes the GPU stop responding (not caught on
+  /// Linux yet), or any shader where this Discord build can't draw backgrounds, turns its theme
+  /// off with a banner saying why; a shader in quick CSS only stops drawing.
   interface Themes {
     /// Whether this Discord build's renderer could be themed.
     supported(): boolean;

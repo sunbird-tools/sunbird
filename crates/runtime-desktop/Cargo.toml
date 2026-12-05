@@ -6,6 +6,7 @@ license.workspace = true
 version.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+base64             = { workspace = true }
 crc32fast          = { workspace = true }
 log                = { workspace = true }
 phoenix-hook       = { workspace = true }
@@ -13,17 +14,31 @@ phoenix-runtime    = { features = [ "sqlite" ], workspace = true }
 phoenix-sigs       = { workspace = true }
 phoenix-themes     = { workspace = true }
 phoenix-ui-desktop = { workspace = true }
+png                = { workspace = true }
 rquickjs           = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
+zune-core          = { workspace = true }
+zune-jpeg          = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 brotli-decompressor = "5"
+naga                = { workspace = true }
 sha2                = { default-features = false, version = "0.11" }
 tar                 = { default-features = false, version = "0.4" }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+naga = { features = [ "msl-out" ], workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+naga = { features = [ "spv-out" ], workspace = true }
+
+# Every OS's shader output is tested on each.
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dev-dependencies]
+naga = { features = [ "msl-out", "spv-out" ], workspace = true }
 
 [lints]
 workspace = true

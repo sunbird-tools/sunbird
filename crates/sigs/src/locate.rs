@@ -1034,6 +1034,33 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "theme background",
+      families: DESKTOP,
+      run:      |ix| {
+         // macOS draws backgrounds with Metal and locates nothing for them.
+         if ix.image.format == phoenix_hook::image::Format::MachO {
+            return Ok("not on macOS".to_owned());
+         }
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         let found = mana_theme::theme_background(ix)?;
+         let directx = found.directx.map_or_else(String::new, |clear| {
+            format!(
+               "damage +{:#x}, target +{:#x}, context +{:#x}, ",
+               clear.damage, clear.target, clear.context
+            )
+         });
+         Ok(format!(
+            "{directx}damage switch {:#x}, present {}, needs_present +{:#x}",
+            found.damage_switch,
+            hookable(ix, found.present)?,
+            found.needs_present
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "optimistic delete",
       families: DESKTOP,
       run:      |ix| {

@@ -1,10 +1,13 @@
-//! Theme file helpers and cross-platform `--radius-scale` Scene hook.
+//! Theme file helpers, the cross-platform `--radius-scale` Scene hook, and
+//! background shaders.
 //!
 //! Color theming is handled natively through [`crate::mana_theme`] (Discord's
 //! `SemanticColors` table). This module keeps the `gpui::Scene` draw hook
 //! for scaling corner radii and repairing split quad masks when a theme sets
 //! `--radius-scale`. Geometry is restored around `draw` so re-presented scenes
-//! never compound-scale.
+//! never compound-scale. On Windows and Linux the same hook marks the draw a
+//! theme's `@shader background` is drawn under ([`background`]); macOS draws
+//! it in a layer of its own ([`metal`]).
 
 use std::path::{
    Path,
@@ -13,12 +16,41 @@ use std::path::{
 
 use phoenix_hook::image::Image;
 
+#[cfg(any(windows, target_os = "linux"))] mod audio;
+pub mod background;
+#[cfg(target_os = "linux")] mod blur;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+mod clock;
+#[cfg(windows)] mod d3d11;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+pub mod events;
 mod geometry;
+#[cfg(target_os = "linux")] pub mod input;
+#[cfg(all(arm64_desktop, target_os = "macos"))] mod metal;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+mod picture;
 mod radius;
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+mod shader;
+#[cfg(target_os = "linux")] mod vulkan;
+#[cfg(windows)] mod window;
 
-/// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`.
+#[cfg(target_os = "linux")]
+pub use vulkan::register as register_vulkan_layer;
+
+/// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`,
+/// and on Windows and Linux locates what background shaders draw with.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   radius::install(image, ix);
+   let hooked = radius::install(image, ix);
+   // Each background draw is armed from the renderer draw hook.
+   #[cfg(any(windows, target_os = "linux"))]
+   if hooked {
+      background::install(ix);
+   } else {
+      background::imp::cannot_draw("Sunbird can't hook how this Discord build draws its window.");
+   }
+   #[cfg(not(any(windows, target_os = "linux")))]
+   let _ = hooked;
 }
 
 #[must_use]

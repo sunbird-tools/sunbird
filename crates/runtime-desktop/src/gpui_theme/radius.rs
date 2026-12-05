@@ -183,6 +183,9 @@ mod abi {
       // SAFETY: `a1` (`rsi` or `x1`) is `&Scene`; `_guard` restores radii on
       // exit.
       let _guard = unsafe { super::scale_scene_radii(a1) };
+      // SAFETY: `a0` (`rdi` or `x0`) is the renderer about to draw on this
+      // thread.
+      let _frame = unsafe { crate::gpui_theme::background::Frame::enter(a0) };
       // SAFETY: forwarding all six register arguments to `orig`.
       unsafe { orig(a0, a1, a2, a3, a4, a5) }
    }
@@ -210,6 +213,8 @@ mod abi {
       };
       // SAFETY: `a1` (`rdx`) is `&Scene`; `_guard` restores radii on exit.
       let _guard = unsafe { super::scale_scene_radii(a1) };
+      // SAFETY: `a0` (`rcx`) is the renderer about to draw on this thread.
+      let _frame = unsafe { crate::gpui_theme::background::Frame::enter(a0) };
       // SAFETY: forwarding Win64 register arguments to `orig`.
       unsafe { orig(a0, a1, a2, a3) }
    }
@@ -242,13 +247,15 @@ mod abi {
    }
 }
 
+/// Hooks the renderer draw, which background shaders are drawn from too.
+/// Returns whether it is hooked.
 #[cfg(any(x86_desktop, arm64_desktop))]
-pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> bool {
    let found = match crate::located::SCENE_DRAW.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop themes: radius hook disabled: {err}");
-         return;
+         return false;
       },
    };
    // Publish `SCENE` before activating the hook.
@@ -262,13 +269,19 @@ pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>
             found.draw,
             found.quads
          );
+         true
       },
-      Err(err) => log::warn!("desktop themes: hooking renderer draw: {err}"),
+      Err(err) => {
+         log::warn!("desktop themes: hooking renderer draw: {err}");
+         false
+      },
    }
 }
 
 #[cfg(not(any(x86_desktop, arm64_desktop)))]
-pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
+pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) -> bool {
+   false
+}
 
 #[cfg(test)]
 mod tests {

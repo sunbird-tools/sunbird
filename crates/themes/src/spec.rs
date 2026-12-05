@@ -15,6 +15,7 @@ use crate::{
       resolve_all_vars,
    },
    manifest::ThemeManifest,
+   shader::ThemeShaders,
 };
 
 /// Platform-agnostic theme specification before resolving against Discord's
@@ -26,6 +27,7 @@ pub struct ThemeSpec {
    pub dark:         BTreeMap<String, String>,
    pub light:        BTreeMap<String, String>,
    pub radius_scale: Option<f32>,
+   pub shaders:      ThemeShaders,
 }
 
 /// Fully resolved token table and controls for a concrete [`ThemeMode`].
@@ -66,6 +68,7 @@ impl ThemeSpec {
          dark: parsed.dark,
          light: parsed.light,
          radius_scale,
+         shaders: parsed.shaders,
       }
    }
 
@@ -94,6 +97,15 @@ impl ThemeSpec {
       if overlay.meta.mode.is_some() {
          out.meta.mode = overlay.meta.mode;
       }
+      if overlay.meta.resolution.is_some() {
+         out.meta.resolution = overlay.meta.resolution;
+      }
+      if overlay.meta.image.is_some() {
+         out.meta.image.clone_from(&overlay.meta.image);
+      }
+      if overlay.meta.backdrop.is_some() {
+         out.meta.backdrop = overlay.meta.backdrop;
+      }
       out.root.extend(
          overlay
             .root
@@ -115,6 +127,7 @@ impl ThemeSpec {
       if overlay.radius_scale.is_some() {
          out.radius_scale = overlay.radius_scale;
       }
+      out.shaders.merge(&overlay.shaders);
       out
    }
 
@@ -140,9 +153,12 @@ impl ThemeSpec {
       }
    }
 
-   /// Whether this theme produces any active override in dark or light mode.
+   /// Whether this theme produces any active override in dark or light mode,
+   /// or draws a shader.
    #[must_use]
    pub fn is_active(&self) -> bool {
-      self.resolve(ThemeMode::Dark).is_active() || self.resolve(ThemeMode::Light).is_active()
+      !self.shaders.is_empty()
+         || self.resolve(ThemeMode::Dark).is_active()
+         || self.resolve(ThemeMode::Light).is_active()
    }
 }

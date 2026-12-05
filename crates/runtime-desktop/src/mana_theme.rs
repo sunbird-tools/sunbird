@@ -40,8 +40,10 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::mana_theme::ManaThemeLayout;
 use phoenix_themes::{
+   Backdrop,
    Color,
    ResolvedPalette,
+   ShaderSource,
    ThemeConfig,
    ThemeMode,
    ThemeSpec,
@@ -184,15 +186,29 @@ impl AlignedBuf {
 /// Pre-resolved dark and light palettes so the UI-thread detours never parse
 /// CSS or expand `var()` chains under the state lock.
 struct CachedSpec {
-   dark:  ResolvedPalette,
-   light: ResolvedPalette,
+   dark:       ResolvedPalette,
+   light:      ResolvedPalette,
+   background: Option<ShaderSource>,
+   /// The percent of the window's size the background shader draws at.
+   resolution: u8,
+   /// What `@image` names for the background shader to read.
+   image:      Option<String>,
+   backdrop:   Backdrop,
 }
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
-      (dark.is_active() || light.is_active()).then_some(Self { dark, light })
+      let background = spec.shaders.background.clone();
+      (dark.is_active() || light.is_active() || background.is_some()).then_some(Self {
+         dark,
+         light,
+         background,
+         resolution: spec.meta.resolution.unwrap_or(100),
+         image: spec.meta.image.clone(),
+         backdrop: spec.meta.backdrop.unwrap_or_default(),
+      })
    }
 
    const fn for_mode(&self, base_mode: ThemeMode) -> &ResolvedPalette {
@@ -268,6 +284,21 @@ impl Default for ThemeState {
 }
 
 static STATE: LazyLock<Mutex<ThemeState>> = LazyLock::new(Mutex::default);
+/// Held while `themes.json` is written, so saves land one at a time.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// Writes the config the theme state holds now to `path`. Each save copies
+/// it only once the one before has landed, so a theme switched off while an
+/// older copy was on its way to disk isn't brought back by it.
+fn save_latest(path: &Path) -> std::io::Result<()> {
+   let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+   let config = STATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .config
+      .clone();
+   save_config(path, &config)
+}
 
 /// Typed JSON payload returned by `/themes/tokens`.
 #[derive(Serialize)]
@@ -616,7 +647,7 @@ fn reload_watched(watched: &WatchedTheme) -> Result<(bool, Option<FileStamp>), S
    {
       return Ok((false, stamp));
    }
-   sync_radius_scale_for_state(&state, cached.as_ref());
+   sync_draw_controls(&state, cached.as_ref());
    state.active_spec = cached;
    drop(state);
    request_apply();
@@ -667,7 +698,7 @@ pub fn load_persisted(home: &Path) {
       state.home = Some(home.to_owned());
       state.config = config;
       state.ephemeral_active = false;
-      sync_radius_scale_for_state(&state, cached.as_ref());
+      sync_draw_controls(&state, cached.as_ref());
       state.active_spec = cached;
       (gen_id, state.base.is_some())
    };
@@ -689,7 +720,7 @@ pub fn set_css(css: &str) -> bool {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let gen_id = commit_generation(&mut state);
       state.ephemeral_active = true;
-      sync_radius_scale_for_state(&state, cached.as_ref());
+      sync_draw_controls(&state, cached.as_ref());
       state.active_spec = cached;
       gen_id
    };
@@ -716,20 +747,28 @@ pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
    let gen_id = commit_generation(&mut state);
    state.ephemeral_active = false;
    state.config.active = Some(file.to_owned());
-   sync_radius_scale_for_state(&state, cached.as_ref());
+   sync_draw_controls(&state, cached.as_ref());
    state.active_spec = cached;
-   let save = state
-      .home
-      .as_ref()
-      .map(|home| (home.join("themes.json"), state.config.clone()));
+   let save = state.home.as_ref().map(|home| home.join("themes.json"));
    drop(state);
    let watch = make_watch(themes_dir.to_owned(), file, true, gen_id, stamp);
    publish_watch(gen_id, watch);
    request_apply();
-   if let Some((path, config)) = save {
-      save_config(&path, &config).map_err(|err| format!("saving themes.json: {err}"))?;
+   if let Some(path) = save {
+      save_latest(&path).map_err(|err| format!("saving themes.json: {err}"))?;
    }
    Ok(true)
+}
+
+/// The themes folder, once [`load_persisted`] has the home folder.
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+pub fn themes_dir() -> Option<PathBuf> {
+   STATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .home
+      .as_ref()
+      .map(|home| home.join("themes"))
 }
 
 /// Drops the saved active theme from `themes.json`, keeping quick CSS, so a
@@ -742,10 +781,10 @@ pub fn forget_saved() {
          .home
          .as_ref()
          .filter(|_| had)
-         .map(|home| (home.join("themes.json"), state.config.clone()))
+         .map(|home| home.join("themes.json"))
    };
-   if let Some((path, config)) = save
-      && let Err(err) = save_config(&path, &config)
+   if let Some(path) = save
+      && let Err(err) = save_latest(&path)
    {
       log::warn!("mana theme: saving themes.json: {err}");
    }
@@ -770,7 +809,7 @@ pub fn restore_persisted() {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let gen_id = commit_generation(&mut state);
       state.ephemeral_active = false;
-      sync_radius_scale_for_state(&state, cached.as_ref());
+      sync_draw_controls(&state, cached.as_ref());
       state.active_spec = cached;
       gen_id
    };
@@ -780,6 +819,56 @@ pub fn restore_persisted() {
       .and_then(|(h, file)| make_watch(h.join("themes"), file, true, gen_id, initial_stamp));
    publish_watch(gen_id, watch);
    request_apply();
+}
+
+/// What [`turn_off_showing`] turned off, for messages.
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+pub enum TurnedOff {
+   /// Nothing: another shader shows by now, or no theme had this one.
+   Nothing,
+   /// Nothing either, as the shader is quick CSS's, which draws over the
+   /// saved theme's and stays as the user wrote it.
+   QuickCss,
+   /// The theme `name`, `kept` in `themes.json` when saving it without the
+   /// theme failed, so that it comes back at the next start.
+   Theme { name: String, kept: bool },
+}
+
+/// Turns off the theme whose background shader of `generation` draws,
+/// keeping quick CSS: a plugin's override, or else the saved theme.
+#[cfg(any(windows, target_os = "linux", all(arm64_desktop, target_os = "macos")))]
+pub fn turn_off_showing(generation: u64) -> TurnedOff {
+   let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   // Applying a theme sets its shader with this lock held too, so the theme
+   // taken below is the one that shader came from.
+   if !crate::gpui_theme::background::shows(generation) {
+      return TurnedOff::Nothing;
+   }
+   let (name, save) = if state.ephemeral_active {
+      ("a plugin's theme".to_owned(), None)
+   } else if ThemeSpec::parse_css(&state.config.quick_css)
+      .shaders
+      .background
+      .is_some()
+   {
+      return TurnedOff::QuickCss;
+   } else {
+      let Some(file) = state.config.active.take() else {
+         return TurnedOff::Nothing;
+      };
+      (
+         file,
+         state.home.as_ref().map(|home| home.join("themes.json")),
+      )
+   };
+   drop(state);
+   let kept = save.is_some_and(|path| {
+      save_latest(&path)
+         .inspect_err(|err| log::warn!("mana theme: saving themes.json: {err}"))
+         .is_err()
+   });
+   restore_persisted();
+   TurnedOff::Theme { name, kept }
 }
 
 /// Updates persisted `quick_css` in `themes.json` and re-applies it layered on
@@ -807,12 +896,12 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
          continue;
       }
       css.clone_into(&mut state.config.quick_css);
-      let save = (home.join("themes.json"), state.config.clone());
+      let save = home.join("themes.json");
       let apply_now = if state.ephemeral_active {
          None
       } else {
          let gen_id = commit_generation(&mut state);
-         sync_radius_scale_for_state(&state, cached.as_ref());
+         sync_draw_controls(&state, cached.as_ref());
          state.active_spec = cached;
          let watch = cfg
             .active
@@ -825,7 +914,7 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
          publish_watch(gen_id, watch);
          request_apply();
       }
-      if let Err(err) = save_config(&save.0, &save.1) {
+      if let Err(err) = save_latest(&save) {
          log::warn!("mana theme: saving themes.json: {err}");
          return Err(format!("saving themes.json: {err}"));
       }
@@ -861,6 +950,8 @@ pub fn reload_active() -> Result<Option<bool>, String> {
    let Some(watched) = watched else {
       return Ok(None);
    };
+   // The picture's file may have changed without the theme's.
+   crate::gpui_theme::background::reread_picture();
    let (active, stamp) = reload_watched(&watched)?;
    let mut slot = WATCH_STATE
       .0
@@ -884,13 +975,40 @@ fn sync_radius_scale(scale: Option<f32>) -> u32 {
    bits
 }
 
-fn sync_radius_scale_for_state(state: &ThemeState, cached: Option<&CachedSpec>) {
+/// Publishes what the renderer draw hook reads for the new theme: its
+/// `--radius-scale` and its background shader.
+fn sync_draw_controls(state: &ThemeState, cached: Option<&CachedSpec>) {
    let base_mode = state
       .base
       .as_ref()
       .map_or(state.active_mode, |base| base.base_mode);
    let scale = cached.and_then(|c| c.for_mode(base_mode).radius_scale);
    let _ = sync_radius_scale(scale);
+   sync_background(base_mode, cached);
+}
+
+/// Hands the theme's background shader to the renderer draw hook. One that
+/// can't draw falls back to the theme's own lowest background in `mode`, made
+/// opaque.
+fn sync_background(mode: ThemeMode, cached: Option<&CachedSpec>) {
+   let base = cached
+      .and_then(|c| {
+         c.for_mode(mode)
+            .tokens
+            .get("background-base-lowest")
+            .copied()
+      })
+      .unwrap_or(match mode {
+         ThemeMode::Dark => Color::DARK_INK,
+         ThemeMode::Light => Color::WHITE,
+      });
+   crate::gpui_theme::background::set(
+      cached.and_then(|c| c.background.as_ref()),
+      cached.map_or(100, |c| c.resolution),
+      cached.and_then(|c| c.image.as_deref()),
+      crate::gpui_theme::background::fallback_color(base),
+      cached.map_or(Backdrop::Clear, |c| c.backdrop),
+   );
 }
 
 /// Lock-free active `--radius-scale` multiplier, or `None` when unset.
@@ -1349,6 +1467,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       let (colors, mode, hits, radius) =
          build_active_colors(hooks, base, state.active_spec.as_ref());
       sync_radius_scale(radius);
+      sync_background(base_mode, state.active_spec.as_ref());
       let patched = if hits > 0 {
          Some(make_patched_theme(hooks, &mut state, &base_raw, &colors))
       } else if own_ptr {
