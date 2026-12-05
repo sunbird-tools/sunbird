@@ -885,6 +885,48 @@ pub fn animation_frame(ix: &Index<'_>) -> Found<usize> {
    one("animation_frame", &frames)
 }
 
+/// What [`animation_frame`] is made of, for notifying a view outside its
+/// render: GPUI's `request_animation_frame` reads the view rendering now and
+/// queues a notify of it for the next frame.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct NextFrame {
+   /// `Window::current_view(&self) -> EntityId`, valid only inside a render.
+   pub current_view: usize,
+   /// `on_next_frame_notify(window, entity)`, which notifies `entity` on the
+   /// window's next frame, from anywhere on the UI thread.
+   pub notify:       usize,
+}
+
+/// Splits [`animation_frame`] into its [`NextFrame`] parts: the call that
+/// takes the window and comes first, and the one that boxes the notify.
+pub fn next_frame(ix: &Index<'_>) -> Found<NextFrame> {
+   let frame = ix.func(animation_frame(ix)?)?;
+   let window = ix.isa.arg(0).ok_or("no first argument register")?;
+   let mut targets = Vec::new();
+   flow::follow(ix.isa, &frame.steps(), window, |step, holds| {
+      if let Op::Call(to) | Op::Jump(to) = step.op {
+         targets.push((to, holds(window)));
+      }
+   });
+   let notifies_at = targets
+      .iter()
+      .position(|&(to, _)| notifies(ix, to))
+      .ok_or("animation_frame never calls on_next_frame_notify")?;
+   let (notify, passes) = targets[notifies_at];
+   let Some(&(current_view, true)) = targets.first() else {
+      return Err("animation_frame does not open with a call on the window".to_owned());
+   };
+   if !passes || notifies_at == 0 || current_view == notify {
+      return Err(format!(
+         "animation_frame calls {targets:#x?}, not current_view then a notify of the window"
+      ));
+   }
+   Ok(NextFrame {
+      current_view,
+      notify,
+   })
+}
+
 /// Whether `func` hands its own first argument, the window, on to `notify`.
 /// Build 2383 adds a sibling taking the entity id first and the window third.
 fn passes_window(ix: &Index<'_>, func: &Func<'_>, notify: usize) -> bool {

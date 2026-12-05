@@ -35,6 +35,7 @@ use std::{
       atomic::{
          AtomicBool,
          AtomicU16,
+         AtomicU64,
          AtomicUsize,
          Ordering,
       },
@@ -84,6 +85,17 @@ type PageChangedFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
 
 /// The sidebar's selected-page map, `fn(page) -> page`.
 type SelectedFn = unsafe extern "C" fn(u8) -> u8;
+
+/// GPUI's `Window::current_view`, returning the `EntityId` as its two halves.
+type CurrentViewFn = unsafe fn(*mut c_void) -> (u32, u32);
+/// GPUI's `on_next_frame_notify(window, entity)`.
+type NotifyFn = unsafe fn(*mut c_void, u32, u32);
+
+/// Notifies the settings view, see [`repaint`].
+struct Repaint {
+   current_view: CurrentViewFn,
+   notify:       NotifyFn,
+}
 
 /// The page-name function, `fn(page) -> Text`, see
 /// [`locate::SettingsTitle::name`].
@@ -241,6 +253,10 @@ static SELECTED_CALL: OnceLock<SelectedCall> = OnceLock::new();
 static ROWS: OnceLock<Rows> = OnceLock::new();
 static ORIG_PAGE_CHANGED: OnceLock<PageChangedFn> = OnceLock::new();
 static PAGE_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static REPAINT: OnceLock<Repaint> = OnceLock::new();
+/// The view the settings section last rendered in, [`NO_VIEW`] before one.
+static SECTION_VIEW: AtomicU64 = AtomicU64::new(NO_VIEW);
+const NO_VIEW: u64 = u64::MAX;
 /// [`locate::SettingsTitle::state_arg`].
 static HEADER_STATE_ARG: AtomicUsize = AtomicUsize::new(0);
 
@@ -265,6 +281,19 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    };
    if install_entry(image, ix, page_offset) {
       let _ = MODE.set(Mode::Entry);
+      match crate::located::NEXT_FRAME.get(ix) {
+         Ok(found) => {
+            // SAFETY: both resolved and shape-checked by `sigs` from GPUI's
+            // `request_animation_frame`, with these Rust-ABI signatures.
+            let _ = REPAINT.set(unsafe {
+               Repaint {
+                  current_view: std::mem::transmute::<usize, CurrentViewFn>(found.current_view),
+                  notify:       std::mem::transmute::<usize, NotifyFn>(found.notify),
+               }
+            });
+         },
+         Err(err) => log::warn!("desktop settings: {err}, Sunbird opens on the next repaint"),
+      }
       log::info!("desktop settings: Sunbird has its own entry, page {PHOENIX_PAGE} stays Phoenix");
    } else {
       relabel(image, ix);
@@ -884,23 +913,39 @@ fn push_page(push: PushFn, list: *mut c_void, rows: &Rows, tab: Tab, icon: u16, 
 
 unsafe extern "C" fn page_clicked<const PAGE: usize>(
    _self: *const u64,
-   _event: *const c_void,
-   _window: *mut c_void,
+   window: *mut c_void,
    _app: *mut c_void,
 ) {
    gpui::select_tab(Tab::ALL[PAGE]);
    OPEN.store(true, Ordering::Release);
-   crate::modal::force_redraw();
+   repaint(window);
 }
 
-/// The Sunbird row's click, in the shape of [`gpui`]'s button callbacks.
+/// The Sunbird row's click. Rows built with Log Out's closure layout are
+/// `Fn(&mut Window, &mut App)`, with no event, unlike [`gpui`]'s buttons.
 unsafe extern "C" fn entry_clicked(
    _self: *const u64,
-   _event: *const c_void,
-   _window: *mut c_void,
+   window: *mut c_void,
    _app: *mut c_void,
 ) {
    OPEN.store(true, Ordering::Release);
+   repaint(window);
+}
+
+/// Re-renders the pane after a Sunbird row click. The settings view is cached,
+/// so a window-level redraw draws its last frame again (macOS 2498 waits for a
+/// hover); notifying the view the section rendered in renders it anew.
+fn repaint(window: *mut c_void) {
+   let view = SECTION_VIEW.load(Ordering::Acquire);
+   if let Some(repaint) = REPAINT.get()
+      && !window.is_null()
+      && view != NO_VIEW
+   {
+      let [lo, hi] = [view, view >> 32].map(|half| u32::try_from(half & 0xFFFF_FFFF).unwrap_or(0));
+      // SAFETY: on the UI thread inside the click's dispatch, with its live
+      // window; a notify of a view that is gone does nothing.
+      unsafe { (repaint.notify)(window, lo, hi) };
+   }
    crate::modal::force_redraw();
 }
 
@@ -921,6 +966,13 @@ unsafe extern "C" fn section_detour(
    if !app.is_null() {
       // SAFETY: `app` is a live `&mut gpui::App` on the UI thread.
       unsafe { crate::mana_theme::flush_pending(app) };
+   }
+   if let Some(repaint) = REPAINT.get()
+      && !window.is_null()
+   {
+      // SAFETY: inside the settings view's render, where a view is rendering.
+      let (lo, hi) = unsafe { (repaint.current_view)(window) };
+      SECTION_VIEW.store(u64::from(lo) | u64::from(hi) << 32, Ordering::Release);
    }
    if !host_state.is_null() && !sret.is_null() {
       let offset = PAGE_OFFSET.load(Ordering::Acquire);

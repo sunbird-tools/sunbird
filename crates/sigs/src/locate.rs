@@ -950,6 +950,19 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "next frame notify",
+      families: DESKTOP,
+      run:      |ix| {
+         modal::next_frame(ix).map(|found| {
+            format!(
+               "current_view {:#x}, notify {:#x}",
+               found.current_view, found.notify
+            )
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "mana theme",
       families: DESKTOP,
       run:      |ix| {

@@ -248,6 +248,8 @@ pub static TEXT_FIELDS: Locator<TextFields> =
    Locator::new("fields::text_fields", |ix| fields::text_fields(ix));
 pub static ANIMATION_FRAME: Locator<usize> =
    Locator::new("modal::animation_frame", |ix| modal::animation_frame(ix));
+pub static NEXT_FRAME: Locator<modal::NextFrame> =
+   Locator::new("modal::next_frame", |ix| modal::next_frame(ix));
 pub static MESSAGE_CONTEXT_MENU: Locator<MessageMenu> =
    Locator::new("menu::message_context_menu", |ix| {
       menu::message_context_menu(ix)
