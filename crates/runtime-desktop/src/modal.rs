@@ -2144,7 +2144,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    let _ = ORIG_OVERLAY_RENDER.set(orig);
    install_settings_layer(image, ix);
    install_transitions(ix);
-   crate::notices::enable();
+   crate::notices::enable(ANIMATION_FRAME.get().is_some());
    log::info!(
       "desktop modal: hooked Workspace::render_overlays @ {:#x} (push={:#x}) {:x?}",
       found.overlay_render,
@@ -2507,7 +2507,8 @@ unsafe extern "C" fn overlay_render_detour(
       // Settings closes instead of after `SETTINGS_RECENT_MS`.
       if !sret.is_null() {
          let _ = std::panic::catch_unwind(|| {
-            if let Some(notices) = crate::notices::build() {
+            // SAFETY: Discord's live window and app during the workspace render.
+            if let Some(notices) = unsafe { crate::notices::build(window, app) } {
                push_overlay(sret, notices);
             }
          });
@@ -2628,7 +2629,8 @@ unsafe extern "C" fn settings_layer_detour(
             register_dismiss("sunbird-modal-over-settings", window, app);
          }
          // Settings draws over the workspace's overlays, so banners go on it too.
-         let notices = crate::notices::build();
+         // SAFETY: Discord's live window and app during the Settings render.
+         let notices = unsafe { crate::notices::build(window, app) };
          (scrim, notices)
       });
       if scrim.is_none() && notices.is_none() {
