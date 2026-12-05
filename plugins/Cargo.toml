@@ -25,6 +25,7 @@ members  = [
   "more-quick-reactions",
   "no-accidental-calls",
   "no-blocked-messages",
+  "no-f1",
   "no-haptics",
   "no-pending-count",
   "no-profile-themes",

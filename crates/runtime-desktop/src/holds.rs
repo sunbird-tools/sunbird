@@ -47,6 +47,7 @@ pub enum Hold {
    QuickReactions(u8),
    HiddenGift,
    HiddenCalls,
+   NoF1,
    Spotify(Tweak),
    WheelLineHeight,
 }
@@ -80,7 +81,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::FavoriteMedia => false,
       Hold::StreamQuality => stream::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
-      Hold::HiddenCount(_) | Hold::CallIdleOff(_) => true,
+      Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
    };
    if !taken {
       return None;
@@ -139,6 +140,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::FavoriteMedia
          | Hold::StreamQuality
          | Hold::HiddenCalls
+         | Hold::NoF1
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -170,4 +172,5 @@ fn apply(held: &[Held]) {
    crate::favorite_media::enable(held.iter().any(|entry| entry.hold == Hold::FavoriteMedia));
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    call_buttons::hide(held.iter().any(|entry| entry.hold == Hold::HiddenCalls));
+   phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
 }

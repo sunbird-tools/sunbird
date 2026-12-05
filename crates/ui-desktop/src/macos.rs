@@ -595,6 +595,9 @@ struct Shortcut {
 /// `DevTools`, which Discord leaves free. Matched by physical key code so
 /// non-Latin layouts (Russian, Greek, etc.) trigger the same key.
 const KVK_ANSI_X: u16 = 0x07;
+/// `kVK_F1`. Function keys type nothing, so unlike a letter it needs no
+/// modifiers to be taken.
+const KVK_F1: u16 = 0x7A;
 const SHORTCUTS: [Shortcut; 1] = [Shortcut {
    modifiers: COMMAND_SHIFT,
    code:      KVK_ANSI_X,
@@ -641,6 +644,9 @@ extern "C" fn key_down(_block: *const Block, event: Id) -> Id {
          send_usize(event, sel(c"modifierFlags")),
       )
    };
+   if code == KVK_F1 && crate::f1_taken() {
+      return ptr::null_mut();
+   }
    let pressed = flags & MODIFIERS;
    let Some(shortcut) = SHORTCUTS
       .iter()

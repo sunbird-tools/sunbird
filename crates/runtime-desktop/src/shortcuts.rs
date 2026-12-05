@@ -184,6 +184,8 @@ pub mod linux {
    const SHIFT: u32 = 1 << 0;
    const CONTROL: u32 = 1 << 2;
    const ALT: u32 = 1 << 3;
+   /// evdev's `KEY_F1`.
+   const KEY_F1: u32 = 59;
 
    static ADD_DISPATCHER: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
    static POLL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
@@ -267,6 +269,12 @@ pub mod linux {
             .is_ok();
       }
       if HELD.load(Ordering::Relaxed) == code {
+         return true;
+      }
+      // The `no-f1` tweak keeps F1 from Discord; `HELD` then drops its repeats
+      // and its release with it.
+      if code == KEY_F1 && phoenix_ui_desktop::f1_taken() {
+         HELD.store(code, Ordering::Relaxed);
          return true;
       }
       let Some(key) = ROWS.iter().find_map(|&(first, keys)| {

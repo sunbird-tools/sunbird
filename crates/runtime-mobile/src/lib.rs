@@ -263,6 +263,7 @@ impl Platform for Mobile {
          | Tweak::CollapseChannels
          | Tweak::ExpandProfileRoles
          | Tweak::StayAfterForward
+         | Tweak::NoF1
          | Tweak::QuickReactions(_)
          | Tweak::SpotifyKeepPlayingInVoice
          | Tweak::SpotifyKeepActivityWhenIdle

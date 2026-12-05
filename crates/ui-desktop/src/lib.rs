@@ -18,6 +18,10 @@ use std::{
    sync::{
       Arc,
       OnceLock,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
@@ -242,6 +246,21 @@ fn take_shortcut(shortcut: Shortcut) -> bool {
    SHORTCUT_HANDLER
       .get()
       .is_some_and(|handler| handler(shortcut))
+}
+
+/// Whether the platform's key hook drops F1, which the `no-f1` tweak holds on.
+static TAKE_F1: AtomicBool = AtomicBool::new(false);
+
+/// Takes F1 from Discord while `on`: the key hook drops the press before
+/// Discord's own keybindings see it, so nothing bound to F1 runs.
+pub fn take_f1(on: bool) {
+   TAKE_F1.store(on, Ordering::Relaxed);
+}
+
+/// Whether [`take_f1`] asked for F1, for the platform key hooks.
+#[must_use]
+pub fn f1_taken() -> bool {
+   TAKE_F1.load(Ordering::Relaxed)
 }
 
 /// Opens the Sunbird `DevTools` / Runtime Console in the default browser

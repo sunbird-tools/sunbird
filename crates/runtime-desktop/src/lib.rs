@@ -893,6 +893,7 @@ impl Platform for Desktop {
          },
          Tweak::QuickReactions(_) => return Err(UiRefusal::Failed),
          Tweak::NoHaptics | Tweak::WheelLineHeight => return Err(UiRefusal::NotOnThisPlatform),
+         Tweak::NoF1 => Hold::NoF1,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)
