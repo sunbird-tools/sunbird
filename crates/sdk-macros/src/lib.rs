@@ -372,6 +372,25 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "click-handler",
+         grant:   None,
+         methods: &["message_clicked"],
+         items:   quote! {
+            /// Whether this plugin takes a click on `message` from Discord.
+            fn message_clicked(_tag: Tag, _message: &#imports::entities::Message) -> bool {
+               false
+            }
+         },
+         forward: quote! {
+            impl #handlers::click_handler::Guest for SunbirdExports {
+               fn message_clicked(tag: u32, message: &#imports::entities::Message) -> bool {
+                  Tag::try_from(tag)
+                     .is_ok_and(|tag| <#ty as Plugin>::message_clicked(tag, message))
+               }
+            }
+         },
+      },
+      Handler {
          export:  "commands-handler",
          grant:   None,
          methods: &["command"],

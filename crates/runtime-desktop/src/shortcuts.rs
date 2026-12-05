@@ -163,6 +163,7 @@ pub mod linux {
       sync::{
          OnceLock,
          atomic::{
+            AtomicBool,
             AtomicPtr,
             AtomicU32,
             Ordering,
@@ -255,6 +256,22 @@ pub mod linux {
       }
    }
 
+   const BACKSPACE: u32 = 14;
+
+   /// Whether Backspace is down, which no modifier mask carries.
+   static BACKSPACE_DOWN: AtomicBool = AtomicBool::new(false);
+
+   /// The keys held down in Discord's window, as its key events left them.
+   pub fn held() -> phoenix_runtime::HeldKeys {
+      let state = MODIFIERS.load(Ordering::Relaxed);
+      phoenix_runtime::HeldKeys {
+         backspace: BACKSPACE_DOWN.load(Ordering::Relaxed),
+         shift:     state & SHIFT != 0,
+         ctrl:      state & CONTROL != 0,
+         alt:       state & ALT != 0,
+      }
+   }
+
    /// Whether Discord loses the key with evdev `code`. Releases and repeats of
    /// a taken key go with it, so GPUI never sees half a key.
    fn filter(code: u32, pressed: bool, mods: u32) -> bool {
@@ -265,6 +282,9 @@ pub mod linux {
          (44, b"ZXCVBNM"),
       ];
 
+      if code == BACKSPACE {
+         BACKSPACE_DOWN.store(pressed, Ordering::Relaxed);
+      }
       if !pressed {
          return HELD
             .compare_exchange(code, 0, Ordering::Relaxed, Ordering::Relaxed)
@@ -302,6 +322,7 @@ pub mod linux {
    fn next_event(connection: *mut c_void, slot: &AtomicPtr<c_void>) -> *mut u8 {
       const KEY_PRESS: u8 = 2;
       const KEY_RELEASE: u8 = 3;
+      const FOCUS_OUT: u8 = 10;
       const EVDEV: u32 = 8;
 
       // SAFETY: sunhook filled `slot` with the original before hooking.
@@ -322,6 +343,10 @@ pub mod linux {
                u32::from(event.add(28).cast::<u16>().read_unaligned()),
             )
          };
+         // Keys released in another window never reach this one.
+         if kind == FOCUS_OUT {
+            BACKSPACE_DOWN.store(false, Ordering::Relaxed);
+         }
          let key = matches!(kind, KEY_PRESS | KEY_RELEASE)
             && filter(code.wrapping_sub(EVDEV), kind == KEY_PRESS, state);
          // X11 button, motion and crossing events carry the same modifier
@@ -390,7 +415,11 @@ pub mod linux {
       let word = |at: usize| unsafe { args.add(at).cast::<u32>().read() };
       match opcode {
          MODIFIERS_EVENT => MODIFIERS.store(word(1) | word(2), Ordering::Relaxed),
-         LEAVE => MODIFIERS.store(0, Ordering::Relaxed),
+         // Keys released in another window never reach this one.
+         LEAVE => {
+            MODIFIERS.store(0, Ordering::Relaxed);
+            BACKSPACE_DOWN.store(false, Ordering::Relaxed);
+         },
          KEY if filter(word(2), word(3) != 0, MODIFIERS.load(Ordering::Relaxed)) => {
             return 0;
          },

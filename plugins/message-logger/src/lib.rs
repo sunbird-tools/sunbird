@@ -55,9 +55,13 @@ use sunbird::plugin::{
    },
    ui::{
       Decorator,
+      Mounted,
       Piece,
       Rendered,
+      UiError,
+      add_message_click,
       decorate,
+      keys_held,
       toast,
    },
 };
@@ -154,6 +158,7 @@ enum Hook {
    MessagesGet,
    DeleteConfirm,
    Restore,
+   Click,
 }
 
 const RED: u32 = 0xFFF23F43;
@@ -210,12 +215,21 @@ struct SavedRow {
    message:     Option<String>,
 }
 
+#[derive(sunbird_sdk::ToJson)]
+struct Repainted {
+   id:         u64,
+   channel_id: Option<u64>,
+   #[json(skip_if_none)]
+   guild_id:   Option<u64>,
+}
+
 thread_local! {
    static STATE: RefCell<State> = RefCell::new(State::new());
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static INTERCEPTORS: RefCell<Vec<sunbird::plugin::discord::Interceptor>> = const { RefCell::new(Vec::new()) };
    static HISTORY: RefCell<Option<Decorator>> = const { RefCell::new(None) };
    static DELETED: RefCell<Option<Decorator>> = const { RefCell::new(None) };
+   static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
 }
 
 struct State {
@@ -640,6 +654,48 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
    true
 }
 
+fn is_deleted(id: u64) -> bool {
+   STATE.with_borrow(|state| {
+      state
+         .seen
+         .get(&id)
+         .is_some_and(|entry| entry.deleted_at.is_some())
+   })
+}
+
+/// Drops a kept deleted message for good and tells Phoenix it's gone, which
+/// `enqueue` sends past this plugin's own `MESSAGE_DELETE` hook.
+fn forget(id: u64) -> bool {
+   let Some((channel, guild)) = STATE.with_borrow(|state| {
+      state
+         .seen
+         .get(&id)
+         .filter(|entry| entry.deleted_at.is_some())
+         .map(|entry| (entry.channel, entry.guild))
+   }) else {
+      return false;
+   };
+   let payload = Repainted {
+      id,
+      channel_id: channel,
+      guild_id: guild,
+   };
+   if let Err(err) = enqueue(Event::MessageDelete.name(), &payload.to_json()) {
+      write(Level::Warn, &format!("couldn't remove {id}: {}", err.name()));
+      return false;
+   }
+   STATE.with_borrow_mut(|state| state.seen.remove(&id));
+   for decorator in [&HISTORY, &DELETED] {
+      decorator.with_borrow(|decorator| {
+         if let Some(decorator) = decorator.as_ref() {
+            decorator.invalidate(Some(id));
+         }
+      });
+   }
+   save();
+   true
+}
+
 fn clear_saved() {
    let ids = STATE.with_borrow_mut(|state| {
       let mut ids = Vec::new();
@@ -773,7 +829,7 @@ struct MessageLogger;
 #[sunbird_sdk::plugin(
    grants: [rewrite, discord_write],
    description: "Keeps deleted messages and edit history",
-   version: "0.4.5",
+   version: "0.5.0",
    author: "amaanq",
    tags: Hook,
    settings: Options,
@@ -815,6 +871,12 @@ impl Plugin for MessageLogger {
       });
       INTERCEPTORS.set(vec![messages_get, delete_confirm]);
       HOOKS.set(hooks);
+      // Phones have no single click to hook.
+      match add_message_click(Hook::Click.into()) {
+         Ok(clicks) => CLICKS.set(Some(clicks)),
+         Err(UiError::NotOnThisPlatform) => {},
+         Err(err) => write(Level::Warn, &format!("no backspace click: {}", err.name())),
+      }
 
       define_settings();
       read_account();
@@ -1022,6 +1084,15 @@ impl Plugin for MessageLogger {
       }
    }
 
+   fn message_clicked(_tag: Hook, message: &Message) -> bool {
+      if !keys_held().is_some_and(|keys| keys.backspace) {
+         return false;
+      }
+      message
+         .id()
+         .is_some_and(|id| is_deleted(id) && forget(id))
+   }
+
    fn render(tag: Hook, id: Snowflake) -> Option<Rendered> {
       bind(current_user());
       let options = Options::load();
@@ -1121,14 +1192,19 @@ impl Plugin for MessageLogger {
             })
          },
          Hook::DeleteConfirm => {
-            if !(200..300).contains(&status) || !Options::load().keep_deleted {
-               return None;
-            }
             let path = request.path.split('?').next().unwrap_or("");
             let parts = path.split('/').collect::<Vec<_>>();
             let channel_id = parts.get(2).and_then(|text| text.parse::<u64>().ok())?;
             let message_id = parts.get(4).and_then(|text| text.parse::<u64>().ok())?;
             if parts.len() != 5 {
+               return None;
+            }
+            // Deleting a kept copy: Discord no longer has it, so let it go.
+            if status == 404 && is_deleted(message_id) {
+               forget(message_id);
+               return None;
+            }
+            if !(200..300).contains(&status) || !Options::load().keep_deleted {
                return None;
             }
             let message = STATE.with_borrow(|state| state.seen.get(&message_id).cloned())?;
