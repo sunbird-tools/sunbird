@@ -1010,6 +1010,25 @@ fn unpad(cell: &Cell) -> Option<u64> {
    cell_text(cell)?.parse().ok()
 }
 
+async fn load_cached_assets<T: FromJson>(query: &str, add: fn(&mut State, u64, &[T])) {
+   let Ok(rows) = sql(query.to_owned(), Vec::new()).await else {
+      return;
+   };
+   for chunk in rows.rows.chunks(PARSE_CHUNK) {
+      STATE.with_borrow_mut(|state| {
+         for row in chunk {
+            if let [key, value] = row.as_slice()
+               && let Some(guild) = unpad(key)
+               && let Some(list) = cell_text(value).and_then(Vec::<T>::parse)
+            {
+               add(state, guild, &list);
+            }
+         }
+      });
+      sleep(0).await;
+   }
+}
+
 /// Phoenix loads guilds lazily and never hands READY to plugins on mobile:
 /// guilds and their emojis and stickers live in its cache.
 async fn load() {
@@ -1068,6 +1087,10 @@ async fn load() {
          rows.len()
       },
    };
+   // Recent Phoenix builds cache these arrays separately and leave the inline fields empty.
+   load_cached_assets("SELECT k, CAST(v AS TEXT) FROM guild_emojis", State::add_emojis).await;
+   load_cached_assets("SELECT k, CAST(v AS TEXT) FROM guild_stickers", State::add_stickers).await;
+
    let growing = STATE.with_borrow_mut(|state| {
       state.growing = state.loaded_guilds.is_none_or(|loaded| guilds > loaded);
       state.loaded_guilds = Some(guilds);
@@ -1594,7 +1617,7 @@ struct Fakenitro;
    grants: [rewrite, discord_write, messages],
    description: "Unlocks Nitro stream quality, themes and app icons, sends custom emojis and \
                  stickers as links, and renders fake emojis, stickers, and GIFs as real ones",
-   version: "0.7.3",
+   version: "0.7.4",
    author: "mantikafasi",
 )]
 impl Plugin for Fakenitro {
