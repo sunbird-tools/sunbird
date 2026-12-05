@@ -5,11 +5,13 @@
 //        node web/tools/bundle-plugins.ts --out <dir> [name...]   bundles only, unlisted ones too, for dev builds
 // The bundles are not committed: CI runs this for the `site` release that sunbird-tools/site deploys.
 // It also writes web/version.json, what the site ships, for the runtime's update check (crates/runtime/src/update.rs):
-// the loader's baked version and the CRC-32 of each loader, desktop launcher and plugin bundle.
+// the loader's baked version, the CRC-32 of each loader, desktop launcher and plugin bundle, and the SHA-256 of each.
+// The site workflow signs it, and clients take a download only if its SHA-256 matches (crates/runtime/src/signed.rs).
 // The native artifacts next to them come from `nu scripts/site.nu web`, which CI also runs:
 //   libphoenix-{arm64,armv7}.so and libshadowhook_nothing-{arm64,armv7}.so. The site job adds
 //   libphoenix-ios.dylib from the macOS ios workflow.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
@@ -95,12 +97,13 @@ if (crates.length > 0) {
 }
 if (dev) process.exit(0);
 writeFileSync(`${out}index.json`, JSON.stringify(index, null, 2) + '\n');
-// crates/runtime/src/update.rs marks the version as `phoenix-version:<version>;`. An older loader has none: `0`
-// is older than every build, so nobody is told to update to it.
+// crates/runtime/src/update.rs marks the version as `phoenix-version:<version>;`. Clients refuse a version.json whose
+// loader is older than theirs, so a loader without the marker would stop every update until the next deploy.
 // Without the Android loader (a desktop-only build, `scripts/dev.ps1 -Desktop`) there is no version to ship.
 const so = `${out}libphoenix-android-arm64.so`;
 if (existsSync(so)) {
-  const loader = readFileSync(so, 'latin1').match(/phoenix-version:([\w.-]+);/)?.[1] ?? '0';
+  const loader = readFileSync(so, 'latin1').match(/phoenix-version:([\w.-]+);/)?.[1];
+  if (!loader) throw new Error(`${so} has no phoenix-version marker`);
   // Loaders up to 0.6.0 cap downloads at 8 MiB and fetch these names, so they get the 0.5.1 release's
   // stepping stone, which fetches the full loader under its new name. They also want this version's marker.
   for (const name of ['libphoenix-arm64.so', 'libphoenix-armv7.so']) {
@@ -139,9 +142,15 @@ if (existsSync(so)) {
   );
   // Older runtimes read only `plugins`, so they never ask for a .wasm.
   const wasm_plugins = Object.fromEntries(wasm.map((name) => [name, crc32(readFileSync(`${out}${name}.wasm`))]));
+  const sha256 = Object.fromEntries(
+    [...loaders, ...Object.keys(launcher_crcs), ...Object.keys(plugins).map((name) => `${name}.js`), ...wasm.map((name) => `${name}.wasm`)]
+      .map((name) => [name, createHash('sha256').update(readFileSync(`${out}${name}`)).digest('hex')]),
+  );
+  // Older launchers (sed in the shell ones, a plain search in sunbird.exe) expect each file's CRC before any other
+  // mention of its name, so sha256 stays last.
   writeFileSync(
     fileURLToPath(new URL('../version.json', import.meta.url)),
-    JSON.stringify({ loader, loader_crcs, launcher_crcs, plugins, wasm_plugins }, null, 2) + '\n',
+    JSON.stringify({ loader, loader_crcs, launcher_crcs, plugins, wasm_plugins, sha256 }, null, 2) + '\n',
   );
 } else {
   console.log('no libphoenix-android-arm64.so, leaving web/version.json as it is');

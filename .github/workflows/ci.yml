@@ -36,7 +36,7 @@ jobs:
               --sysroot=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
               cargo ndk -t armeabi-v7a -P 28 clippy --locked --workspace --exclude sigscan -- -D warnings
           - name: test
-            run: cargo test --locked --workspace && tsc -p plugins/tsconfig.json
+            run: cargo test --locked --workspace && tsc -p plugins/tsconfig.json && sh scripts/test-launcher.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

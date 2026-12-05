@@ -103,8 +103,8 @@ jobs:
   build:
     needs: [ios, desktop, android]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,26 +157,27 @@ jobs:
           ESBUILD: node_modules/.bin/esbuild
       # Google Safe Browsing flagged the whole site for serving the unsigned
       # Windows launchers, so until they are signed they ship as release assets
-      # only. version.json above keeps their CRCs.
-      - run: |
+      # only. version.json above lists their CRC-32 and the SHA-256 sunbird.exe
+      # checks.
+      - id: version
+        run: |
           version=$(nix run nixpkgs#fq -- -r .workspace.package.version Cargo.toml)
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null; then
-            gh release upload "v$version" --clobber --repo "$GITHUB_REPOSITORY" \
-              web/plugins/sunbird-windows-x86_64.exe web/plugins/sunbird-windows-aarch64.exe
-          else
-            echo "::warning::v$version has no release, so its Windows launchers are not published"
-          fi
-          rm web/plugins/sunbird-windows-*.exe
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: |
-          mkdir -p dist
-          touch dist/.nojekyll
-          cp -r web/pkg web/plugins web/version.json dist/
-          tar czf dist/site.tar.gz -C web pkg plugins version.json
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: windows-launchers
+          path: web/plugins/sunbird-windows-*.exe
+          if-no-files-found: error
+      - run: |
+          rm web/plugins/sunbird-windows-*.exe
+          mkdir -p dist
+          cp -r web/pkg web/plugins web/version.json dist/
+      # Signed in the deploy job, which holds the key and runs nothing from npm, nix or the build.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
           path: dist
+          if-no-files-found: error
   deploy:
     needs: build
     runs-on: ubuntu-latest
@@ -187,5 +188,54 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # Clients take version.json only with this signature (crates/runtime/src/signed.rs), and a
+      # download only when version.json lists its SHA-256. The check uses the keys in the installer
+      # that ships, so a deploy whose clients would refuse it fails here.
+      - env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          : "${UPDATE_SIGNING_KEY:?UPDATE_SIGNING_KEY is not set, so version.json would ship unsigned}"
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/update-key"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" >"$RUNNER_TEMP/update-key"
+          # signed.rs accepts only sha512, while the ssh-keygen check below passes sha256 too.
+          /usr/bin/ssh-keygen -Y sign -O hashalg=sha512 -f "$RUNNER_TEMP/update-key" \
+            -n sunbird-update dist/version.json
+          grep -o 'ssh-ed25519 [A-Za-z0-9+/=]*' dist/plugins/sunbird-linux.sh |
+            sed 's/^/sunbird namespaces="sunbird-update" /' >"$RUNNER_TEMP/signers"
+          /usr/bin/ssh-keygen -Y verify -f "$RUNNER_TEMP/signers" -I sunbird -n sunbird-update \
+            -s dist/version.json.sig <dist/version.json
+          # upload-artifact leaves out hidden files.
+          touch dist/.nojekyll
+          tar czf dist/site.tar.gz -C dist pkg plugins version.json version.json.sig
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: dist
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+  # Runs after the deploy, so the Windows launchers reach the release only once
+  # a version.json signed for their keys is live.
+  release:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-launchers
+          path: windows
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            gh release upload "v$VERSION" --clobber --repo "$GITHUB_REPOSITORY" \
+              windows/sunbird-windows-x86_64.exe windows/sunbird-windows-aarch64.exe
+          else
+            echo "::warning::v$VERSION has no release, so its Windows launchers are not published"
+          fi

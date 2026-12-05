@@ -20,6 +20,11 @@
 set -eu
 
 site=${SUNBIRD_SITE:-https://assets.sunbird.tools}
+# The launcher takes version.json only with a signature from one of these, the
+# CI key and then the standby kept offline (AGENTS.md, "Update signing").
+# crates/runtime/src/signed.rs trusts the same two.
+signers='sunbird namespaces="sunbird-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAZ08BJBp0Tt0NdeL/GCHX3qlnwLDOSX1HcfIOIkG8js
+sunbird namespaces="sunbird-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL4c1K4MZ2Kqb0JXnTRQkf9+vZgHnCQ7SIy+GP3ZfquZ'
 home="$HOME/Library/Application Support/Sunbird"
 launcher_only=
 if [ "${1:-}" = --launcher-only ]; then
@@ -56,6 +61,11 @@ fi
 # this machine for testing.
 case $site in
    https://*) proto='=https' ;;
+   # curl reads "localhost:" in http://localhost:@example.com as a user name.
+   http://*@*)
+      echo "SUNBIRD_SITE must be https:// or a localhost server, not $site" >&2
+      exit 1
+      ;;
    http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]*) proto='=http' ;;
    *)
       echo "SUNBIRD_SITE must be https:// or a localhost server, not $site" >&2
@@ -125,6 +135,8 @@ for other in /Applications/Sunbird.app "$HOME/Applications/Sunbird.app"; do
    [ -n "$launcher_only" ] || [ "$other" = "$app" ] || rm -rf "$other"
 done
 mkdir -p "$home" "$app/Contents/MacOS" "$app/Contents/Resources"
+# Written on every run, so a launcher refresh brings a key rotation along.
+printf '%s\n' "$signers" >"$home/update-signers"
 
 # The launcher brings the loader up to the site's version and the copy up to
 # Discord's before each start, and keeps what it has when offline. Each run
@@ -152,8 +164,11 @@ loader_fits() { /usr/bin/file -b "\$home/libphoenix.dylib" 2>/dev/null | grep -q
 # Bumped when the copy's branding changes, so existing copies are rebuilt.
 brand=4
 fetch() { /usr/bin/curl -fsSL --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
-# CRC-32 as version.json lists it: gzip's trailer holds it, little-endian.
-crc32() { gzip -c <"\$1" | tail -c8 | od -An -N4 -tu4 | tr -d ' \\n'; }
+sha256() { /usr/bin/shasum -a 256 <"\$1" | cut -c1-64; }
+# The SHA-256 that the checked version.json lists for a file.
+listed() { printf '%s\\n' "\$manifest" | sed -n "s/.*\"\$1\": *\"\([0-9a-f]\{64\}\)\".*/\1/p"; }
+# Versions are <UTC date>-<hash>, so the date as a number orders them.
+built() { printf '%s' "\${1%%-*}" | tr -d .; }
 fail() {
    /usr/bin/osascript -e 'on run argv' -e 'display alert "Sunbird" message (item 1 of argv)' \\
       -e 'end run' -- "\$1" >/dev/null 2>&1
@@ -167,8 +182,26 @@ conf="\${LIBDISCORD_DATA_DIR:-\$HOME/Library/Application Support/libdiscord}/sun
 manifest= version=
 if [ "\${1:-}" = --update ] || ! loader_fits ||
    ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null; then
-   manifest=\$(fetch --max-time 5 "\$site/version.json")
-   version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
+   # Checked as a file: command substitution drops the last newline, which the
+   # signature covers. A localhost test site serves no signature.
+   m=\$(mktemp "\$home/version.json.XXXXXX")
+   if fetch --max-time 5 -o "\$m" "\$site/version.json"; then
+      if [ $proto = =http ] || { fetch --max-time 5 -o "\$m.sig" "\$site/version.json.sig" &&
+         /usr/bin/ssh-keygen -Y verify -f "\$home/update-signers" -I sunbird -n sunbird-update \\
+            -s "\$m.sig" <"\$m" >/dev/null 2>&1; }; then
+         manifest=\$(cat "\$m")
+         version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
+         # An older version.json served again, still signed, would roll Sunbird back.
+         have=\$(cat "\$home/version" 2>/dev/null)
+         if [ -n "\$have" ] && [ "\$(built "\$version")" -lt "\$(built "\$have")" ] 2>/dev/null; then
+            echo "Sunbird skipped an update: version.json lists \$version, older than \$have." >&2
+            manifest= version=
+         fi
+      else
+         echo "Sunbird skipped an update: version.json has no valid signature." >&2
+      fi
+   fi
+   [ -z "\$m" ] || rm -f "\$m" "\$m.sig"
 fi
 # A changed installer on the site rewrites this launcher, and the new one
 # carries on with this start. Any failure keeps this one.
@@ -179,7 +212,8 @@ if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:
    [ "\$crc" != "\$(cat "\$home/installer.crc" 2>/dev/null)" ]; then
    tmp=\$(mktemp "\$home/installer.XXXXXX")
    if fetch --max-time 30 -o "\$tmp" "\$site/plugins/sunbird-macos.sh" &&
-      [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && [ "\$(crc32 "\$tmp")" = "\$crc" ] &&
+      [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && want=\$(listed sunbird-macos.sh) &&
+      [ -n "\$want" ] && [ "\$(sha256 "\$tmp")" = "\$want" ] &&
       SUNBIRD_SITE=\$site sh "\$tmp" --launcher-only "\$discord" >/dev/null 2>&1; then
       rm -f "\$tmp"
       exec env SUNBIRD_SELF_UPDATED=1 "\$app/Contents/MacOS/sunbird" "\$@"
@@ -187,13 +221,15 @@ if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:
    rm -f "\$tmp"
 fi
 unset SUNBIRD_SELF_UPDATED
-if [ -n "\$version" ] && { ! loader_fits || [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; }; then
+# A reinstall fetches the loader again, and the version it had stays the floor.
+if [ -n "\$version" ] && { [ "\${1:-}" = --update ] || ! loader_fits ||
+   [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; }; then
    # dyld refuses to start Discord when the inserted library isn't one, so a
    # captive portal's page must never replace it.
-   want=\$(printf '%s\\n' "\$manifest" | sed -n "s/.*\"libphoenix-macos-\$arch.dylib\": *\([0-9]*\).*/\1/p")
+   want=\$(listed "libphoenix-macos-\$arch.dylib")
    tmp=\$(mktemp "\$home/libphoenix.dylib.XXXXXX")
    if fetch --max-time 60 -o "\$tmp" "\$site/plugins/libphoenix-macos-\$arch.dylib" &&
-      [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ]; then
+      [ -n "\$want" ] && [ "\$(sha256 "\$tmp")" = "\$want" ]; then
       mv "\$tmp" "\$home/libphoenix.dylib"
       echo "\$version" >"\$home/version"
    else
@@ -387,7 +423,6 @@ fi
 # First download now, so a missing network shows up here rather than as a
 # Discord without Sunbird.
 echo "Downloading Sunbird..."
-rm -f "$home/version"
 "$app/Contents/MacOS/sunbird" --update
 if [ -f "$home/libphoenix.dylib" ]; then
    echo "Sunbird is installed at $app. Quit Discord, then open Sunbird from there or Spotlight."

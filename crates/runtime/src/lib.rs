@@ -56,6 +56,7 @@ pub mod permissions;
 mod platform;
 mod plugin_platform;
 pub mod remote;
+mod signed;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -168,6 +169,8 @@ pub enum Error {
    Fetch(#[from] fetch::FetchError),
    #[error("update Sunbird to {version} first, the site's plugins need it")]
    LoaderOutdated { version: String },
+   #[error("{0}")]
+   Update(String),
 }
 
 pub struct State {
