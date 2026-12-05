@@ -1,0 +1,11 @@
+[package]
+name              = "declutter-ui"
+version           = "1.0.5"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
