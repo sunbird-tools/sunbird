@@ -1628,14 +1628,52 @@ fn macos_loader_path() -> Option<PathBuf> {
 
 // Only record successful in-app installs. The launcher's version file can
 // disagree with the loader on disk after a failed replacement.
-static INSTALLED_UPDATE: Mutex<Option<String>> = Mutex::new(None);
+static INSTALLED_UPDATE: Mutex<Option<InstalledUpdate>> = Mutex::new(None);
+
+struct InstalledUpdate {
+   version: String,
+   staged:  Option<phoenix_runtime::update::Update>,
+}
+
+impl InstalledUpdate {
+   fn ready_for(&self, update: &phoenix_runtime::update::Update) -> bool {
+      self.staged.as_ref().is_some_and(|staged| {
+         staged.loader == update.loader
+            && update.plugin_crcs.iter().all(|(name, crc)| {
+               staged.plugin_crcs.get(name) == Some(crc)
+                  && staged.wasm.contains(name) == update.wasm.contains(name)
+            })
+      })
+   }
+}
 
 fn loader_is_installed(version: &str) -> bool {
    INSTALLED_UPDATE
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .as_deref()
-      .is_some_and(|installed| installed >= version)
+      .as_ref()
+      .is_some_and(|installed| installed.version.as_str() >= version)
+}
+
+fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
+   INSTALLED_UPDATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .is_some_and(|installed| installed.ready_for(update))
+}
+
+fn restart_after_update() {
+   let Some(slot) = phoenix_runtime::update::begin("Restarting Sunbird...") else {
+      return;
+   };
+   std::thread::spawn(move || {
+      if let Err(err) = recovery::restart() {
+         let msg = format!("Couldn't restart Sunbird: {err}");
+         slot.finish(Some(msg.clone()));
+         phoenix_ui_desktop::toast(&msg);
+      }
+   });
 }
 
 fn install_update(
@@ -1645,17 +1683,41 @@ fn install_update(
 ) -> Result<String, String> {
    use phoenix_runtime::update;
 
-   slot.step(format!("Downloading Sunbird {version}..."));
+   let ready = format!("Updated to Sunbird {version}. Restart Sunbird to apply.");
+   if update_is_staged(update) {
+      return Ok(ready);
+   }
    if !loader_is_installed(version) {
+      slot.step(format!("Downloading Sunbird {version}..."));
       recovery::install_loader(version, update)?;
       *INSTALLED_UPDATE
          .lock()
-         .unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
+         .unwrap_or_else(PoisonError::into_inner) = Some(InstalledUpdate {
+         version: version.to_owned(),
+         staged:  None,
+      });
    }
 
+   slot.step("Staging plugin updates...");
+   // Staging replaces the previous batch, so its record is no longer valid
+   // even if the new batch fails partway through.
+   if let Some(installed) = INSTALLED_UPDATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_mut()
+   {
+      installed.staged = None;
+   }
    let failed_plugins = update::stage_plugins(version, update);
    Ok(if failed_plugins.is_empty() {
-      format!("Updated to Sunbird {version}. Restart Sunbird to apply.")
+      if let Some(installed) = INSTALLED_UPDATE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_mut()
+      {
+         installed.staged = Some(update.clone());
+      }
+      ready
    } else {
       format!(
          "Updated loader to Sunbird {version}, but failed to stage {} plugin(s) ({}). Restart \

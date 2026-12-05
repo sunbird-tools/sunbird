@@ -465,6 +465,7 @@ enum Action {
    JoinServer,
    CheckUpdates,
    ApplyUpdates,
+   RestartSunbird,
    #[cfg(windows)]
    DiscordUpdate(DiscordStep),
    RefreshCatalog,
@@ -617,6 +618,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::CheckUpdates => update::check_now(),
          Action::ApplyUpdates => update::apply(),
+         Action::RestartSunbird => crate::restart_after_update(),
          #[cfg(windows)]
          Action::DiscordUpdate(step) => {
             use crate::discord_update as discord;
@@ -2551,11 +2553,16 @@ fn render_header(b: &Builder, total: usize, enabled: usize) -> RawDiv {
          shown = true;
       }
    }
-   let waiting = update::found().is_some_and(|found| {
-      found.loader.is_some() || !found.plugins.is_empty()
-   });
-   if waiting
-      && let Some(chip) = b.chip("Update available", positive, 0.16)
+   if let Some(found) = update::found()
+      && let Some(chip) = b.chip(
+         if crate::update_is_staged(&found) {
+            "Restart to apply"
+         } else {
+            "Update available"
+         },
+         positive,
+         0.16,
+      )
    {
       chips = b.push_div(chips, chip);
       shown = true;
@@ -3623,6 +3630,16 @@ fn updates_card_state() -> (String, &'static str, BtnVariant, Action) {
       );
    }
    if let Some(found) = update::found() {
+      if let Some(version) = &found.loader
+         && crate::update_is_staged(&found)
+      {
+         return (
+            format!("Sunbird {version} is ready. Restart to apply it."),
+            "Restart Sunbird",
+            BtnVariant::Primary,
+            Action::RestartSunbird,
+         );
+      }
       if !found.plugins.is_empty() {
          let desc = match &found.loader {
             Some(version) => {
@@ -3651,14 +3668,6 @@ fn updates_card_state() -> (String, &'static str, BtnVariant, Action) {
       }
       if let Some(version) = found.loader {
          if crate::recovery::installs_loader() {
-            if crate::loader_is_installed(&version) {
-               return (
-                  "Restart Sunbird to apply the installed update.".to_owned(),
-                  "Check for Updates",
-                  BtnVariant::Secondary,
-                  Action::CheckUpdates,
-               );
-            }
             return (
                status.unwrap_or_else(|| format!("Sunbird {version} is available.")),
                "Apply Updates",
@@ -3686,7 +3695,37 @@ fn updates_card_state() -> (String, &'static str, BtnVariant, Action) {
 
 #[cfg(test)]
 mod tests {
+   use std::collections::{BTreeMap, BTreeSet};
+
    use super::matches_query;
+
+   #[test]
+   fn staged_update_covers_only_the_same_release_and_plugin_contents() {
+      let mut update = phoenix_runtime::update::Update {
+         loader:      Some("1".to_owned()),
+         loader_crcs: BTreeMap::new(),
+         plugins:     vec!["example".to_owned()],
+         plugin_crcs: [("example".to_owned(), 42)].into(),
+         wasm:        BTreeSet::new(),
+      };
+      let mut installed = crate::InstalledUpdate {
+         version: "1".to_owned(),
+         staged:  None,
+      };
+      assert!(!installed.ready_for(&update));
+      installed.staged = Some(update.clone());
+      assert!(installed.ready_for(&update));
+      update.wasm.insert("example".to_owned());
+      assert!(!installed.ready_for(&update));
+      update.wasm.clear();
+      update.plugin_crcs.insert("example".to_owned(), 43);
+      assert!(!installed.ready_for(&update));
+      update.plugins.clear();
+      update.plugin_crcs.clear();
+      assert!(installed.ready_for(&update));
+      update.loader = Some("2".to_owned());
+      assert!(!installed.ready_for(&update));
+   }
 
    #[test]
    fn search_ignores_dashes_and_word_order() {
