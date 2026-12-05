@@ -80,8 +80,7 @@ interface ui {
       invalid,
    }
 
-   /// A letter or digit `key` held with modifiers. It needs `ctrl` or `alt`, or it would take
-   /// typed text.
+   /// A letter or digit, or a GPUI key name on a supported build, held with Ctrl or Alt.
    record shortcut {
       key: string,
       ctrl: bool,

@@ -31,6 +31,7 @@ mod forward;
 mod gateway_send;
 mod gif_picker;
 mod gpui;
+#[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))] mod gpui_shortcuts;
 mod gpui_font;
 mod gpui_theme;
 mod headers;
@@ -352,6 +353,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(windows)]
    modal::install_redraw(&ix);
    modal::install(&image, &ix);
+   #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+   feature("gpui_shortcuts", || gpui_shortcuts::install(&image, &ix));
    feature("modal_dismiss", || modal::install_dismiss(&ix));
    if X86_CODE {
       selectable::install(&ix);
@@ -776,13 +779,9 @@ impl Platform for Desktop {
       }
    }
 
-   fn add_shortcut(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
-      shortcuts::hold_wasm(id, phoenix_ui_desktop::Shortcut {
-         key:   shortcut.key,
-         ctrl:  shortcut.ctrl,
-         shift: shortcut.shift,
-         alt:   shortcut.alt,
-      });
+   fn add_shortcut(&self, id: u64, mut shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      shortcut.key = shortcuts::key_name(&shortcut.key).ok_or(UiRefusal::NotFoundInThisBuild)?;
+      shortcuts::hold_wasm(id, shortcut);
       Ok(())
    }
 

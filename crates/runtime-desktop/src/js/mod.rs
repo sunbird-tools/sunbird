@@ -12,7 +12,7 @@ use std::{
    collections::HashMap,
 };
 
-use phoenix_ui_desktop::Shortcut;
+use phoenix_runtime::ShortcutSpec as Shortcut;
 use rquickjs::{
    Ctx,
    Function,
@@ -199,7 +199,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       .retain(|(_, plugin, shortcut, _)| {
          let held = plugin == name;
          if held {
-            shortcuts::release(*shortcut);
+            shortcuts::release(shortcut);
          }
          !held
       });

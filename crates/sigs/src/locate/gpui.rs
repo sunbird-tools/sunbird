@@ -674,3 +674,197 @@ fn window_proc<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    procs.dedup_by_key(|func| func.start);
    crate::one("Zed::Window WndProc", &procs)
 }
+
+/// The translated keyboard dispatcher and its owned `PlatformInput` destructor.
+pub fn keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
+   match (ix.isa, ix.image.format) {
+      (Isa::X86_64 { win64: true }, Format::Pe) => windows_keystroke_dispatch(ix),
+      (Isa::X86_64 { win64: false }, Format::Elf) => linux_keystroke_dispatch(ix),
+      (Isa::X86_64 { win64: false } | Isa::Aarch64, Format::MachO) => {
+         macos_keystroke_dispatch(ix)
+      },
+      _ => Err("GPUI shortcuts have no locator for this platform".to_owned()),
+   }
+}
+
+/// Win64's translated input dispatcher and its owned `PlatformInput` destructor.
+fn windows_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
+   if ix.isa != (Isa::X86_64 { win64: true }) || ix.image.format != Format::Pe {
+      return Err("the keystroke probe requires Windows x64".to_owned());
+   }
+   let modifier_names = b"shiftcontrolaltplatformfunction";
+   let names = ix.text(modifier_names);
+   let [names] = names.as_slice() else {
+      return Err("the GPUI modifier names are ambiguous".to_owned());
+   };
+   let names = *names;
+   let dispatch = ix.loaders(names..names + 1).one("keystroke dispatcher")?;
+   let mut drop_candidates = dispatch
+      .calls()
+      .into_iter()
+      .filter(|&at| {
+         // Reads PlatformInput's tag, then handles the key-down and key-up pair.
+         ix.image.read(at, 25).is_some_and(|bytes| {
+            bytes.starts_with(&[0x8B, 0x01, 0x41, 0x89, 0xC0, 0x41, 0x83, 0xE8, 7])
+               && bytes[18..25] == [0x85, 0xD2, 0x74, bytes[21], 0x83, 0xFA, 1]
+         })
+      })
+      .collect::<Vec<_>>();
+   drop_candidates.sort_unstable();
+   drop_candidates.dedup();
+   let [drop_event] = drop_candidates.as_slice() else {
+      return Err("the PlatformInput destructor is ambiguous".to_owned());
+   };
+   let verified = dispatch.callers().iter().any(|caller| {
+      let Some(code) = ix.image.read(caller.start, caller.size()) else {
+         return false;
+      };
+      code.windows(109).enumerate().any(|(at, bytes)| {
+         // The synthetic keystroke caller copies both strings and the five modifier
+         // booleans, clears the two key-down flags, and writes tag 7 before dispatch.
+         if bytes[..3] != [0x0F, 0xB6, 0x8D]
+            || bytes[7..13] != [0x88, 0x8D, 0x44, 0x01, 0, 0]
+            || bytes[19..25] != [0x89, 0x8D, 0x40, 0x01, 0, 0]
+            || bytes[29..36] != [0x0F, 0x11, 0x85, 0x10, 0x01, 0, 0]
+            || bytes[40..47] != [0x48, 0x89, 0x8D, 0x20, 0x01, 0, 0]
+            || bytes[65..84] != [
+               0x66, 0xC7, 0x85, 0x48, 0x01, 0, 0, 0, 0,
+               0xC7, 0x85, 0x08, 0x01, 0, 0, 7, 0, 0, 0,
+            ]
+         {
+            return false;
+         }
+         let call = caller.start + at + 104;
+         caller.calls_at().contains(&(call, dispatch.start))
+      })
+   });
+   if !verified {
+      return Err("could not verify Windows GPUI's key-down layout".to_owned());
+   }
+   Ok((dispatch.start, *drop_event))
+}
+
+
+/// Linux x64's translated input dispatcher and its `PlatformInput` destructor.
+fn linux_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
+   if ix.isa != (Isa::X86_64 { win64: false }) || ix.image.format != Format::Elf {
+      return Err("the keystroke probe requires Linux x64".to_owned());
+   }
+   let mut matches = Vec::new();
+   for text in ix.text(b"ArenaClearNeeded::clear called with a different ") {
+      for caller in ix.loaders(text..text + 1).iter() {
+         let Some(code) = ix.image.read(caller.start, caller.size()) else {
+            continue;
+         };
+         for (offset, bytes) in code.windows(102).enumerate() {
+            // The synthetic keystroke constructs tag 7, both strings, the
+            // modifier bytes, and the zeroed repeat and IME flags.
+            if bytes[..23] != [
+               0x0F, 0xB6, 0x4C, 0x24, 0x4C, 0x88, 0x8C, 0x24, 0x8C, 0, 0, 0,
+               0x8B, 0x4C, 0x24, 0x48, 0x89, 0x8C, 0x24, 0x88, 0, 0, 0,
+            ] || bytes[67..96] != [
+               0x66, 0xC7, 0x84, 0x24, 0x90, 0, 0, 0, 0, 0,
+               0xC7, 0x44, 0x24, 0x50, 7, 0, 0, 0,
+               0x48, 0x8D, 0x74, 0x24, 0x50, 0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFA,
+            ] {
+               continue;
+            }
+            let site = caller.start + offset + 96;
+            let Some((_, dispatch)) = caller.calls_at().into_iter().find(|&(at, _)| at == site) else {
+               continue;
+            };
+            let Ok(dispatch) = ix.func(dispatch) else { continue; };
+            for drop_event in dispatch.calls() {
+               if ix.image.read(drop_event, 8) == Some(&[0x8B, 0x07, 0x89, 0xC2, 0x83, 0xEA, 7, 0xB9]) {
+                  matches.push((dispatch.start, drop_event));
+               }
+            }
+         }
+      }
+   }
+   matches.sort_unstable();
+   matches.dedup();
+   match matches.as_slice() {
+      [found] => Ok(*found),
+      _ => Err(format!("Linux key dispatch matched {} times", matches.len())),
+   }
+}
+
+
+/// The simulated keystroke builds the same owned event as the `AppKit` input path.
+/// Match its tag, field stores and call, then check the dispatcher's drop glue.
+fn macos_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
+   let arena = b"ArenaClearNeeded::clear called with a different ";
+   let arm64 = ix.isa == Isa::Aarch64;
+   let mut found = Vec::new();
+   for text in ix.text(arena) {
+      for caller in ix.loaders(text..text + 1).iter() {
+         let Some(code) = ix.image.read(caller.start, caller.size()) else {
+            continue;
+         };
+         for (site, dispatch) in caller.calls_at() {
+            let Some(offset) = site.checked_sub(caller.start) else { continue };
+            let constructs_key = if arm64 {
+               macos_arm64_key_input(code, offset)
+            } else {
+               macos_x64_key_input(code, offset)
+            };
+            if !constructs_key {
+               continue;
+            }
+            let Ok(dispatch) = ix.func(dispatch) else { continue };
+            for drop_event in dispatch.calls() {
+               let signature: &[u8] = if arm64 {
+                  // ldr w8,[x0]; sub w9,w8,#7; mov w10,#13; cmp w8,#6
+                  &[0x08, 0x00, 0x40, 0xB9, 0x09, 0x1D, 0x00, 0x51, 0xAA, 0x01, 0x80, 0x52,
+                    0x1F, 0x19, 0x00, 0x71]
+               } else {
+                  // push rbp; mov rbp,rsp; mov eax,[rdi]; mov edx,eax; sub edx,7
+                  &[0x55, 0x48, 0x89, 0xE5, 0x8B, 0x07, 0x89, 0xC2, 0x83, 0xEA, 7]
+               };
+               if ix.image.read(drop_event, signature.len()) == Some(signature) {
+                  found.push((dispatch.start, drop_event));
+               }
+            }
+         }
+      }
+   }
+   found.sort_unstable();
+   found.dedup();
+   match found.as_slice() {
+      [found] => Ok(*found),
+      _ => Err(format!("macOS key dispatch matched {} times", found.len())),
+   }
+}
+
+fn macos_arm64_key_input(code: &[u8], call: usize) -> bool {
+   // The event starts at fp-0xf0. The two string stores land at +8 and +32,
+   // modifiers at +56, and the repeat and IME flags at +64.
+   const WORDS: [u32; 15] = [
+      0xB814_83A9, 0x3940_F3E9, 0x3814_C3A9, 0x3DC0_2EE0, 0x3C80_82C0,
+      0xF940_93E9, 0x3DC0_1BE0, 0x3C82_82C0, 0xA932_A3A9, 0x7815_03BF,
+      0x5280_00E8, 0xB811_03A8, 0xD103_C3A1, 0xAA14_03E0, 0xAA15_03E2,
+   ];
+   call.checked_sub(WORDS.len() * 4)
+      .and_then(|start| code.get(start..call))
+      .is_some_and(|bytes| {
+         bytes.as_chunks::<4>().0.iter().zip(WORDS).all(|(bytes, word)| *bytes == word.to_le_bytes())
+      })
+}
+
+fn macos_x64_key_input(code: &[u8], call: usize) -> bool {
+   // The event starts at rbp-0x120 and uses the same field layout.
+   const FLAGS_TAG_ARGS: &[u8] = &[
+      0x66, 0xC7, 0x85, 0x20, 0xFF, 0xFF, 0xFF, 0, 0,
+      0xC7, 0x85, 0xE0, 0xFE, 0xFF, 0xFF, 7, 0, 0, 0,
+      0x48, 0x8D, 0xB5, 0xE0, 0xFE, 0xFF, 0xFF, 0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFA,
+   ];
+   const MODIFIERS: &[u8] = &[0x0F, 0xB6, 0x4D, 0xBC, 0x88, 0x8D, 0x1C, 0xFF, 0xFF, 0xFF,
+      0x8B, 0x4D, 0xB8, 0x89, 0x8D, 0x18, 0xFF, 0xFF, 0xFF];
+   call.checked_sub(128)
+      .and_then(|start| code.get(start..call))
+      .is_some_and(|bytes| {
+         bytes.ends_with(FLAGS_TAG_ARGS)
+            && bytes.windows(MODIFIERS.len()).any(|window| window == MODIFIERS)
+      })
+}

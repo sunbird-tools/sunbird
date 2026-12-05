@@ -2194,17 +2194,13 @@ impl ui::Host for Guest {
       shortcut: ui::Shortcut,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
-      let key = match shortcut.key.as_bytes() {
-         [key] if key.is_ascii_alphanumeric() => key.to_ascii_uppercase(),
-         _ => return Err(ui::UiError::Invalid),
-      };
-      if !shortcut.ctrl && !shortcut.alt {
+      if shortcut.key.is_empty() || (!shortcut.ctrl && !shortcut.alt) {
          return Err(ui::UiError::Invalid);
       }
       let id = next_id();
       platform
          .add_shortcut(id, ShortcutSpec {
-            key,
+            key: shortcut.key.into(),
             ctrl: shortcut.ctrl,
             shift: shortcut.shift,
             alt: shortcut.alt,

@@ -37,7 +37,7 @@ use phoenix_runtime::{
       Cell,
    },
 };
-use phoenix_ui_desktop::Shortcut;
+use phoenix_runtime::ShortcutSpec as Shortcut;
 use rquickjs::{
    Array,
    CatchResultExt,
@@ -2001,8 +2001,7 @@ pub fn press_server_list_button(engine: &Engine, id: u64) {
    });
 }
 
-/// `phoenix.ui.addShortcut`: `run` for a letter or digit pressed with Ctrl or
-/// Alt while Discord is focused, which Discord then never sees.
+/// `phoenix.ui.addShortcut`: consumes a modified key while Discord is focused.
 fn add_shortcut<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -2011,19 +2010,13 @@ fn add_shortcut<'js>(
    static NEXT_SHORTCUT: AtomicU64 = AtomicU64::new(1);
 
    let key = options.get::<_, String>("key")?;
+   let key = shortcuts::key_name(&key)
+      .ok_or_else(|| Exception::throw_type(ctx, "this shortcut key is unavailable on this build"))?;
    let flag = |name: &str| -> rquickjs::Result<bool> {
       Ok(options.get::<_, Option<bool>>(name)?.unwrap_or(false))
    };
    let shortcut = Shortcut {
-      key:   match key.as_bytes() {
-         [key] if key.is_ascii_alphanumeric() => key.to_ascii_uppercase(),
-         _ => {
-            return Err(Exception::throw_type(
-               ctx,
-               &format!("shortcut key {key:?} is not one letter or digit"),
-            ));
-         },
-      },
+      key,
       ctrl:  flag("ctrl")?,
       shift: flag("shift")?,
       alt:   flag("alt")?,
@@ -2042,8 +2035,8 @@ fn add_shortcut<'js>(
    registry
       .shortcuts
       .borrow_mut()
-      .push((id, plugin.to_owned(), shortcut, run));
-   shortcuts::hold(shortcut);
+      .push((id, plugin.to_owned(), shortcut.clone(), run));
+   shortcuts::hold(&shortcut);
    Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
          return;
@@ -2052,13 +2045,13 @@ fn add_shortcut<'js>(
       let before = held.len();
       held.retain(|(existing, ..)| *existing != id);
       if held.len() != before {
-         shortcuts::release(shortcut);
+         shortcuts::release(&shortcut);
       }
    })
 }
 
 /// Runs the `phoenix.ui.addShortcut` handlers for `shortcut`.
-pub fn run_shortcut(engine: &Engine, shortcut: Shortcut) {
+pub fn run_shortcut(engine: &Engine, shortcut: &Shortcut) {
    engine.with(|ctx| {
       let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
          return;
@@ -2067,7 +2060,7 @@ pub fn run_shortcut(engine: &Engine, shortcut: Shortcut) {
          .shortcuts
          .borrow()
          .iter()
-         .filter(|(_, _, key, _)| *key == shortcut)
+         .filter(|(_, _, key, _)| key == shortcut)
          .map(|(_, plugin, _, run)| (plugin.clone(), run.clone()))
          .collect::<Vec<_>>();
       drop(registry);

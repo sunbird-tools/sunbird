@@ -104,7 +104,7 @@ fn take_key(wparam: usize, lparam: isize) -> bool {
    let down = |vk| unsafe { GetKeyState(vk) } < 0;
    // AltGr arrives as a synthetic left Ctrl plus right Alt, so on layouts with
    // AltGr characters it would otherwise read as a Ctrl+Alt shortcut.
-   if down(VK_LCONTROL) && down(VK_RMENU) && !down(VK_RCONTROL) && !down(VK_LMENU) {
+   if alt_gr_down() {
       return false;
    }
    let shortcut = crate::Shortcut {
@@ -118,6 +118,13 @@ fn take_key(wparam: usize, lparam: isize) -> bool {
       return true;
    }
    (shortcut.ctrl || shortcut.alt) && crate::take_shortcut(shortcut)
+}
+
+#[must_use]
+pub fn alt_gr_down() -> bool {
+   // SAFETY: reads the calling window thread's keyboard state.
+   let down = |vk| unsafe { GetKeyState(vk) } < 0;
+   down(VK_LCONTROL) && down(VK_RMENU) && !down(VK_RCONTROL) && !down(VK_LMENU)
 }
 
 struct FindCtx {

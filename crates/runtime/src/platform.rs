@@ -7,6 +7,7 @@ use std::{
    ffi::c_void,
    path::Path,
    str::FromStr,
+   sync::Arc,
 };
 
 use phoenix_hook::image::Image;
@@ -249,10 +250,10 @@ pub struct WasmDecorator {
    pub title:      String,
 }
 
-/// A letter or digit key, `A`-`Z` or `0`-`9`, held with Ctrl or Alt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A GPUI key name held with Ctrl or Alt.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutSpec {
-   pub key:   u8,
+   pub key:   Arc<str>,
    pub ctrl:  bool,
    pub shift: bool,
    pub alt:   bool,
