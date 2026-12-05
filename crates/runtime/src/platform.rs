@@ -685,6 +685,21 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   fn place_call_layout(
+      &self,
+      _plugin: &str,
+      _target: crate::call_layout::Target,
+      _rules: crate::call_layout::Rules,
+   ) -> Result<u64, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn update_call_layout(&self, _id: u64, _rules: crate::call_layout::Rules) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn drop_call_layout(&self, _id: u64) {}
+
    /// Holds `tweak` for plugin `plugin`.
    fn take(&self, _plugin: &str, _tweak: Tweak) -> Result<Holding, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)

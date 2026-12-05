@@ -152,7 +152,7 @@ impl DesktopAction<'_> {
    }
 }
 
-fn noop_handle<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+pub(super) fn noop_handle<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
    let remove = Function::new(ctx.clone(), || {})?;
    remove.set("update", Function::new(ctx.clone(), || {})?)?;
    remove.set("close", Function::new(ctx.clone(), || {})?)?;
@@ -2275,6 +2275,7 @@ pub fn desktop_patch_api<'js>(
 )]
 pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let ui = Object::new(ctx.clone())?;
+   ui.set("layout", super::layout::object(ctx, plugin)?)?;
    let toast_owner = plugin.to_owned();
    ui.set(
       "toast",

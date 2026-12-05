@@ -181,6 +181,7 @@ impl<'a> ElfFile<'a> {
          pdata: None,
          pointer_width,
          function_starts: None,
+         mach_text_padding: None,
          data_hits: DataHits::default(),
       };
       let mut loads = Vec::new();
@@ -306,6 +307,7 @@ impl<'a> MachOFile<'a> {
          pdata:           None,
          pointer_width:   8,
          function_starts: None,
+         mach_text_padding: None,
          data_hits:       DataHits::default(),
       };
 
@@ -335,7 +337,38 @@ impl<'a> MachOFile<'a> {
                // code, so only instruction sections count as code.
                if segment.initprot(endian).0 & macho::VM_PROT_EXECUTE.0 != 0 {
                   by_index.push(None);
-                  for section in segment.sections(endian, sections).map_err(parse)? {
+                  let sections = segment.sections(endian, sections).map_err(parse)?;
+                  if segment.name() == b"__TEXT" && segment.fileoff(endian) == 0 && !sections.is_empty() {
+                     let commands_end =
+                        size_of::<MachHeader64<Endianness>>()
+                           .checked_add(header.sizeofcmds(endian) as usize)
+                           .ok_or_else(truncated)?;
+                     let vmaddr = usize::try_from(vmaddr).map_err(address)?;
+                     let first = sections.iter().try_fold(usize::MAX, |first, section| {
+                        let addr = usize::try_from(section.addr(endian)).ok()?.checked_sub(vmaddr)?;
+                        let offset = section.offset(endian) as usize;
+                        Some(first.min(if offset == 0 { addr } else { offset.min(addr) }))
+                     });
+                     if let Some(first) = first
+                        && let Some(padding) = phoenix_hook::image::mach_text_padding_range(
+                           vmaddr,
+                           usize::try_from(segment.vmsize(endian)).map_err(address)?,
+                           usize::try_from(segment.filesize(endian)).map_err(address)?,
+                           commands_end,
+                           first,
+                        )
+                        && let Some(bytes) = data.get(commands_end..first)
+                     {
+                        image.segments.push(Segment {
+                           addr: padding.start,
+                           bytes: Cow::Borrowed(bytes),
+                           executable: false,
+                           writable: false,
+                        });
+                        image.mach_text_padding = Some(padding);
+                     }
+                  }
+                  for section in sections {
                      let start = section.offset(endian) as usize;
                      let length = usize::try_from(section.size(endian)).map_err(address)?;
                      let instructions =
@@ -509,6 +542,7 @@ impl<'a> PeFile<'a> {
             pdata,
             pointer_width: 8,
             function_starts: None,
+            mach_text_padding: None,
             data_hits: DataHits::default(),
          },
          machine,

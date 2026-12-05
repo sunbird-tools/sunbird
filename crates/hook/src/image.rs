@@ -4,6 +4,7 @@ use std::{
    borrow::Cow,
    collections::HashMap,
    fmt,
+   ops::Range,
    path::Path,
    sync::{
       LazyLock,
@@ -220,6 +221,8 @@ pub struct Image<'a> {
    /// Mach-O `LC_FUNCTION_STARTS`, the only function table a Mach-O carries
    /// without parsing `__unwind_info`.
    pub function_starts: Option<FunctionStarts>,
+   /// Verified file-backed space before the first Mach-O text section.
+   pub mach_text_padding: Option<Range<usize>>,
    pub data_hits:       DataHits,
 }
 
@@ -352,6 +355,7 @@ impl Image<'static> {
             // `(fileoff - vmaddr)` of `__LINKEDIT` and `__TEXT`'s vmaddr, so a
             // file offset there maps to memory; then the starts' file range.
             let (mut linkedit, mut text, mut starts) = (None, None, None);
+            let mut mach_text_padding = None;
             let mut push = |addr: usize, len: usize, executable: bool, writable: bool| {
                let addr = addr.wrapping_add_signed(slide);
                // SAFETY: dyld maps the segment for the image's lifetime.
@@ -383,6 +387,17 @@ impl Image<'static> {
                         let flags = u32_at(section + 64);
                         let (addr, size) = (word_at(section + 32), word_at(section + 40));
                         push(addr, size, flags & INSTRUCTIONS != 0, false);
+                     }
+                     // SAFETY: dyld reported this mapped Mach-O header.
+                     if let Some(padding) =
+                        unsafe { loaded_mach_text_padding(base, command, vmaddr, vmsize) }
+                        && let (Some(start), Some(end)) = (
+                           padding.start.checked_add_signed(slide),
+                           padding.end.checked_add_signed(slide),
+                        )
+                     {
+                        push(padding.start, padding.len(), false, false);
+                        mach_text_padding = Some(start..end);
                      }
                   } else if readable {
                      let writable = initprot & libc::PROT_WRITE != 0
@@ -420,6 +435,7 @@ impl Image<'static> {
                pdata: None,
                pointer_width: size_of::<usize>(),
                function_starts,
+               mach_text_padding,
                data_hits: DataHits::default(),
             })
          })
@@ -463,6 +479,54 @@ impl Image<'static> {
    }
 }
 
+/// The mapped range between the Mach-O load commands and the first section.
+/// Both bounds must fit in the file-backed and virtual extents of `__TEXT`.
+#[must_use]
+pub fn mach_text_padding_range(
+   vmaddr: usize,
+   vmsize: usize,
+   filesize: usize,
+   commands_end: usize,
+   first_section: usize,
+) -> Option<Range<usize>> {
+   if commands_end >= first_section || first_section > vmsize.min(filesize) {
+      return None;
+   }
+   Some(vmaddr.checked_add(commands_end)?..vmaddr.checked_add(first_section)?)
+}
+
+#[cfg(target_vendor = "apple")]
+unsafe fn loaded_mach_text_padding(
+   base: usize,
+   command: usize,
+   vmaddr: usize,
+   vmsize: usize,
+) -> Option<Range<usize>> {
+   // SAFETY: the caller has a dyld-validated LC_SEGMENT_64 and its header.
+   unsafe {
+      let name = slice::from_raw_parts((command + 8) as *const u8, 16);
+      let word_at = |at: usize| std::ptr::read_unaligned(at as *const usize);
+      if !name.starts_with(b"__TEXT\0") || word_at(command + 40) != 0 {
+         return None;
+      }
+      let sections = std::ptr::read_unaligned((command + 64) as *const u32) as usize;
+      if sections == 0 {
+         return None;
+      }
+      let first = (0..sections)
+         .map(|i| {
+            let section = command + 72 + i * 80;
+            let address = word_at(section + 32).checked_sub(vmaddr)?;
+            let offset = std::ptr::read_unaligned((section + 48) as *const u32) as usize;
+            // A section with no file bytes still has a virtual address.
+            Some(if offset == 0 { address } else { offset.min(address) })
+         })
+         .try_fold(usize::MAX, |first, offset| offset.map(|offset| first.min(offset)))?;
+      let len = std::ptr::read_unaligned((base + 20) as *const u32) as usize;
+      mach_text_padding_range(vmaddr, vmsize, word_at(command + 48), 32_usize.checked_add(len)?, first)
+   }
+}
+
 /// [`swap_protected`] for code pages. A signed image's `__TEXT` never takes
 /// `PROT_WRITE`, its maximum protection is `r-x`, so each page is copied
 /// writable with `VM_PROT_COPY`, which drops its execute bit until it is
@@ -479,13 +543,13 @@ unsafe fn swap_code(
    page_size: usize,
    restore: &[(usize, c_int)],
 ) -> Result<Vec<usize>, crate::Error> {
-   const VM_PROT_READ: c_int = 1;
-   const VM_PROT_WRITE: c_int = 2;
-   const VM_PROT_COPY: c_int = 0x10;
-
    // SAFETY: `page` is a mapped page of this task the caller looked up.
    let protect =
       |page: usize, prot: c_int| unsafe { vm_protect(mach_task_self_, page, page_size, 0, prot) };
+   let invalidate = |page: usize| {
+      // SAFETY: the page is still mapped, and writes precede this invalidation.
+      unsafe { sys_icache_invalidate(page as *mut c_void, page_size) };
+   };
 
    let _serial = PROTECT
       .lock()
@@ -493,35 +557,107 @@ unsafe fn swap_code(
    let mut previous = Vec::with_capacity(writes.len());
    let failed = {
       let _others = Suspended::others(restore.first().map_or(0, |&(page, _)| page))?;
-      let failed = restore.iter().enumerate().find_map(|(done, &(page, _))| {
-         let status = protect(page, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-         (status != 0).then_some((done, page, status))
-      });
-      let writable = failed.map_or(restore.len(), |(done, ..)| done);
-      if failed.is_none() {
-         for &(slot, value) in writes {
-            // SAFETY: the caller guarantees aligned slots, now writable.
-            let slot = unsafe { AtomicUsize::from_ptr(slot as *mut usize) };
-            previous.push(slot.swap(value, Ordering::AcqRel));
-         }
+      match edit_code_pages(restore, protect, invalidate, |undo| {
+         // SAFETY: the page editor makes each slot writable before invoking the callback.
+         unsafe { edit_code_words(writes, &mut previous, undo) };
+      }) {
+         Ok(()) => None,
+         Err(CodeEditFailure::Recovered { page, status }) => Some((page, status)),
+         Err(CodeEditFailure::Unrecoverable) => {
+            // Do not unwind, allocate, or resume threads against a damaged mapping.
+            const MESSAGE: &[u8] = b"Sunbird: could not recover a Mach-O code patch; exiting.\n";
+            // SAFETY: the static message remains valid and _exit never returns.
+            unsafe {
+               libc::write(libc::STDERR_FILENO, MESSAGE.as_ptr().cast(), MESSAGE.len());
+               libc::_exit(70);
+            }
+         },
       }
-      for &(page, prot) in &restore[..writable] {
-         // SAFETY: `page` is mapped; drop stale instruction cache lines before
-         // restoring execute permission.
-         unsafe { sys_icache_invalidate(page as *mut c_void, page_size) };
-         protect(page, prot);
-      }
-      failed
    };
    match failed {
       None => Ok(previous),
-      Some((_, page, status)) => {
-         Err(crate::Error::Protect {
-            addr:   page,
-            source: std::io::Error::other(format!("vm_protect returned {status}")),
-         })
-      },
+      Some((page, status)) => Err(crate::Error::Protect {
+         addr: page,
+         source: std::io::Error::other(format!("vm_protect returned {status}; patch rolled back")),
+      }),
    }
+}
+
+/// Applies ordered code writes, or undoes them using the saved values.
+///
+/// # Safety
+///
+/// The slots are aligned and writable. `previous` has room for every write
+/// on apply and holds every saved value on undo.
+#[cfg(target_vendor = "apple")]
+unsafe fn edit_code_words(writes: &[(usize, usize)], previous: &mut Vec<usize>, undo: bool) {
+   if undo {
+      // A repeated slot must end at its first saved value.
+      for (&(slot, _), &value) in writes.iter().zip(previous.iter()).rev() {
+         // SAFETY: recovery made all patched slots writable again.
+         unsafe { AtomicUsize::from_ptr(slot as *mut usize) }.store(value, Ordering::Release);
+      }
+   } else {
+      for &(slot, value) in writes {
+         // SAFETY: allocation is finished and the aligned slot is writable.
+         let slot = unsafe { AtomicUsize::from_ptr(slot as *mut usize) };
+         previous.push(slot.swap(value, Ordering::AcqRel));
+      }
+   }
+}
+
+#[cfg(target_vendor = "apple")]
+#[derive(Debug, PartialEq, Eq)]
+enum CodeEditFailure {
+   Recovered { page: usize, status: c_int },
+   Unrecoverable,
+}
+
+/// Runs with other threads suspended. The supplied operations must not allocate
+/// or acquire locks. The edit callback saves bytes on its first call and
+/// restores those bytes when called with `undo`.
+#[cfg(target_vendor = "apple")]
+fn edit_code_pages(
+   restore: &[(usize, c_int)],
+   mut protect: impl FnMut(usize, c_int) -> c_int,
+   mut invalidate: impl FnMut(usize),
+   mut edit: impl FnMut(bool),
+) -> Result<(), CodeEditFailure> {
+   const WRITABLE_COPY: c_int = 1 | 2 | 0x10;
+
+   let enable_failed = restore.iter().enumerate().find_map(|(i, &(page, _))| {
+      let status = protect(page, WRITABLE_COPY);
+      (status != 0).then_some((i, page, status))
+   });
+   let (writable, page, status) = if let Some(failure) = enable_failed {
+      failure
+   } else {
+      edit(false);
+      let restore_failed = restore.iter().enumerate().find_map(|(i, &(page, prot))| {
+         invalidate(page);
+         let status = protect(page, prot);
+         (status != 0).then_some((i, page, status))
+      });
+      let Some((restored, page, status)) = restore_failed else { return Ok(()) };
+
+      // The failed page and those after it are still writable. Reopen the
+      // restored prefix before undoing any words.
+      for &(page, _) in &restore[..restored] {
+         if protect(page, WRITABLE_COPY) != 0 {
+            return Err(CodeEditFailure::Unrecoverable);
+         }
+      }
+      edit(true);
+      (restore.len(), page, status)
+   };
+
+   for &(page, prot) in &restore[..writable] {
+      invalidate(page);
+      if protect(page, prot) != 0 && protect(page, prot) != 0 {
+         return Err(CodeEditFailure::Unrecoverable);
+      }
+   }
+   Err(CodeEditFailure::Recovered { page, status })
 }
 
 /// Every thread of this task but the calling one, suspended until dropped. A
@@ -755,6 +891,7 @@ impl Image<'static> {
             pdata: None,
             pointer_width: size_of::<usize>(),
             function_starts: None,
+            mach_text_padding: None,
             data_hits: DataHits::default(),
          };
          for header in headers {
@@ -1043,6 +1180,7 @@ impl Image<'static> {
          pdata,
          pointer_width,
          function_starts: None,
+         mach_text_padding: None,
          data_hits: DataHits::default(),
       })
    }
@@ -1211,6 +1349,21 @@ impl Image<'static> {
       prefix: &[u8],
       detour: usize,
    ) -> Result<usize, crate::Error> {
+      let (target, patch) = self.prepare_call(site, prefix, detour)?;
+      // SAFETY: forwarded from the caller.
+      unsafe { self.write_code(site, &patch) }?;
+      Ok(target)
+   }
+
+   /// Builds an executable call island and returns the original target and
+   /// replacement bytes. The caller applies the bytes separately.
+   #[cfg(x86_desktop)]
+   pub fn prepare_call(
+      &self,
+      site: usize,
+      prefix: &[u8],
+      detour: usize,
+   ) -> Result<(usize, Vec<u8>), crate::Error> {
       /// `call rel32`.
       const CALL: u8 = 0xE8;
       const CALL_LEN: usize = 5;
@@ -1268,9 +1421,7 @@ impl Image<'static> {
       let mut patch = vec![CALL];
       patch.extend(rel.to_le_bytes());
       patch.resize(len, NOP);
-      // SAFETY: forwarded from the caller.
-      unsafe { self.write_code(site, &patch) }?;
-      Ok(target)
+      Ok((target, patch))
    }
 }
 
@@ -2140,6 +2291,95 @@ fn last_at_or_below(
 mod tests {
    use super::*;
 
+   #[test]
+   fn mach_text_padding_must_be_file_backed_and_mapped() {
+      let padding = |vm, file, commands, first| {
+         mach_text_padding_range(0x1000, vm, file, commands, first)
+      };
+      assert_eq!(padding(0x800, 0x800, 0x200, 0x600), Some(0x1200..0x1600));
+      assert_eq!(padding(0x500, 0x800, 0x200, 0x600), None);
+      assert_eq!(padding(0x800, 0x500, 0x200, 0x600), None);
+      assert_eq!(padding(0x800, 0x800, 0x600, 0x600), None);
+      assert_eq!(padding(0x800, 0x800, 0x700, 0x600), None);
+      assert_eq!(mach_text_padding_range(usize::MAX - 20, 80, 80, 16, 64), None);
+   }
+
+   #[cfg(target_vendor = "apple")]
+   #[test]
+   fn restores_bytes_and_protections_after_a_mach_code_write() {
+      use std::cell::Cell;
+
+      let pages = [(0, 5), (1, 5)];
+      for (failures, expected, final_pages, final_word) in [
+         (&[][..], Ok(()), [5, 5], 2),
+         (&[2][..], Err(CodeEditFailure::Recovered { page: 1, status: 2 }), [5, 5], 1),
+         (&[4][..], Err(CodeEditFailure::Recovered { page: 1, status: 2 }), [5, 5], 1),
+         (&[4, 7][..], Err(CodeEditFailure::Recovered { page: 1, status: 2 }), [5, 5], 1),
+         (&[4, 7, 8][..], Err(CodeEditFailure::Unrecoverable), [5, 19], 1),
+         (&[4, 5][..], Err(CodeEditFailure::Unrecoverable), [5, 19], 2),
+      ] {
+         let perms = Cell::new([5, 5]);
+         let word = Cell::new(1);
+         let mut step = 0;
+         let result = edit_code_pages(
+            &pages,
+            |page, prot| {
+               step += 1;
+               if failures.contains(&step) {
+                  return 2;
+               }
+               let mut current = perms.get();
+               current[page] = prot;
+               perms.set(current);
+               0
+            },
+            |page| assert_eq!(perms.get()[page], 19),
+            |undo| {
+               assert_eq!(perms.get(), [19, 19]);
+               word.set(if undo { 1 } else { 2 });
+            },
+         );
+         assert_eq!(result, expected, "injected failures at {failures:?}");
+         assert_eq!(perms.get(), final_pages);
+         assert_eq!(word.get(), final_word);
+      }
+   }
+
+   #[cfg(target_vendor = "apple")]
+   #[test]
+   fn mach_code_rollback_restores_the_original_value_of_a_repeated_slot() {
+      let word = AtomicUsize::new(1);
+      let slot = word.as_ptr().addr();
+      let writes = [(slot, 2), (slot, 3)];
+      let mut previous = Vec::with_capacity(writes.len());
+      let mut restore_attempts = 0;
+
+      let result = edit_code_pages(
+         &[(slot, libc::PROT_READ | libc::PROT_EXEC)],
+         |_, protection| {
+            if protection & libc::PROT_EXEC == 0 {
+               return 0;
+            }
+            restore_attempts += 1;
+            if restore_attempts == 1 {
+               assert_eq!(word.load(Ordering::Acquire), 3);
+               return 2;
+            }
+            0
+         },
+         |_| {},
+         |undo| {
+            // SAFETY: the fixture's atomic word is aligned and remains writable.
+            unsafe { edit_code_words(&writes, &mut previous, undo) };
+         },
+      );
+
+      assert_eq!(result, Err(CodeEditFailure::Recovered { page: slot, status: 2 }));
+      assert_eq!(restore_attempts, 2);
+      assert_eq!(previous, [1, 2]);
+      assert_eq!(word.load(Ordering::Acquire), 1);
+   }
+
    // `mov w0, #1; ret` on a 16 KB page of its own, since the page loses
    // execute while it is written and must not hold the writer.
    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
@@ -2206,6 +2446,7 @@ mod tests {
             pdata:           None,
             pointer_width:   8,
             function_starts: None,
+            mach_text_padding: None,
             data_hits:       DataHits::default(),
          };
          assert_eq!(image.find_in(needle, |_| true), expected);
@@ -2247,6 +2488,7 @@ mod tests {
          pdata: None,
          pointer_width: 8,
          function_starts: None,
+         mach_text_padding: None,
          data_hits: DataHits::default(),
       };
       for needle in [&b"a"[..], b"aa", b"aaa", b"abab", b"aabaa", &[b'a'; 20]] {
@@ -2292,6 +2534,7 @@ mod tests {
             pdata: None,
             pointer_width: 8,
             function_starts: None,
+            mach_text_padding: None,
             data_hits: DataHits::default(),
          };
          assert_eq!(image.find_bytes(b"anchor"), [0x1002, 0x2002]);
@@ -2333,6 +2576,7 @@ mod tests {
          pdata:           None,
          pointer_width:   8,
          function_starts: None,
+         mach_text_padding: None,
          data_hits:       DataHits::default(),
       };
       assert_eq!(image.function_bounds(0x2010), Some((0x2000, 0x2080)));

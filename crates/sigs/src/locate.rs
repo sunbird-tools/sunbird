@@ -30,6 +30,8 @@ pub mod serde_layout;
 #[cfg(desktop_locators)]
 pub mod folder_icon;
 #[cfg(desktop_locators)]
+pub mod focused_stream;
+#[cfg(desktop_locators)]
 pub mod forward;
 #[cfg(desktop_locators)]
 pub mod gateway;
@@ -477,7 +479,96 @@ pub struct Locator {
    pub run:      for<'ix> fn(&'ix Index<'ix>) -> Found<String>,
 }
 
+#[cfg(desktop_locators)]
+fn check_focused_stream(ix: &Index<'_>, locate: impl FnOnce() -> Found<String>) -> Found<String> {
+   if focused_stream::supports_platform(ix.isa, ix.image.format) {
+      locate()
+   } else {
+      Ok("skipped (no focused call adapter for this platform)".to_owned())
+   }
+}
+
 pub const LOCATORS: &[Locator] = &[
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused stream call layout",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::call_layout(ix).map(|func| format!("{func:?}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused stream geometry ready",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::geometry_ready(ix).map(|site| format!("{site:#x}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused stream inline path",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::inline_path(ix).map(|path| format!("{path:x?}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused member strip dimensions",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::member_strip_path(ix).map(|path| format!("{path:x?}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "stream zoom picture",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::zoom_picture(ix).map(|func| format!("{func:?}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused stream zoom lift",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::zoom_lift(ix).map(|site| format!("{site:#x}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused stream name inset",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::name_bottom(ix).map(|site| format!("{site:#x}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused stream name badge",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::name_badge(ix).map(|site| format!("{site:#x}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "focused call tile builder",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::call_tile_builder(ix).map(|func| format!("{func:?}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "call stream video tile",
+      families: DESKTOP,
+      run:      |ix| {
+         check_focused_stream(ix, || focused_stream::tile_video_ready(ix).map(|func| format!("{func:?}")))
+      },
+   },
    Locator {
       name:     "access gate",
       families: DESKTOP,
@@ -2202,5 +2293,45 @@ mod tests {
       assert_eq!(text(Frame::Stack, Register::RCX), "lea rcx,[rsp+8]");
       assert_eq!(text(Frame::Stack, Register::RDX), "lea rdx,[rsp+8]");
       assert_eq!(text(Frame::Stack, Register::R9), "lea r9,[rsp+8]");
+   }
+}
+
+#[cfg(all(test, desktop_locators))]
+mod focused_stream_tests {
+   use super::{check_focused_stream, focused_stream};
+   use crate::index::{Index, Isa};
+   use phoenix_hook::image::{Format, Image};
+
+   #[test]
+   fn checks_only_binaries_with_a_focused_call_adapter() {
+      for (isa, format, supported) in [
+         (Isa::Aarch64, Format::MachO, true),
+         (Isa::X86_64 { win64: true }, Format::Pe, true),
+         (Isa::X86_64 { win64: false }, Format::Elf, true),
+         (Isa::Aarch64, Format::Elf, false),
+         (Isa::X86_64 { win64: false }, Format::MachO, false),
+      ] {
+         assert_eq!(focused_stream::supports_platform(isa, format), supported);
+         let image = Image {
+            path: String::new(),
+            format,
+            build_id: None,
+            segments: Vec::new(),
+            eh_frame_hdr: None,
+            arm_exidx: None,
+            pdata: None,
+            pointer_width: 8,
+            function_starts: None,
+            mach_text_padding: None,
+            data_hits: Default::default(),
+         };
+         let index = Index::new(&image, isa);
+         let outcome = check_focused_stream(&index, || Err("test locator missed".to_owned()));
+         if supported {
+            assert_eq!(outcome.unwrap_err(), "test locator missed");
+         } else {
+            assert_eq!(outcome.as_deref(), Ok("skipped (no focused call adapter for this platform)"));
+         }
+      }
    }
 }

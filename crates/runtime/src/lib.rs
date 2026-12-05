@@ -41,6 +41,7 @@ use phoenix_sigs::{
 use crate::permissions::Permissions;
 
 mod atomic_file;
+pub mod call_layout;
 pub mod console;
 pub mod debug;
 pub mod discord;

@@ -518,7 +518,9 @@ impl Engine {
          .map_err(|err| SourceError::nowhere(err.to_string()))
          .and_then(|permissions| {
             let permissions = Arc::new(permissions);
-            self.with(|ctx| {
+            // Revoke a failed load before draining promise jobs from it.
+            self.budget.restart();
+            self.context.with(|ctx| {
                let run = || -> rquickjs::Result<()> {
                   let phoenix = api(&ctx, name, &permissions)?;
                   compile(&ctx, source)?.call((phoenix,))
@@ -528,6 +530,11 @@ impl Engine {
                   .map_err(|err| SourceError::caught(&err, source))
             })
          });
+      if outcome.is_err() {
+         self.unload(name);
+      } else {
+         self.drain();
+      }
       let loaded = self.plugins.get_mut(name)?;
       match outcome {
          Ok(()) => {
@@ -1190,6 +1197,53 @@ mod tests {
    fn a_missing_directory_has_no_plugins() {
       let dir = std::env::temp_dir().join("phoenix-installed-missing-directory");
       assert_eq!(installed(&dir).unwrap(), Vec::<(String, String)>::new());
+   }
+
+   #[test]
+   fn failed_evaluation_revokes_the_plugin_instance_and_runs_unload_handlers() {
+      STATE.get_or_init(|| State {
+         image: phoenix_hook::image::Image {
+            path: String::new(),
+            format: phoenix_hook::image::Format::Elf,
+            build_id: None,
+            segments: Vec::new(),
+            eh_frame_hdr: None,
+            arm_exidx: None,
+            pdata: None,
+            pointer_width: 8,
+            function_starts: None,
+            mach_text_padding: None,
+            data_hits: Default::default(),
+         },
+         home: std::env::temp_dir().join(format!("phoenix-eval-{}", std::process::id())),
+         js: std::sync::Mutex::new(Engine::new(&GatewayRegistry::default()).unwrap()),
+      });
+      let mut engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+      let source =
+         "phoenix.onUnload(() => phoenix.storage.set('didUnload', true)); throw new Error('boom');";
+      engine.plugins.insert(
+         "p".to_owned(),
+         Loaded::new(source.to_owned(), Origin::Installed),
+      );
+      let error = engine.eval("p").unwrap().to_string();
+      assert!(error.contains("boom"), "{error}");
+      engine.with(|ctx| {
+         assert!(granted(&ctx, "p").is_none());
+      });
+      let stored = fs::read_to_string(state().storage_path("p")).unwrap();
+      assert_eq!(stored, r#"{"didUnload":true}"#);
+
+      engine.plugins.insert(
+         "p".to_owned(),
+         Loaded::new("void phoenix;".to_owned(), Origin::Installed),
+      );
+      assert!(engine.eval("p").is_none());
+      let old = engine.with(|ctx| granted(&ctx, "p").unwrap());
+      engine.unload("p");
+      assert!(engine.with(|ctx| granted(&ctx, "p").is_none()));
+      assert!(engine.eval("p").is_none());
+      engine.with(|ctx| assert!(!Arc::ptr_eq(&old, &granted(&ctx, "p").unwrap())));
+      fs::remove_dir_all(&state().home).unwrap();
    }
 
    fn loaded(state: PluginState) -> Loaded {

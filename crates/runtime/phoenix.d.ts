@@ -1498,6 +1498,63 @@ declare namespace Phoenix {
     update(patch: ButtonPatch): void;
   }
 
+  /// Non-negative logical pixels or a percentage of the reference rectangle.
+  type LayoutLength = number | `${number}%`;
+
+  interface LayoutRule<Reference extends string> {
+    relativeTo: Reference;
+    inset?: { top?: LayoutLength; right?: LayoutLength; bottom?: LayoutLength; left?: LayoutLength };
+  }
+
+  interface FocusedStreamPlacement extends LayoutRule<"call" | "stage"> {
+    /// Lifts the stream name and sets the zoom panel's bottom clearance.
+    /// Percentages are relative to the stream height.
+    overlayBottomInset?: LayoutLength;
+    /// Overrides Phoenix's native lift for the zoom controls and minimap.
+    zoomControlsBottomInset?: LayoutLength;
+  }
+
+  interface FocusedCallLayout<Placement extends LayoutRule<"call" | "stage">> {
+    /// Distance from the call rectangle's bottom to the expanded member
+    /// row's top. The row and Hide Members move together during expansion.
+    memberRowTopFromCallBottom?: LayoutLength;
+    /// Sets the collapsed endpoint of an anchored row and the toggle's offset
+    /// from the row. Percentages use the call height. Requires
+    /// `memberRowTopFromCallBottom`.
+    memberRowAnimation?: {
+      collapsedTopFromCallBottom: LayoutLength;
+      toggleOffsetFromRowTop: LayoutLength;
+    };
+    /// A second placement blended with the main one using Phoenix's
+    /// member-row animation.
+    whenMembersCollapsed?: Placement;
+  }
+
+  interface LayoutTargets {
+    /// `call` includes the area behind the member strip. `stage` is the native
+    /// stage before the strip. The focused viewer includes your own preview.
+    "call.focusedStream": FocusedStreamPlacement & FocusedCallLayout<FocusedStreamPlacement> & {
+      /// Raise each stream overlay when its footprint intersects the visible
+      /// member row. The gap is relative to the row height and the name width
+      /// is relative to the stream width when given as percentages.
+      avoidMemberOverlayOverlap?: { gap?: LayoutLength; nameWidth?: LayoutLength };
+    };
+    /// The main tile when a voice participant or camera has focus.
+    "call.focusedParticipant": LayoutRule<"call" | "stage"> & FocusedCallLayout<LayoutRule<"call" | "stage">>;
+  }
+
+  interface LayoutRemover<Rule> {
+    (): void;
+    update(rule: Rule): void;
+  }
+
+  interface Layout {
+    /// Adds a rule for a named surface. The newest registration wins, and
+    /// updating a registration keeps its place. Remove or unload it to restore
+    /// the previous rule. An unavailable target returns a no-op handle.
+    set<K extends keyof LayoutTargets>(target: K, rule: LayoutTargets[K]): LayoutRemover<LayoutTargets[K]>;
+  }
+
   interface PageButton {
     label: string;
     /// A `res://` drawable URI, or a message action accessibility id to borrow its icon.
@@ -1669,6 +1726,8 @@ declare namespace Phoenix {
     /// Unlocks Go Live's Nitro and boost tiers (HD, 1080p, 1440p, Source, 60 FPS) until the
     /// returned function runs. A no-op on mobile and where the checks could not be hooked.
     unlockStreamQuality?(): Remover;
+    /// Place supported native desktop surfaces within their layout references.
+    readonly layout?: Layout;
     /// Collapses the channel sidebar to the server rail until the returned function runs, the
     /// way Discord's member list toggle hides members. The width the user dragged it to comes
     /// back on restore. Available on Desktop Phoenix builds with a recognized sidebar.

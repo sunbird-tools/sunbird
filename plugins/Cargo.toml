@@ -4,6 +4,7 @@ members  = [
   "anonymise-file-names",
   "block-keywords",
   "blur-nsfw",
+  "call-fixes",
   "call-timer",
   "clear-urls",
   "collapse-channels",

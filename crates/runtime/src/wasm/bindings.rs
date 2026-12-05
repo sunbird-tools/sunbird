@@ -14,6 +14,7 @@ wasmtime::component::bindgen!({
    },
    with: {
       "sunbird:plugin/appearance.look": crate::wasm::appearance::Look,
+      "sunbird:plugin/call-layout.placement": crate::wasm::call_layout::Placement,
       "sunbird:plugin/commands.command": crate::wasm::imports::Command,
       "sunbird:plugin/discord.interceptor": crate::wasm::imports::Interceptor,
       "sunbird:plugin/entities.attachment": crate::wasm::entities::Entity,

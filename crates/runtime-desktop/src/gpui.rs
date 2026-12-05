@@ -838,6 +838,25 @@ impl Style {
       }
    }
 
+   const fn read<T: Copy>(&self, field: usize) -> Option<T> {
+      if field + size_of::<T>() > self.at.bytes {
+         return None;
+      }
+      // SAFETY: the decoded field and its size are inside this live refinement.
+      Some(unsafe { self.ptr.add(field).cast::<T>().read_unaligned() })
+   }
+
+   pub const fn byte(&self, field: usize) -> Option<u8> {
+      self.read(field)
+   }
+
+   pub fn pixel_length(&self, field: usize) -> Option<f32> {
+      let length = self.read::<u64>(field)?;
+      let tag = length & u64::from(u32::MAX);
+      let value = f32::from_bits((length >> 32) as u32);
+      (tag == 0 && value.is_finite()).then_some(value)
+   }
+
    /// A one-byte enum field.
    pub fn set(&self, field: usize, value: u8) {
       self.put(field, value);
@@ -1381,6 +1400,20 @@ pub fn hover_style(div: &mut RawDiv, id: &str, f: impl FnOnce(&Style)) -> bool {
       slot.write_unaligned(hover);
    }
    true
+}
+
+/// Visits an initialized native Div borrowed from a guarded renderer.
+pub unsafe fn style_borrowed_div(div: *mut c_void, f: impl FnOnce(&Style)) {
+   if let Some(sym) = SYMBOLS.get()
+      && !div.is_null()
+   {
+      // SAFETY: the caller owns a live Div for this call, and the located
+      // accessor only uses its checked native layout, not the scratch size.
+      let ptr = unsafe { (sym.div_style_mut)(div.cast()) };
+      if !ptr.is_null() {
+         f(&Style { ptr, at: &sym.layout.style });
+      }
+   }
 }
 
 pub fn v_stack(gap_px: f32) -> Option<RawDiv> {

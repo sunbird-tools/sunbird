@@ -1,0 +1,60 @@
+package sunbird:plugin@0.1.0;
+
+/// Placement rules for focused desktop call tiles.
+interface call-layout {
+   use ui.{ui-error};
+
+   enum target {
+      focused-stream,
+      focused-participant,
+   }
+
+   enum anchor {
+      call,
+      stage,
+   }
+
+   variant length {
+      pixels(f32),
+      fraction(f32),
+   }
+
+   record insets {
+      top: length,
+      right: length,
+      bottom: length,
+      left: length,
+   }
+
+   record rectangle {
+      relative-to: anchor,
+      inset: insets,
+      overlay-bottom-inset: length,
+      zoom-controls-bottom-inset: option<length>,
+   }
+
+   record member-row-animation {
+      collapsed-top-from-call-bottom: length,
+      toggle-offset-from-row-top: length,
+   }
+
+   record member-overlay-avoidance {
+      gap: length,
+      name-width: length,
+   }
+
+   record rule {
+      expanded: rectangle,
+      when-members-collapsed: option<rectangle>,
+      member-row-top-from-call-bottom: option<length>,
+      member-row-animation: option<member-row-animation>,
+      member-overlay-avoidance: option<member-overlay-avoidance>,
+   }
+
+   /// The newest placement for a target wins. Dropping it restores the previous placement.
+   resource placement {
+      update: func(rule: rule) -> result<_, ui-error>;
+   }
+
+   place: func(target: target, rule: rule) -> result<placement, ui-error>;
+}

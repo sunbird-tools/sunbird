@@ -26,6 +26,7 @@ mod emoji;
 #[cfg(x86_desktop)]
 mod favorite_media;
 mod fetch;
+mod focused_stream;
 mod folder_icons;
 mod forward;
 mod gateway_send;
@@ -39,6 +40,7 @@ mod health;
 mod holds;
 mod icons;
 mod js;
+mod layout;
 mod located;
 mod looks;
 pub mod mana_theme;
@@ -407,6 +409,16 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
+   if focused_stream::supports_image(&image) {
+      let (kind, outcome) = match focused_stream::install(&image, &ix) {
+         Ok(()) => (health::Kind::Feature, Ok(())),
+         Err(focused_stream::InstallError::Unavailable(error)) => (health::Kind::Feature, Err(error)),
+         Err(focused_stream::InstallError::IncompleteRollback(error)) => {
+            (health::Kind::Critical, Err(error))
+         },
+      };
+      health::record("focused_stream", kind, outcome);
+   }
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
@@ -866,6 +878,27 @@ impl Platform for Desktop {
       if let Some(shown) = shown {
          modal::close_page(shown);
       }
+   }
+
+   fn place_call_layout(
+      &self,
+      plugin: &str,
+      target: layout::Target,
+      rules: layout::Rules,
+   ) -> Result<u64, UiRefusal> {
+      if !focused_stream::supported() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      Ok(layout::set(plugin, target, rules))
+   }
+
+   fn update_call_layout(&self, id: u64, rules: layout::Rules) -> Result<(), UiRefusal> {
+      layout::update(id, rules);
+      Ok(())
+   }
+
+   fn drop_call_layout(&self, id: u64) {
+      layout::release(id);
    }
 
    fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {

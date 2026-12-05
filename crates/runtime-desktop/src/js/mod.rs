@@ -3,6 +3,9 @@
 
 pub mod commands;
 pub mod fonts;
+#[cfg(test)]
+pub(crate) use layout::object_for_load as test_layout_object;
+mod layout;
 pub mod native;
 pub mod themes;
 pub mod ui;
@@ -121,6 +124,7 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
 /// stays, header, composer and server list buttons and shortcuts `name`
 /// registered and redraws Discord without them.
 pub fn unload(ctx: &Ctx<'_>, name: &str) {
+   crate::layout::unload(name);
    let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
       return;
    };
