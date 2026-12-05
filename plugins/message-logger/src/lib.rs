@@ -50,14 +50,28 @@ use sunbird::plugin::{
    },
    storage,
    types::{
+      Icon,
       Platform,
       Snowflake,
    },
    ui::{
+      Action,
+      Choice,
+      Component,
       Decorator,
+      MessageAction,
+      Mounted,
+      Node,
       Piece,
       Rendered,
+      Scroll,
+      Text,
+      TextStyle,
+      UiError,
+      add_message_action,
       decorate,
+      open_page,
+      open_text_sheet,
       toast,
    },
 };
@@ -79,7 +93,7 @@ struct Options {
    #[setting(
       key = "keepEdits",
       title = "Keep edit history",
-      description = "Show earlier versions under edited messages",
+      description = "View earlier versions from the message menu",
       default = true
    )]
    keep_edits:           bool,
@@ -145,6 +159,7 @@ struct Options {
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
    History,
+   ViewHistory,
    Deleted,
    Create,
    Update,
@@ -215,6 +230,8 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static INTERCEPTORS: RefCell<Vec<sunbird::plugin::discord::Interceptor>> = const { RefCell::new(Vec::new()) };
    static HISTORY: RefCell<Option<Decorator>> = const { RefCell::new(None) };
+   static HISTORY_ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static HISTORY_VIEW: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    static DELETED: RefCell<Option<Decorator>> = const { RefCell::new(None) };
 }
 
@@ -490,6 +507,7 @@ fn cutoff(options: &Options) -> u64 {
 
 fn bind(id: Option<u64>) {
    let Some(id) = id else {
+      HISTORY_VIEW.set(None);
       return;
    };
    let state = STATE.with_borrow_mut(|state| {
@@ -505,6 +523,12 @@ fn bind(id: Option<u64>) {
    if state.is_none() {
       return;
    }
+   HISTORY_VIEW.set(None);
+   load_saved_history(id);
+   invalidate_history(None);
+}
+
+fn load_saved_history(id: Snowflake) {
    let options = Options::load();
    if !options.keep_across_restarts {
       return;
@@ -560,6 +584,14 @@ fn ensure_account() {
    }
 }
 
+fn invalidate_history(id: Option<Snowflake>) {
+   HISTORY.with_borrow(|decorator| {
+      if let Some(decorator) = decorator.as_ref() {
+         decorator.invalidate(id);
+      }
+   });
+}
+
 fn clock(at: u64) -> String {
    let secs = at / 1000;
    let hour = (secs / 3600) % 24;
@@ -587,7 +619,41 @@ fn history_text(entry: &Entry) -> String {
          }
       })
       .collect::<Vec<_>>()
-      .join("\n")
+      .join("\n\n")
+}
+
+fn with_edit_history<T>(id: Snowflake, read: impl FnOnce(&Entry) -> T) -> Option<T> {
+   let options = Options::load();
+   if !options.keep_edits {
+      return None;
+   }
+   STATE.with_borrow(|state| {
+      state
+         .seen
+         .get(&id)
+         .filter(|entry| !entry.changes.is_empty() && !excluded_entry(&options, entry, state.account))
+         .map(read)
+   })
+}
+
+fn open_history_page(text: String) -> Result<Mounted, UiError> {
+   let root = Node::create(
+      Hook::ViewHistory.into(),
+      &Component::Scroll(Scroll {
+         max_height: Some(360),
+         columns:    1,
+      }),
+   )?;
+   let text = Node::create(
+      Hook::ViewHistory.into(),
+      &Component::Text(Text {
+         value: text,
+         style: TextStyle::Body,
+         color: None,
+      }),
+   )?;
+   root.insert(&text, None);
+   open_page("Edit history", &root)
 }
 
 fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
@@ -631,16 +697,13 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
       }
    });
    if history {
-      HISTORY.with_borrow(|decorator| {
-         if let Some(decorator) = decorator.as_ref() {
-            decorator.invalidate(Some(id));
-         }
-      });
+      invalidate_history(Some(id));
    }
    true
 }
 
 fn clear_saved() {
+   HISTORY_VIEW.set(None);
    let ids = STATE.with_borrow_mut(|state| {
       let mut ids = Vec::new();
       for (id, entry) in state.seen.iter() {
@@ -654,11 +717,7 @@ fn clear_saved() {
       ids
    });
    for id in &ids {
-      HISTORY.with_borrow(|decorator| {
-         if let Some(decorator) = decorator.as_ref() {
-            decorator.invalidate(Some(*id));
-         }
-      });
+      invalidate_history(Some(*id));
       DELETED.with_borrow(|decorator| {
          if let Some(decorator) = decorator.as_ref() {
             decorator.invalidate(Some(*id));
@@ -773,7 +832,8 @@ struct MessageLogger;
 #[sunbird_sdk::plugin(
    grants: [rewrite, discord_write],
    description: "Keeps deleted messages and edit history",
-   version: "0.4.5",
+   version: "0.5.0",
+   min_sunbird: "2026.12.04.2233",
    author: "amaanq",
    tags: Hook,
    settings: Options,
@@ -801,6 +861,19 @@ impl Plugin for MessageLogger {
       let deleted = decorate(Hook::Deleted.into(), Decoration::MessageContent.name(), 1)?;
       HISTORY.set(Some(history));
       DELETED.set(Some(deleted));
+      HISTORY_ACTION.set(Some(
+         add_message_action(Hook::ViewHistory.into(), &MessageAction {
+            row:         Choice {
+               label:  "View edit history".to_owned(),
+               icon:   Some(Icon::Mana("PaperClock".to_owned())),
+               danger: false,
+            },
+            priority:    0,
+            conditional: true,
+            children:    Vec::new(),
+         })
+         .map_err(|err| err.name())?,
+      ));
 
       let messages_get = intercept_responses(Hook::MessagesGet.into(), &Route {
          method:   Some(Method::Get),
@@ -951,12 +1024,8 @@ impl Plugin for MessageLogger {
                entry.message = slim_json(&message, entry.message.as_deref());
                entry.changes = changes.clone();
             });
-            if old.is_some() {
-               HISTORY.with_borrow(|decorator| {
-                  if let Some(decorator) = decorator.as_ref() {
-                     decorator.invalidate(Some(id));
-                  }
-               });
+            if known == 0 && changed {
+               invalidate_history(Some(id));
             }
             if changed {
                save();
@@ -1022,37 +1091,74 @@ impl Plugin for MessageLogger {
       }
    }
 
+   fn action_visible(tag: Hook, message: &Message) -> bool {
+      let account = current_user();
+      bind(account);
+      account.is_some()
+         && tag == Hook::ViewHistory
+         && message
+            .id()
+            .is_some_and(|id| with_edit_history(id, |_| ()).is_some())
+   }
+
+   async fn message_action(tag: Hook, _child: Option<u32>, message: &Message) {
+      if tag != Hook::ViewHistory {
+         return;
+      }
+      let account = current_user();
+      bind(account);
+      if account.is_none() {
+         return;
+      }
+      let Some(text) = message
+         .id()
+         .and_then(|id| with_edit_history(id, history_text))
+      else {
+         return;
+      };
+      let view = if matches!(
+         running_on(),
+         Platform::Windows | Platform::Linux | Platform::Macos
+      ) {
+         open_history_page(text)
+      } else {
+         open_text_sheet("Edit history", &text)
+      };
+      match view {
+         Ok(view) => HISTORY_VIEW.set(Some(view)),
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!("opening edit history: {}", err.name()),
+            );
+            toast("Could not open edit history");
+         },
+      }
+   }
+
    fn render(tag: Hook, id: Snowflake) -> Option<Rendered> {
       bind(current_user());
-      let options = Options::load();
-      let entry = STATE.with_borrow(|state| {
-         state
-            .seen
-            .get(&id)
-            .filter(|entry| !excluded_entry(&options, entry, state.account))
-            .cloned()
-      })?;
       match tag {
          Hook::History => {
-            if !options.keep_edits || entry.changes.is_empty() {
-               return None;
-            }
-            let text = history_text(&entry);
+            let deleted = with_edit_history(id, |entry| entry.deleted_at.is_some())?;
             Some(Rendered {
                pieces: vec![Piece {
-                  text,
-                  color: if entry.deleted_at.is_some() {
-                     Some(RED)
-                  } else {
-                     None
-                  },
+                  text:  "Edit history".to_owned(),
+                  color: deleted.then_some(RED),
                   icons: Vec::new(),
                }],
                tint:   None,
             })
          },
          Hook::Deleted => {
-            let at = entry.deleted_at?;
+            let options = Options::load();
+            let at = STATE.with_borrow(|state| {
+               state
+                  .seen
+                  .get(&id)
+                  .filter(|entry| !excluded_entry(&options, entry, state.account))?
+                  .deleted_at
+            })?;
             Some(Rendered {
                pieces: vec![Piece {
                   text:  format!("Deleted · {}", clock(at)),
@@ -1176,6 +1282,10 @@ impl Plugin for MessageLogger {
 
    async fn setting_changed(key: OptionsKey, _settings: Options) {
       match key {
+         OptionsKey::KeepEdits => {
+            HISTORY_VIEW.set(None);
+            invalidate_history(None);
+         },
          OptionsKey::KeepAcrossRestarts => {
             if Options::load().keep_across_restarts {
                save();
@@ -1189,6 +1299,7 @@ impl Plugin for MessageLogger {
          | OptionsKey::IgnoreUsers
          | OptionsKey::IgnoreChannels
          | OptionsKey::IgnoreGuilds => {
+            HISTORY_VIEW.set(None);
             for decorator in [&HISTORY, &DELETED] {
                decorator.with_borrow(|decorator| {
                   if let Some(decorator) = decorator.as_ref() {
@@ -1224,7 +1335,7 @@ fn define_settings() {
       Spec {
          key:         "keepEdits".to_owned(),
          title:       "Keep edit history".to_owned(),
-         description: Some("Show earlier versions under edited messages".to_owned()),
+         description: Some("View earlier versions from the message menu".to_owned()),
          kind:        Kind::Switch(SwitchSpec {
             default: true,
             holds:   None,
