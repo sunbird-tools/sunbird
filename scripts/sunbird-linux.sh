@@ -14,6 +14,12 @@
 # SUNBIRD_SITE points it at a local server for testing.
 set -eu
 
+# Sunbird's minisign public keys, space-separated: the base64 key lines of
+# crates/inject/update-key.pub, in its order (the site workflow checks they
+# match), in single quotes. Two during a key rotation (crates/inject/src/verify.rs). The launcher
+# installs only what a version.json one of them signed lists by SHA-256.
+update_keys=''
+
 site=${SUNBIRD_SITE:-https://assets.sunbird.tools}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 home=$data/sunbird
@@ -54,6 +60,18 @@ case $site in
       exit 1
       ;;
 esac
+
+# The launcher checks version.json.minisig with OpenSSL 3, which has Ed25519
+# for any input (-rawin) and BLAKE2b. A first install stops here. A refresh
+# from an older launcher carries on: that launcher ignores this script's
+# failure and keeps updating on CRC-32s alone, while the new one refuses
+# unsigned updates and asks for OpenSSL on each start.
+openssl_msg="Sunbird checks its downloads with OpenSSL 3 (the openssl command), which isn't installed here. Install it from your distribution's packages"
+if [ "$proto" = =https ] && [ -z "$launcher_only" ] && ! { openssl dgst -blake2b512 </dev/null >/dev/null 2>&1 &&
+   openssl pkeyutl -help 2>&1 | grep -q -- -rawin; }; then
+   echo "$openssl_msg, then run this again." >&2
+   exit 1
+fi
 
 # LD_PRELOAD splits on spaces and colons, and the desktop entry's Exec= would
 # need escaping for the rest.
@@ -141,27 +159,110 @@ home=$(q "$home")
 site=$(q "$site")
 discord=$(q "$discord")
 loader=$(q "$loader")
+update_keys=$(q "$update_keys")
+openssl_msg=$(q "$openssl_msg")
 fetch() { curl -fsSL --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
-# CRC-32 as version.json lists it: gzip's trailer holds it, little-endian.
-crc32() { gzip -c <"\$1" | tail -c8 | od -An -N4 -tu4 | tr -d ' \\n'; }
+EOF
+cat >>"$home/sunbird.new" <<'EOF'
+sha256() { sha256sum <"$1" | cut -d' ' -f1; }
+notify() {
+   command -v notify-send >/dev/null 2>&1 && notify-send -a Sunbird Sunbird "$1"
+   echo "$1" >&2
+}
+# Whether loader stamp $1 (`"loader"` in version.json, the commit's date and
+# hash such as 2026.12.04.0009-2dfc98a) is older than $2. An older manifest is
+# refused even when signed, so a replayed release can't take this launcher back
+# to an older installer, loader or key set. Stamps that aren't dotted numbers
+# never count as older.
+older() {
+   awk -v a="${1%%-*}" -v b="${2%%-*}" 'BEGIN {
+      if (a !~ /^[0-9]+(\.[0-9]+)*$/ || b !~ /^[0-9]+(\.[0-9]+)*$/) exit 1
+      n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m
+      for (i = 1; i <= k; i++) {
+         if (x[i] + 0 < y[i] + 0) exit 0
+         if (x[i] + 0 > y[i] + 0) exit 1
+      }
+      exit 1
+   }'
+}
+# Whether minisign signature $2 is one of update_keys' of file $1.
+minisigned() {
+   for k in $update_keys; do
+      minisigned_by "$k" "$1" "$2" && return 0
+   done
+   return 1
+}
+# Whether minisign signature $3 is key $1's of file $2. minisign signs
+# the file's BLAKE2b-512 with Ed25519 ("ED"), then that signature plus the
+# trusted comment. Each base64 line is a 2-byte algorithm and an 8-byte key
+# id, then the 32-byte key or 64-byte signature; OpenSSL takes the key as an
+# Ed25519 SubjectPublicKeyInfo, a fixed 12-byte prefix and then the key.
+minisigned_by() {
+   v=$(mktemp -d) || return 1
+   printf '%s\n' "$1" | base64 -d >"$v/key" 2>/dev/null &&
+      sed -n 2p "$3" | base64 -d >"$v/sig" 2>/dev/null &&
+      sed -n 4p "$3" | base64 -d >"$v/global" 2>/dev/null &&
+      [ "$(head -c 2 "$v/key")" = Ed ] && [ "$(wc -c <"$v/key")" -eq 42 ] &&
+      [ "$(head -c 2 "$v/sig")" = ED ] && [ "$(wc -c <"$v/sig")" -eq 74 ] &&
+      [ "$(od -An -tx1 -j2 -N8 "$v/key")" = "$(od -An -tx1 -j2 -N8 "$v/sig")" ] &&
+      { printf '\060\052\060\005\006\003\053\145\160\003\041\000'; tail -c 32 "$v/key"; } >"$v/der" &&
+      tail -c 64 "$v/sig" >"$v/s" &&
+      openssl dgst -blake2b512 -binary "$2" >"$v/hash" &&
+      openssl pkeyutl -verify -pubin -keyform DER -inkey "$v/der" -rawin -in "$v/hash" \
+         -sigfile "$v/s" >/dev/null 2>&1 &&
+      comment=$(sed -n 3p "$3") && [ "${comment#trusted comment: }" != "$comment" ] &&
+      { cat "$v/s"; printf %s "${comment#trusted comment: }"; } >"$v/comment" &&
+      openssl pkeyutl -verify -pubin -keyform DER -inkey "$v/der" -rawin -in "$v/comment" \
+         -sigfile "$v/global" >/dev/null 2>&1
+   ok=$?
+   rm -rf "$v"
+   return $ok
+}
+EOF
+cat >>"$home/sunbird.new" <<EOF
 # Sunbird's settings write this into the runtime's home; a loader that is
 # already here is kept when they turn updates off. --update always checks.
 conf="\${LIBDISCORD_DATA_DIR:-\${XDG_DATA_HOME:-\$HOME/.local/share}/discord-phoenix}/sunbird/launcher.conf"
-manifest= version=
+manifest= version= no_openssl=
 if [ "\${1:-}" = --update ] || [ ! -f "\$home/libphoenix.so" ] ||
    ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null; then
-   manifest=\$(fetch --max-time 5 "\$site/version.json")
-   version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
+   # An https site's version.json counts only with the release key's
+   # signature; a localhost test server signs nothing. Without OpenSSL 3 none
+   # can be checked, so nothing updates until it's installed.
+   if [ "\${site#https://}" != "\$site" ] && ! { openssl dgst -blake2b512 </dev/null >/dev/null 2>&1 &&
+      openssl pkeyutl -help 2>&1 | grep -q -- -rawin; }; then
+      notify "\$openssl_msg, then open Sunbird again to update."
+      no_openssl=1
+   fi
+   tmp=\$(mktemp "\$home/version.XXXXXX")
+   # Offline stays quiet; a manifest that fails its checks says so, and
+   # Discord starts with the loader already here.
+   if fetch --max-time 5 -o "\$tmp" "\$site/version.json"; then
+      if [ "\${site#https://}" = "\$site" ] ||
+         { fetch --max-time 5 -o "\$tmp.minisig" "\$site/version.json.minisig" &&
+            minisigned "\$tmp" "\$tmp.minisig"; }; then
+         manifest=\$(cat "\$tmp")
+         version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
+         if older "\$version" "\$(cat "\$home/version" 2>/dev/null)"; then
+            notify "Sunbird didn't update, because the update it was offered is older than the one installed."
+            manifest= version=
+         fi
+      elif [ -z "\$no_openssl" ]; then
+         notify "Sunbird didn't update, because the update it was offered isn't signed by Sunbird's release key."
+      fi
+   fi
+   rm -f "\$tmp" "\$tmp.minisig"
 fi
 # A changed installer on the site rewrites this launcher, and the new one
 # carries on with this start. Any failure keeps this one.
-crc=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"sunbird-linux.sh": *\([0-9]*\).*/\1/p')
-if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:-}" ] &&
+# The SHA-256 tables hold quoted hex, the CRC-32 tables bare numbers.
+hash=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"sunbird-linux.sh": *"\([0-9a-f]\{64\}\)".*/\1/p')
+if [ -n "\$hash" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:-}" ] &&
    ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null &&
-   [ "\$crc" != "\$(cat "\$home/installer.crc" 2>/dev/null)" ]; then
+   [ "\$hash" != "\$(cat "\$home/installer.sha256" 2>/dev/null)" ]; then
    tmp=\$(mktemp "\$home/installer.XXXXXX")
    if fetch --max-time 30 -o "\$tmp" "\$site/plugins/sunbird-linux.sh" &&
-      [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && [ "\$(crc32 "\$tmp")" = "\$crc" ] &&
+      [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && [ "\$(sha256 "\$tmp")" = "\$hash" ] &&
       SUNBIRD_SITE=\$site sh "\$tmp" --launcher-only "\$discord" >/dev/null 2>&1; then
       rm -f "\$tmp"
       exec env SUNBIRD_SELF_UPDATED=1 "\$home/sunbird" "\$@"
@@ -172,10 +273,10 @@ unset SUNBIRD_SELF_UPDATED
 if [ -n "\$version" ] && [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; then
    # A captive portal's page would otherwise replace the loader, and ld.so
    # skips a preload it can't map, starting Discord without Sunbird.
-   want=\$(printf '%s\\n' "\$manifest" | sed -n "s/.*\"\$loader\": *\([0-9]*\).*/\1/p")
+   want=\$(printf '%s\\n' "\$manifest" | sed -n "s/.*\"\$loader\": *\"\([0-9a-f]\{64\}\)\".*/\1/p")
    tmp=\$(mktemp "\$home/libphoenix.so.XXXXXX")
    if fetch --max-time 60 -o "\$tmp" "\$site/plugins/\$loader" &&
-      [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ]; then
+      [ -n "\$want" ] && [ "\$(sha256 "\$tmp")" = "\$want" ]; then
       mv "\$tmp" "\$home/libphoenix.so"
       echo "\$version" >"\$home/version"
    else
@@ -185,9 +286,7 @@ fi
 [ "\${1:-}" = --update ] && exit 0
 # Without the loader Discord would only show its access gate.
 if [ ! -f "\$home/libphoenix.so" ]; then
-   msg="Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again."
-   command -v notify-send >/dev/null 2>&1 && notify-send -a Sunbird Sunbird "\$msg"
-   echo "\$msg" >&2
+   notify "Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again."
    exit 1
 fi
 while [ "\${1:-}" = --no-runtime ] || [ "\${1:-}" = --gate-only ]; do
@@ -228,10 +327,11 @@ mv -f "$home/sunbird.new" "$home/sunbird"
 # The launcher compares this with the site's installer to know when to
 # replace itself. A piped install has no file to hash, so its first start
 # fetches the installer once.
+rm -f "$home/installer.crc"
 if [ "${0#*/}" != "$0" ] && [ -f "$0" ]; then
-   gzip -c <"$0" | tail -c8 | od -An -N4 -tu4 | tr -d ' \n' >"$home/installer.crc"
+   sha256sum <"$0" | cut -d' ' -f1 >"$home/installer.sha256"
 else
-   rm -f "$home/installer.crc"
+   rm -f "$home/installer.sha256"
 fi
 
 exec_args=

@@ -1,7 +1,15 @@
 name: site
 on:
   workflow_call:
+    secrets:
+      SUNBIRD_UPDATE_KEY:
+        required: true
   workflow_dispatch:
+    inputs:
+      key_reset:
+        description: Deploy even though installed launchers can't verify the signer (the old update key is lost)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -155,9 +163,45 @@ jobs:
       - run: nix develop --command node web/tools/bundle-plugins.ts
         env:
           ESBUILD: node_modules/.bin/esbuild
+      # The Windows and Linux launchers only trust a version.json one of the keys in update-key.pub signed
+      # (crates/inject/src/verify.rs, scripts/sunbird-linux.sh). Verifying against those keys, and checking the Linux
+      # script carries the same ones, stops a deploy whose signature this release's own launchers wouldn't accept.
+      - run: sudo apt-get install -y --no-install-recommends minisign
+      - run: |
+          umask 077
+          key="$RUNNER_TEMP/update.key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SUNBIRD_UPDATE_KEY" > "$key"
+          minisign -S -s "$key" -m web/version.json -t "sunbird ${GITHUB_SHA}"
+          keys=$(grep -v -e '^untrusted comment:' -e '^$' crates/inject/update-key.pub | tr '\n' ' ' | sed 's/ $//')
+          [ -n "$keys" ]
+          [ "$(sed -n "s/^update_keys='\\(.*\\)'\$/\\1/p" scripts/sunbird-linux.sh)" = "$keys" ]
+          signed=
+          for k in $keys; do
+            minisign -V -P "$k" -m web/version.json && signed=1
+          done
+          [ -n "$signed" ]
+          # Installed launchers trust only the keys of the live site's installer, so the signer must be one of those
+          # too: a new key ships beside the old one first (crates/inject/src/verify.rs). key_reset skips this when the
+          # old key is lost, leaving installed launchers to a manual reinstall.
+          if [ "$KEY_RESET" != true ]; then
+            curl -fsSL --proto =https -o "$RUNNER_TEMP/live.sh" https://assets.sunbird.tools/plugins/sunbird-linux.sh
+            live=$(sed -n "s/^update_keys='\\(.*\\)'\$/\\1/p" "$RUNNER_TEMP/live.sh")
+            trusted=
+            for k in $live; do
+              minisign -V -P "$k" -m web/version.json >/dev/null && trusted=1
+            done
+            if [ -n "$live" ] && [ -z "$trusted" ]; then
+              echo "::error::Installed launchers trust only $live, which didn't sign this release. Ship the new key beside the old one first, or run with key_reset if the old key is lost."
+              exit 1
+            fi
+          fi
+        env:
+          SUNBIRD_UPDATE_KEY: ${{ secrets.SUNBIRD_UPDATE_KEY }}
+          KEY_RESET: ${{ inputs.key_reset }}
       # Google Safe Browsing flagged the whole site for serving the unsigned
       # Windows launchers, so until they are signed they ship as release assets
-      # only. version.json above keeps their CRCs.
+      # only. version.json above keeps their CRCs and SHA-256s.
       - run: |
           version=$(nix run nixpkgs#fq -- -r .workspace.package.version Cargo.toml)
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null; then
@@ -172,8 +216,8 @@ jobs:
       - run: |
           mkdir -p dist
           touch dist/.nojekyll
-          cp -r web/pkg web/plugins web/version.json dist/
-          tar czf dist/site.tar.gz -C web pkg plugins version.json
+          cp -r web/pkg web/plugins web/version.json web/version.json.minisig dist/
+          tar czf dist/site.tar.gz -C web pkg plugins version.json version.json.minisig
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: dist

@@ -5,11 +5,13 @@
 //        node web/tools/bundle-plugins.ts --out <dir> [name...]   bundles only, unlisted ones too, for dev builds
 // The bundles are not committed: CI runs this for the `site` release that sunbird-tools/site deploys.
 // It also writes web/version.json, what the site ships, for the runtime's update check (crates/runtime/src/update.rs):
-// the loader's baked version and the CRC-32 of each loader, desktop launcher and plugin bundle.
+// the loader's baked version, the CRC-32 of each loader, desktop launcher and plugin bundle, and the SHA-256 of
+// each loader and desktop launcher. CI signs the result with minisign into web/version.json.minisig (.github/workflows/site.yml).
 // The native artifacts next to them come from `nu scripts/site.nu web`, which CI also runs:
 //   libphoenix-{arm64,armv7}.so and libshadowhook_nothing-{arm64,armv7}.so. The site job adds
 //   libphoenix-ios.dylib from the macOS ios workflow.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
@@ -134,6 +136,11 @@ if (existsSync(so)) {
       .filter((name) => existsSync(`${out}${name}`))
       .map((name) => [name, crc32(readFileSync(`${out}${name}`))]),
   );
+  // The Windows and Linux launchers install only a file whose SHA-256 the signed version.json
+  // (version.json.minisig) lists. A CRC-32 is easy to match on purpose, so it only catches broken downloads.
+  const sha256 = (name: string) => createHash('sha256').update(readFileSync(`${out}${name}`)).digest('hex');
+  const loader_sha256 = Object.fromEntries(loaders.map((name) => [name, sha256(name)]));
+  const launcher_sha256 = Object.fromEntries(Object.keys(launcher_crcs).map((name) => [name, sha256(name)]));
   const plugins = Object.fromEntries(
     index.filter(({ format }) => format !== 'wasm').map(({ name }) => [name, crc32(readFileSync(`${out}${name}.js`))]),
   );
@@ -141,7 +148,11 @@ if (existsSync(so)) {
   const wasm_plugins = Object.fromEntries(wasm.map((name) => [name, crc32(readFileSync(`${out}${name}.wasm`))]));
   writeFileSync(
     fileURLToPath(new URL('../version.json', import.meta.url)),
-    JSON.stringify({ loader, loader_crcs, launcher_crcs, plugins, wasm_plugins }, null, 2) + '\n',
+    JSON.stringify(
+      { loader, loader_crcs, launcher_crcs, loader_sha256, launcher_sha256, plugins, wasm_plugins },
+      null,
+      2,
+    ) + '\n',
   );
 } else {
   console.log('no libphoenix-android-arm64.so, leaving web/version.json as it is');

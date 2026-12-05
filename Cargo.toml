@@ -43,6 +43,7 @@ jni-sys                 = "0.4"
 libc                    = "0.2"
 log                     = "0.4"
 memchr                  = "2"
+minisign-verify         = "0.3"
 misstep                 = { features = [ "panic-hook", "pretty" ], version = "0.4.1" }
 object                  = { default-features = false, features = [ "elf", "macho", "pe", "read_core", "std" ], version = "0.41" }
 patcher                 = { path = "crates/patcher" }
@@ -62,6 +63,7 @@ rquickjs                = { features = [ "parallel" ], version = "0.14" }
 rusqlite                = { default-features = false, features = [ "bundled" ], version = "0.43" }
 serde                   = { features = [ "derive" ], version = "1" }
 serde_json              = { features = [ "raw_value" ], version = "1" }
+sha2                    = { default-features = false, version = "0.11" }
 syn                     = { default-features = false, features = [ "derive", "parsing", "printing", "proc-macro" ], version = "3" }
 sunhook-sys             = { git = "https://github.com/sunbird-tools/sunhook" }
 wasmtime                = { default-features = false, features = [

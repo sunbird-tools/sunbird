@@ -40,3 +40,5 @@ jobs:
     needs: prepare
     if: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.skip != 'true' }}
     uses: ./.github/workflows/site.yml # zizmor: ignore[self-repository]
+    secrets:
+      SUNBIRD_UPDATE_KEY: ${{ secrets.SUNBIRD_UPDATE_KEY }}
