@@ -1137,6 +1137,37 @@ fn shown(action: u64, target: Target, ask: impl FnOnce() -> Option<bool>) -> boo
    answer
 }
 
+/// Whether `action`, a row or a submenu row, shows on `target`'s menu.
+fn is_action_visible(action: &ActionMeta, target: Target) -> bool {
+   if !action.has_visible {
+      return true;
+   }
+   let kind = target.kind();
+   match (action.owner, target) {
+      (Owner::Wasm { action: id, .. }, Target::Message { id: message, channel }) => {
+         shown(action.id, target, || {
+            phoenix_runtime::wasm_action_asked(id, &message_json(message, channel))
+         })
+      },
+      (Owner::Wasm { action: id, .. }, _) => {
+         shown(action.id, target, || {
+            phoenix_runtime::wasm_menu_asked(id, kind, target.id())
+         })
+      },
+      (Owner::Tab(_), _) => true,
+      (Owner::Js, Target::Message { id, channel }) => shown(action.id, target, || {
+         phoenix_runtime::try_engine().map(|engine| {
+            crate::js::ui::check_action_visible(&engine, action.id, id, channel)
+         })
+      }),
+      (Owner::Js, _) => shown(action.id, target, || {
+         phoenix_runtime::try_engine().map(|engine| {
+            crate::js::ui::check_menu_visible(&engine, action.id, kind, target.id())
+         })
+      }),
+   }
+}
+
 /// The actions registered for `target`'s menu, and the top-level ones it
 /// shows.
 fn menu_actions(target: Target) -> (Vec<ActionMeta>, Vec<ActionMeta>) {
@@ -1158,34 +1189,7 @@ fn menu_actions(target: Target) -> (Vec<ActionMeta>, Vec<ActionMeta>) {
    let visible = actions
       .iter()
       .filter(|action| action.parent.is_none())
-      .filter(|action| {
-         if !action.has_visible {
-            return true;
-         }
-         match (action.owner, target) {
-            (Owner::Wasm { action: id, .. }, Target::Message { id: message, channel }) => {
-               shown(action.id, target, || {
-                  phoenix_runtime::wasm_action_asked(id, &message_json(message, channel))
-               })
-            },
-            (Owner::Wasm { action: id, .. }, _) => {
-               shown(action.id, target, || {
-                  phoenix_runtime::wasm_menu_asked(id, kind, target.id())
-               })
-            },
-            (Owner::Tab(_), _) => true,
-            (Owner::Js, Target::Message { id, channel }) => shown(action.id, target, || {
-               phoenix_runtime::try_engine().map(|engine| {
-                  crate::js::ui::check_action_visible(&engine, action.id, id, channel)
-               })
-            }),
-            (Owner::Js, _) => shown(action.id, target, || {
-               phoenix_runtime::try_engine().map(|engine| {
-                  crate::js::ui::check_menu_visible(&engine, action.id, kind, target.id())
-               })
-            }),
-         }
-      })
+      .filter(|action| is_action_visible(action, target))
       .cloned()
       .collect();
    (actions, visible)
@@ -1226,7 +1230,7 @@ fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Targe
       } else {
          // Without one of Discord's submenus to copy, the children go flat.
          let mut inline: Vec<ActionMeta> = children.cloned().collect();
-         relabel(&mut inline, PendingSubmenu {
+         submenu_rows(&mut inline, PendingSubmenu {
             parent: action.id,
             target,
          });
@@ -1263,7 +1267,7 @@ fn append_item_rows(layout: &ItemMenu, vec: *mut RawMenuVec, target: Target) {
       if children.is_empty() {
          rows.push(action.clone());
       } else {
-         relabel(&mut children, PendingSubmenu {
+         submenu_rows(&mut children, PendingSubmenu {
             parent: action.id,
             target,
          });
@@ -1465,6 +1469,13 @@ fn submenu_item(
 static LABELS: LazyLock<Mutex<MenuCache<Vec<ChoiceSpec>>>> =
    LazyLock::new(|| Mutex::new(MenuCache::new()));
 
+/// A submenu's rows as they show: relabeled, then without those whose
+/// `visible` says no, so a relabel answer still lines up with every row.
+fn submenu_rows(children: &mut Vec<ActionMeta>, pending: PendingSubmenu) {
+   relabel(children, pending);
+   children.retain(|child| is_action_visible(child, pending.target));
+}
+
 /// Gives `children` the labels the plugin would write for the thing this menu
 /// is on, so a row can read "Unfavorite" rather than "Favorite".
 ///
@@ -1575,7 +1586,7 @@ unsafe extern "C" fn build_submenu(out: *mut RawMenuVec, data: *const u64) -> *m
                .collect()
          },
       );
-      relabel(&mut children, pending);
+      submenu_rows(&mut children, pending);
       for child in &children {
          if let Some(mut item) = action_item(syms, child, pending.target) {
             // SAFETY: `out` is the empty `Vec<MenuItem>` written above, grown
