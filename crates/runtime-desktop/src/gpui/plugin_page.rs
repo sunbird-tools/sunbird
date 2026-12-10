@@ -91,6 +91,19 @@ pub(super) fn refresh(name: &str) {
    crate::modal::force_redraw();
 }
 
+/// Shows the open plugin page again, since its plugin can define its settings
+/// anew while it is open.
+pub fn refresh_open() {
+   let open = PLUGIN_PAGE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .map(|(_, owner)| owner.clone());
+   if let Some(name) = open {
+      refresh(&name);
+   }
+}
+
 fn page_button(
    label: &str,
    primary: bool,

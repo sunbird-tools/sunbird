@@ -1061,6 +1061,7 @@ fn open() {
 }
 
 pub fn refresh() {
+   crate::gpui::plugin_page::refresh_open();
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Settings]);
    #[cfg(not(any(x86_desktop, target_os = "macos")))]

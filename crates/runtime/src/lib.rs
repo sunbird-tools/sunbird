@@ -106,6 +106,7 @@ pub use platform::{
    Rendered,
    SelectEntry,
    ShortcutSpec,
+   ShortcutWait,
    SliderMark,
    Space,
    TapModifiers,

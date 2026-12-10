@@ -87,7 +87,7 @@ static MAIN: Mutex<Option<(String, usize)>> = Mutex::new(None);
 /// Each client's user, which never changes: a client is one account's login.
 static USERS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Error {
    /// The runner is not located, or no client has been seen yet.
    Unavailable,
@@ -393,7 +393,7 @@ pub fn run(request: &str) -> Result<String, Error> {
 /// Plugins start before Discord has a client for the signed-in account.
 const CLIENT_WAIT: Duration = Duration::from_secs(30);
 
-fn wait_for_client() -> Option<usize> {
+pub fn wait_for_client() -> Option<usize> {
    RUNNER.get()?;
    let deadline = Instant::now() + CLIENT_WAIT;
    loop {

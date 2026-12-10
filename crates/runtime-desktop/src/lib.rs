@@ -90,6 +90,8 @@ mod spotify;
 mod staff;
 mod sticker;
 mod stream;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod stream_source;
 mod super_reactions;
 #[cfg(target_os = "linux")]
 mod titlebar;
@@ -530,6 +532,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("voice_join", || voice_join::install(&image, &ix));
    feature("stream", || stream::install(&image, &ix));
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   feature("stream_source", || stream_source::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("wheel", || wheel::install(&image, &ix));
    #[cfg(x86_desktop)]
@@ -800,22 +804,30 @@ impl Platform for Desktop {
    }
 
    fn command(&self, name: &str, request: &str) -> Result<String, DiscordError> {
-      client_commands::run(request).map_err(|err| {
-         match err {
-            client_commands::Error::Unavailable => DiscordError::NoCommands,
-            client_commands::Error::Pending => {
-               DiscordError::CommandPending {
-                  name: name.to_owned(),
-               }
+      if name == "start_stream" {
+         // A mistyped source or sound must not fall through to a plain start.
+         let asked = serde_json::from_str::<StreamRequest>(request).map_err(|err| {
+            DiscordError::Command {
+               name:    name.to_owned(),
+               message: format!("source or sound has the wrong type: {err}"),
+            }
+         })?;
+         match (asked.source, asked.sound) {
+            // Discord's own command always shares sound.
+            (Some(id), sound) => {
+               return start_stream_from(name, Some(&id), sound.unwrap_or(true));
             },
-            client_commands::Error::Reply => {
-               DiscordError::Command {
-                  name:    name.to_owned(),
-                  message: "the reply is not UTF-8".to_owned(),
-               }
-            },
+            // Keeps the running share's source, so only its sound changes.
+            (None, Some(sound)) => return start_stream_from(name, None, sound),
+            (None, None) => {},
          }
-      })
+      }
+      let reply = client_commands::run(request).map_err(|err| command_error(name, err))?;
+      #[cfg(all(windows, target_arch = "x86_64"))]
+      if name == "voice_state" {
+         return Ok(with_share(reply));
+      }
+      Ok(reply)
    }
 
    fn front_account(&self) -> FrontAccount {
@@ -952,6 +964,36 @@ impl Platform for Desktop {
 
    fn remove_shortcut(&self, id: u64) {
       shortcuts::release_wasm(id);
+   }
+
+   #[cfg(target_os = "windows")]
+   fn add_global_shortcut(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      shortcuts::global::hold(shortcuts::global::Holder::Wasm(id), shortcut).map_err(|refused| {
+         match refused {
+            shortcuts::global::Refused::UnknownKey => UiRefusal::NotFoundInThisBuild,
+            shortcuts::global::Refused::Unhooked => UiRefusal::Failed,
+         }
+      })
+   }
+
+   #[cfg(target_os = "windows")]
+   fn remove_global_shortcut(&self, id: u64) {
+      shortcuts::global::release(shortcuts::global::Holder::Wasm(id));
+   }
+
+   #[cfg(target_os = "windows")]
+   fn record_shortcut(
+      &self,
+      owner: &str,
+      timeout: std::time::Duration,
+   ) -> Result<phoenix_runtime::ShortcutWait, UiRefusal> {
+      let armed = shortcuts::global::arm(owner, timeout).map_err(|_| UiRefusal::Failed)?;
+      Ok(Box::new(move || armed.wait()))
+   }
+
+   #[cfg(target_os = "windows")]
+   fn cancel_shortcut_recording(&self, owner: &str) {
+      shortcuts::global::cancel(owner);
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {
@@ -2068,4 +2110,109 @@ fn command_route(body: &[u8]) -> remote::Reply {
       },
       Err(err) => remote::err("409 Conflict", &format!("{err:?}")),
    }
+}
+
+fn command_error(name: &str, err: client_commands::Error) -> DiscordError {
+   match err {
+      client_commands::Error::Unavailable => DiscordError::NoCommands,
+      client_commands::Error::Pending => {
+         DiscordError::CommandPending {
+            name: name.to_owned(),
+         }
+      },
+      client_commands::Error::Reply => {
+         DiscordError::Command {
+            name:    name.to_owned(),
+            message: "the reply is not UTF-8".to_owned(),
+         }
+      },
+   }
+}
+
+/// `start_stream`'s arguments past Discord's own (it takes none): `source` is
+/// the id of a screen, window or camera to share instead of the main screen,
+/// and `sound` alone changes the running share's sound and keeps its source.
+#[derive(serde::Deserialize)]
+struct StreamRequest {
+   source: Option<String>,
+   sound:  Option<bool>,
+}
+
+/// `voice_state`'s reply with `share`, the source and sound of the running
+/// share as Discord last started it, where the share start is hooked.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn with_share(reply: String) -> String {
+   #[derive(serde::Deserialize, serde::Serialize)]
+   struct Reply {
+      ok: Voice,
+   }
+   #[derive(serde::Deserialize, serde::Serialize)]
+   struct Voice {
+      streaming: bool,
+      #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+      share:     Option<Share>,
+      #[serde(flatten)]
+      rest:      serde_json::Map<String, serde_json::Value>,
+   }
+   #[derive(serde::Serialize)]
+   struct Share {
+      source: String,
+      sound:  bool,
+   }
+   let Ok(mut parsed) = serde_json::from_str::<Reply>(&reply) else {
+      return reply;
+   };
+   parsed.ok.share =
+      stream_source::shared(parsed.ok.streaming).map(|(source, sound)| Share { source, sound });
+   if parsed.ok.share.is_none() {
+      return reply;
+   }
+   serde_json::to_string(&parsed).unwrap_or(reply)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn start_stream_from(
+   name: &str,
+   source: Option<&str>,
+   sound: bool,
+) -> Result<String, DiscordError> {
+   let failed = |message: &str| {
+      DiscordError::Command {
+         name:    name.to_owned(),
+         message: message.to_owned(),
+      }
+   };
+   stream_source::start(source, sound).map_err(|err| {
+      match err {
+         stream_source::Error::NotHooked => {
+            failed("this Discord build's share start wasn't found, so source can't be picked")
+         },
+         stream_source::Error::UnknownSource => {
+            failed("source is not a screen-handle:, window: or camera: id")
+         },
+         stream_source::Error::NoShare => failed("no share is running, so sound needs a source"),
+         stream_source::Error::Command(err) => command_error(name, err),
+         stream_source::Error::Missed { stopped: true } => {
+            failed("Discord shared its own pick instead of source, and it was stopped")
+         },
+         stream_source::Error::Missed { stopped: false } => {
+            failed("Discord shared its own pick instead of source, and it couldn't be stopped")
+         },
+         stream_source::Error::Unconfirmed => {
+            failed("source couldn't be set, and Discord's reply didn't say what it shared")
+         },
+      }
+   })
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn start_stream_from(
+   name: &str,
+   _source: Option<&str>,
+   _sound: bool,
+) -> Result<String, DiscordError> {
+   Err(DiscordError::Command {
+      name:    name.to_owned(),
+      message: "picking a share's source or sound works only on Windows x86-64 so far".to_owned(),
+   })
 }

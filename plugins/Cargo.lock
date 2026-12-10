@@ -556,6 +556,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "shortcut-screenshare"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "show-me-your-name"
 version = "0.2.0"
 dependencies = [

@@ -51,6 +51,7 @@ members  = [
   "send-timestamps",
   "server-list-indicators",
   "session-notifier",
+  "shortcut-screenshare",
   "show-me-your-name",
   "show-timeout-duration",
   "silent-message-toggle",

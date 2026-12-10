@@ -105,7 +105,7 @@ struct Point {
 }
 
 #[repr(C)]
-struct Msg {
+pub struct Msg {
    hwnd:    *mut c_void,
    message: u32,
    wparam:  usize,
