@@ -52,6 +52,7 @@ enum Grant {
    Http,
    Messages,
    Native,
+   GatewaySend,
 }
 
 impl Grant {
@@ -64,10 +65,12 @@ impl Grant {
          "http" => Ok(Self::Http),
          "messages" => Ok(Self::Messages),
          "native" => Ok(Self::Native),
+         "gateway_send" => Ok(Self::GatewaySend),
          _ => {
             Err(syn::Error::new(
                ident.span(),
-               "not a grant: gateway, rewrite, discord_read, discord_write, http, messages, native",
+               "not a grant: gateway, rewrite, discord_read, discord_write, http, messages, \
+                native, gateway_send",
             ))
          },
       }
@@ -82,6 +85,7 @@ impl Grant {
          Self::Http => "with-http",
          Self::Messages => "with-messages",
          Self::Native => "with-native",
+         Self::GatewaySend => "with-gateway-send",
       }
    }
 }
@@ -108,6 +112,9 @@ struct Manifest {
    unlisted:    bool,
    #[serde(skip_serializing_if = "Option::is_none")]
    min_sunbird: Option<String>,
+   /// Offers a restart after its switch or settings change.
+   #[serde(skip_serializing_if = "std::ops::Not::not")]
+   restart:     bool,
 }
 
 struct Plugin {
@@ -155,13 +162,14 @@ impl Parse for Plugin {
             "warning" => manifest.warning = Some(input.parse::<LitStr>()?.value()),
             "enabled" => manifest.enabled = Some(input.parse::<LitBool>()?.value),
             "unlisted" => manifest.unlisted = input.parse::<LitBool>()?.value,
+            "restart" => manifest.restart = input.parse::<LitBool>()?.value,
             "tags" => tags = Some(input.parse::<syn::Path>()?),
             "settings" => settings = Some(input.parse::<Ident>()?),
             _ => {
                return Err(syn::Error::new(
                   key.span(),
                   "expected tags, settings, grants, description, version, author, enabled, \
-                   platform, warning, unlisted or min_sunbird",
+                   platform, warning, unlisted, restart or min_sunbird",
                ));
             },
          }
@@ -239,6 +247,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    let discord = has(|grant| matches!(grant, Grant::DiscordRead | Grant::DiscordWrite));
    let write = has(|grant| matches!(grant, Grant::DiscordWrite));
    let messages = has(|grant| matches!(grant, Grant::Messages));
+   let gateway_send = has(|grant| matches!(grant, Grant::GatewaySend));
 
    let handlers = quote!(exports::sunbird::plugin);
    let imports = quote!(sunbird::plugin);
@@ -472,6 +481,34 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "voice-join-handler",
+         grant:   None,
+         methods: &["voice_join_requested"],
+         items:   quote! {
+            /// The user picked voice channel `channel` to join, before Discord
+            /// connects. `Drop` cancels the join.
+            fn voice_join_requested(
+               _tag: Tag,
+               _channel: u64,
+            ) -> #handlers::voice_join_handler::Verdict {
+               #handlers::voice_join_handler::Verdict::Keep
+            }
+         },
+         forward: quote! {
+            impl #handlers::voice_join_handler::Guest for SunbirdExports {
+               fn on_voice_join_request(
+                  tag: u32,
+                  channel: u64,
+               ) -> #handlers::voice_join_handler::Verdict {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::voice_join_handler::Verdict::Keep;
+                  };
+                  <#ty as Plugin>::voice_join_requested(tag, channel)
+               }
+            }
+         },
+      },
+      Handler {
          export:  "account-handler",
          grant:   None,
          methods: &["account_switched"],
@@ -699,6 +736,36 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "gateway-send-handler",
+         grant:   Some(("gateway_send", gateway_send)),
+         methods: &["gateway_send"],
+         items:   quote! {
+            /// A frame the client is about to send, with an opcode
+            /// `gateway_send::intercept` hooked. `d` is its `d` as JSON. Desktop only.
+            fn gateway_send(
+               _tag: Tag,
+               _op: u32,
+               _d: String,
+            ) -> #handlers::gateway_send_handler::Verdict {
+               #handlers::gateway_send_handler::Verdict::Keep
+            }
+         },
+         forward: quote! {
+            impl #handlers::gateway_send_handler::Guest for SunbirdExports {
+               fn on_send(
+                  tag: u32,
+                  op: u32,
+                  d: String,
+               ) -> #handlers::gateway_send_handler::Verdict {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::gateway_send_handler::Verdict::Keep;
+                  };
+                  <#ty as Plugin>::gateway_send(tag, op, d)
+               }
+            }
+         },
+      },
+      Handler {
          export:  "discord-handler",
          grant:   Some(("discord_read", discord)),
          methods: &["discord_response"],
@@ -906,6 +973,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    }
    if gateway || discord {
       errors.push(quote!(#imports::entities::EditError));
+   }
+   if gateway_send {
+      errors.push(quote!(#imports::gateway_send::SendError));
    }
    let require_http = has(|grant| matches!(grant, Grant::Http)).then(|| {
       quote!(#imports::http::require_grant();)

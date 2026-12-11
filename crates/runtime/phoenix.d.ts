@@ -918,7 +918,7 @@ declare namespace Phoenix {
     /// Receives the frame's `d` payload; return a replacement payload, `false` to
     /// drop the frame, or nothing to pass the (possibly mutated) payload on.
     /// Identify (2) and Resume (6) carry credentials and cannot be hooked. Other opcodes need
-    /// `hooks`.
+    /// `gateway-send` (or `hooks`).
     onSend<Op extends keyof GatewaySendPayloads>(
       op: Op,
       handler: (payload: GatewaySendPayloads[Op]) => GatewaySendPayloads[Op] | false | void
@@ -967,6 +967,7 @@ declare namespace Phoenix {
   }
 
   type SettingSpec =
+    /// On or off. The plugin may assign it itself, which skips `onChange`.
     | (SpecBase & { type: "switch"; default?: boolean; onChange?(value: boolean): void })
     | (SpecBase & {
         type: "text";
@@ -1012,9 +1013,9 @@ declare namespace Phoenix {
         : never;
 
   type SettingValues<S> = {
-    readonly [K in keyof S as S[K] extends { type: "button" | "select" | "notice" } ? never : K]: SettingValue<S[K]>;
+    readonly [K in keyof S as S[K] extends { type: "button" | "select" | "switch" | "notice" } ? never : K]: SettingValue<S[K]>;
   } & {
-    -readonly [K in keyof S as S[K] extends { type: "select" } ? K : never]: SettingValue<S[K]>;
+    -readonly [K in keyof S as S[K] extends { type: "select" | "switch" } ? K : never]: SettingValue<S[K]>;
   };
 
   interface Settings {
@@ -1022,6 +1023,13 @@ declare namespace Phoenix {
     /// the user's current choice, so read it when needed instead of caching it. Text and number
     /// fields save when the keyboard's go key is pressed.
     define<const S extends Record<string, SettingSpec>>(schema: S): SettingValues<S>;
+    /// Offers to restart Discord once the user leaves Sunbird's settings, for a change that
+    /// applies only after a restart. A plugin whose every change does sets `restart` in its
+    /// manifest instead.
+    requestRestart(): void;
+    /// Takes back this plugin's restart request, as when a setting is flipped back before the
+    /// user leaves.
+    cancelRestart(): void;
   }
 
   interface Api {
@@ -1149,6 +1157,9 @@ declare namespace Phoenix {
     /// `2026.11.27`. Updates needing a newer loader wait, and such a copy fails
     /// to load, until Phoenix Unlock updates.
     minSunbird?: string;
+    /// Its switch and settings apply only after Discord restarts. Changing either offers a
+    /// restart when the user leaves Sunbird's settings.
+    restart?: true;
     permissions?: Permission[];
   }
 
@@ -1157,10 +1168,11 @@ declare namespace Phoenix {
   /// - `discord` any `phoenix.discord` request or interceptor, made as the user.
   /// - `http` `fetch` to any host, and images and links Discord draws from any host.
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
-  /// - `hooks` `bridge`, the raw view tree and `gateway.onSend`, plus everything above.
+  /// - `gateway-send` `gateway.onSend`, which changes or drops the frames the client sends.
+  /// - `hooks` `bridge` and the raw view tree, plus everything above.
   /// - `native` `phoenix.native`, which loads the plugin's own native library. Not implied by
   ///   `hooks`: the user accepts it in a warning dialog first, and until then `native` is missing.
-  type Permission = "gateway" | "discord" | "http" | "messages" | "hooks" | "native";
+  type Permission = "gateway" | "discord" | "http" | "messages" | "gateway-send" | "hooks" | "native";
 
   type Platform = "android" | "ios" | "windows" | "linux" | "macos";
   type PluginPlatform = "mobile" | "desktop" | Platform
@@ -1229,7 +1241,11 @@ declare namespace Phoenix {
     json<T = unknown>(): T | null;
   }
 
-  type RequestHookResult = false | { body: string | object } | void;
+  type RequestHookResult =
+    | false
+    | { body: string | object }
+    | { response: { status?: number; body?: string | object } }
+    | void;
 
   interface InterceptedResponse {
     readonly method: string;
@@ -1254,7 +1270,8 @@ declare namespace Phoenix {
     authorize(options: AuthorizeOptions): Promise<string>;
     /// Intercepts outgoing Discord API calls matching `filter` (evaluated in Rust so non-matching
     /// calls never enter JS). Return `false` to drop the request, `{ body }` to replace its body,
-    /// or nothing to pass it through unchanged. Dropping a message send or edit marks it failed.
+    /// `{ response: { status, body } }` to answer it without sending it (mobile drops it), or
+    /// nothing to pass it through unchanged. Dropping a message send or edit marks it failed.
     /// On desktop the result may be a Promise: the request waits for it (without holding a
     /// thread) up to 60s and is dropped after that, and the client's later messages queue behind
     /// it. Mobile sends the request on unchanged while a Promise is pending.
@@ -1437,6 +1454,8 @@ declare namespace Phoenix {
 
   /// Text a `render` returns: plain, colored (32-bit ARGB), or nothing. Under a message's content,
   /// `tint` also colors the message's author and text (32-bit ARGB); `text` may then be empty.
+  /// `textColor` (32-bit ARGB) mixes into the message's body text color alone, its alpha the
+  /// share, on Desktop Phoenix; `tint` wins over it.
   /// `icons` are drawn in place of `text` where the client can draw them (member and header
   /// decorations), and `text` shows everywhere else. With `markup`, a message accessory's `text`
   /// is Discord markup (mentions, emojis, `<t:...>` timestamps and markdown) drawn like a message
@@ -1444,7 +1463,14 @@ declare namespace Phoenix {
   /// and runtimes without it show the text as it is.
   type Rendered =
     | string
-    | { text?: string; color?: number; tint?: number; icons?: RenderedIcon[]; markup?: boolean }
+    | {
+        text?: string;
+        color?: number;
+        tint?: number;
+        textColor?: number;
+        icons?: RenderedIcon[];
+        markup?: boolean;
+      }
     | null
     | undefined
     | false;

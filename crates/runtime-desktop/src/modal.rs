@@ -481,6 +481,9 @@ type OverlayRenderFn = unsafe extern "C" fn(
 /// context last.
 static OVERLAY_ARGS: AtomicUsize = AtomicUsize::new(5);
 
+/// The main window's scope when the hooked render serves other windows too.
+static OVERLAY_SCOPE: OnceLock<phoenix_sigs::locate::modal::Scope> = OnceLock::new();
+
 type VecPushAnyFn = unsafe extern "C" fn(*mut RawVecAny, *mut RawAnyElement);
 
 type ModalNewFn = unsafe extern "C" fn(*mut RawModal, *const SharedString) -> *mut RawModal;
@@ -506,6 +509,8 @@ struct RawArcStr {
 type ArcDropSlowFn = unsafe extern "C" fn(*mut RawArcStr);
 /// `FieldState::set_value(&mut self, value: &String, window, cx)`.
 type SetValueFn = unsafe extern "C" fn(*mut c_void, *const RawString, *mut c_void, *mut RawContext);
+/// `FieldState::set_value(&mut self, value, cx)`, from 101056.
+type SetValueWindowlessFn = unsafe extern "C" fn(*mut c_void, *const RawString, *mut RawContext);
 /// `FieldState::set_value(&mut self, data, len, window, cx)`, where the build
 /// passes the `&String`'s data and length instead.
 type SetValuePromotedFn =
@@ -515,6 +520,7 @@ type SetValuePromotedFn =
 #[derive(Clone, Copy)]
 enum SetValue {
    Borrowed(SetValueFn),
+   Windowless(SetValueWindowlessFn),
    Promoted(SetValuePromotedFn),
 }
 /// `App::update_entity` behind `dyn FnMut(&mut dyn Any, &mut App)`: the
@@ -929,6 +935,11 @@ impl Drop for ActiveGuard {
    fn drop(&mut self) {
       MODAL_OPEN.store(self.0.is_visible(), Ordering::Release);
    }
+}
+
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub fn is_open() -> bool {
+   MODAL_OPEN.load(Ordering::Acquire)
 }
 
 fn active_modal() -> ActiveGuard {
@@ -2270,6 +2281,11 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
                      ValueArg::Borrowed => {
                         SetValue::Borrowed(std::mem::transmute::<usize, SetValueFn>(tf.set_value))
                      },
+                     ValueArg::Windowless => {
+                        SetValue::Windowless(std::mem::transmute::<usize, SetValueWindowlessFn>(
+                           tf.set_value,
+                        ))
+                     },
                      ValueArg::Promoted => {
                         SetValue::Promoted(std::mem::transmute::<usize, SetValuePromotedFn>(
                            tf.set_value,
@@ -2323,6 +2339,9 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       return;
    }
    OVERLAY_ARGS.store(args, Ordering::Release);
+   if let Some(scope) = found.overlay_scope {
+      let _ = OVERLAY_SCOPE.set(scope);
+   }
    // SAFETY: runs from `prepare` before Discord threads execute;
    // `overlay_render_detour` forwards every argument of
    // `Workspace::render_overlays`'s sret ABI returning `Vec<AnyElement>` (via
@@ -2523,6 +2542,7 @@ unsafe extern "C" fn set_value_trampoline(
             SetValue::Borrowed(set_value) => {
                set_value(field, env.value, env.window, &raw mut ctx);
             },
+            SetValue::Windowless(set_value) => set_value(field, env.value, &raw mut ctx),
             SetValue::Promoted(set_value) => {
                let value = &*env.value;
                set_value(field, value.ptr, value.len, env.window, &raw mut ctx);
@@ -2743,6 +2763,13 @@ unsafe extern "C" fn overlay_render_detour(
    a11: usize,
 ) -> *mut RawVecAny {
    let all = [sret as usize, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11];
+   if let Some(scope) = OVERLAY_SCOPE.get()
+      && all.get(scope.arg).is_some_and(|arg| arg.to_le_bytes()[0] != scope.value)
+      && let Some(orig) = ORIG_OVERLAY_RENDER.get().copied()
+   {
+      // SAFETY: another window's overlays, forwarded to Discord unchanged.
+      return unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
+   }
    let args = OVERLAY_ARGS.load(Ordering::Acquire);
    let window = ptr::with_exposed_provenance_mut::<c_void>(all[args - 2]);
    let cx = ptr::with_exposed_provenance_mut::<c_void>(all[args - 1]);
@@ -2953,6 +2980,10 @@ const WHITE_SPACE_NOWRAP: u8 = 1;
 const FLEX_NOWRAP: u8 = 0;
 const FLEX_WRAP: u8 = 1;
 const OVERFLOW_SCROLL: u8 = 3;
+/// Room above a slider for its value bubble. With a label row above it, the
+/// bubble rose 15px past a modal body's top edge (measured on Windows), so
+/// this clears that with a few pixels to spare.
+const SLIDER_BUBBLE_ROOM: f32 = 20.0;
 const POSITION_ABSOLUTE: u8 = 1;
 const DISPLAY_FLEX: u8 = 1;
 const ALIGN_CENTER: u8 = 4;
@@ -3841,8 +3872,17 @@ impl Tree<'_> {
          .collect::<Vec<_>>();
       // SAFETY: `entity` is a live `Entity<SliderState>` handle.
       let mut element = unsafe { gpui::hosted::slider(&id, (&raw const entity).cast(), &marks) }?;
+      // The value bubble draws about 40px above the thumb, outside the
+      // slider's box, and a modal's body clips it when the slider is its
+      // first row. Labeled marks hide the bubble, so those need no room.
+      let bubble = !marks.iter().any(|(_, label)| label.is_some());
       let mut wrap = gpui::raw_div()?;
-      gpui::style_div(&mut wrap, |s| s.length(s.at.size[0], W_FULL));
+      gpui::style_div(&mut wrap, |s| {
+         s.length(s.at.size[0], W_FULL);
+         if bubble {
+            s.length(s.at.padding[0], gpui_px(SLIDER_BUBBLE_ROOM));
+         }
+      });
       gpui::push_any(&mut wrap, &mut element).then_some(wrap)
    }
 

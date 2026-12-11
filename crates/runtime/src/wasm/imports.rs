@@ -65,7 +65,12 @@ use crate::{
       Authorization,
       RequestAction,
    },
-   gateway::Owner,
+   gateway::{
+      Owner,
+      SendAction,
+      SendHandler,
+      WasmSend,
+   },
    permissions::{
       Links,
       Permission,
@@ -81,6 +86,7 @@ use crate::{
       actions,
       bindings::{
          exports::sunbird::plugin::{
+            gateway_send_handler::Verdict as FrameVerdict,
             messages_handler::Verdict as SendVerdict,
             rewrite_handler::Verdict,
             ui_handler::Event as UiEvent,
@@ -89,6 +95,7 @@ use crate::{
             discord,
             discord_write,
             gateway,
+            gateway_send,
             host,
             http,
             log as guest_log,
@@ -470,6 +477,14 @@ pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
 }
 
 impl settings::Host for Guest {
+   fn request_restart(&mut self) {
+      crate::request_restart(&self.plugin.name);
+   }
+
+   fn cancel_restart(&mut self) {
+      crate::cancel_restart(&self.plugin.name);
+   }
+
    fn define(&mut self, specs: Vec<settings::Spec>) {
       *lock(&self.plugin.specs) = specs;
       self.sync_holds();
@@ -1057,6 +1072,82 @@ pub fn on_send(text: String, channel: Option<&str>) -> Option<String> {
    Some(current)
 }
 
+pub struct GatewaySendHook {
+   id: u64,
+}
+
+impl Drop for GatewaySendHook {
+   fn drop(&mut self) {
+      crate::gateway::unregister_send_hook(self.id);
+   }
+}
+
+impl gateway_send::Host for Guest {
+   fn intercept(
+      &mut self,
+      tag: u32,
+      op: u32,
+   ) -> wasmtime::Result<Result<Resource<GatewaySendHook>, gateway_send::SendError>> {
+      let handler = SendHandler::Wasm {
+         session: self.session.clone(),
+         tag,
+      };
+      let Some(id) = crate::gateway::register_send_hook(&self.plugin.name, op, handler) else {
+         return Ok(Err(gateway_send::SendError::Refused));
+      };
+      Ok(Ok(self.table.push(GatewaySendHook { id })?))
+   }
+}
+
+impl gateway_send::HostSendHook for Guest {
+   fn drop(&mut self, hook: Resource<GatewaySendHook>) -> wasmtime::Result<()> {
+      self.table.delete(hook)?;
+      Ok(())
+   }
+}
+
+/// Runs the wasm send hooks `hooks` in turn on `frame`, a gateway frame with
+/// opcode `op` the client is about to send, each on the `d` the ones before it
+/// left. A gone, busy or trapped store keeps the frame.
+#[must_use]
+pub(crate) fn intercept_gateway_send(hooks: &[WasmSend], op: u32, frame: &str) -> SendAction {
+   let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(frame) else {
+      return SendAction::Pass;
+   };
+   let mut changed = false;
+   for hook in hooks {
+      let Some(session) = hook.session.upgrade() else {
+         continue;
+      };
+      if !crate::gateway::send_hook_registered(hook.id) {
+         continue;
+      }
+      let d = fields.get("d").map_or("null", |d| d.get()).to_owned();
+      let verdict = session.blocking(async |accessor, exports| {
+         let Some(handler) = exports.gateway_send.as_ref() else {
+            return Ok(FrameVerdict::Keep);
+         };
+         handler.call_on_send(accessor, hook.tag, op, d).await
+      });
+      match verdict {
+         Some(FrameVerdict::Drop) => return SendAction::Drop,
+         Some(FrameVerdict::Replace(d)) => {
+            let Ok(d) = RawValue::from_string(d) else {
+               log::warn!("[{}] a gateway send hook's `d` is not JSON, frame kept", hook.plugin);
+               continue;
+            };
+            changed |= fields.get("d").is_none_or(|current| current.get() != d.get());
+            fields.insert("d".to_owned(), d);
+         },
+         Some(FrameVerdict::Keep) | None => {},
+      }
+   }
+   if !changed {
+      return SendAction::Pass;
+   }
+   serde_json::to_string(&fields).map_or(SendAction::Pass, SendAction::Replace)
+}
+
 /// Paths whose bodies carry passwords, MFA codes and tokens.
 fn private(path: &str) -> bool {
    ["/auth/", "/oauth2/"]
@@ -1234,12 +1325,43 @@ async fn api(
    })
 }
 
+impl From<crate::favorites::FavoritesError> for discord::FavoritesError {
+   fn from(err: crate::favorites::FavoritesError) -> Self {
+      match err {
+         crate::favorites::FavoritesError::NoSession => Self::NoSessionYet,
+         crate::favorites::FavoritesError::Network => Self::Network,
+         crate::favorites::FavoritesError::Unreadable => Self::Unreadable,
+      }
+   }
+}
+
 impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
    async fn get(
       accessor: &Accessor<T, Self>,
       path: String,
    ) -> Result<discord::Response, discord::RequestError> {
       api(&owner(accessor), "GET", path, None).await
+   }
+
+   async fn favorite_gifs(
+      accessor: &Accessor<T, Self>,
+   ) -> Result<Vec<discord::FavoriteGif>, discord::FavoritesError> {
+      off_thread(&owner(accessor), || {
+         let gifs = crate::favorites::favorite_gifs()?;
+         Ok(gifs
+            .into_iter()
+            .map(|gif| {
+               discord::FavoriteGif {
+                  url:    gif.url,
+                  src:    gif.src,
+                  width:  gif.width,
+                  height: gif.height,
+               }
+            })
+            .collect())
+      })
+      .await
+      .ok_or(discord::FavoritesError::Network)?
    }
 }
 
@@ -1587,6 +1709,22 @@ impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
       .await
       .ok_or("no thread")?
    }
+
+   async fn find_message(accessor: &Accessor<T, Self>, id: u64) -> Option<Resource<Entity>> {
+      let drawn = crate::platform()
+         .and_then(|platform| platform.drawn_message(id))
+         .and_then(|json| serde_json::from_str::<Json>(&json).ok());
+      let message = if let Some(message) = drawn {
+         message
+      } else {
+         let files = crate::state()?.files_dir();
+         off_thread(&owner(accessor), move || crate::store::message(&files, id))
+            .await
+            .flatten()?
+      };
+      let root = Lease::new(&Doc::shared(message), false).root();
+      accessor.with(|mut access| access.get().table.push(root).ok())
+   }
 }
 
 impl http::Host for Guest {
@@ -1677,6 +1815,8 @@ impl<T: Send> native::HostWithStore<T> for HasSelf<Guest> {
 struct Mount {
    session: Weak<Session>,
    tag:     u32,
+   /// The plugin and slot of a button in a mount slot.
+   placed:  Option<(String, MountSlot)>,
 }
 
 static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
@@ -1689,6 +1829,7 @@ pub enum Mounted {
    Button(u64),
    Shortcut(u64),
    DoubleTap(u64),
+   VoiceJoin(u64),
    Page(u64),
    FolderIcon(u64),
 }
@@ -1715,6 +1856,7 @@ impl Drop for Mounted {
             }
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
+         Self::VoiceJoin(id) => actions::remove_voice_join(id),
          Self::Page(id) => pages::close(id),
          Self::FolderIcon(id) => {
             if let Some(platform) = crate::platform() {
@@ -1965,6 +2107,7 @@ impl Guest {
          mounts.insert(button, Mount {
             session: self.session.clone(),
             tag,
+            placed: None,
          });
       }
       for button in &before {
@@ -2353,7 +2496,8 @@ impl ui::Host for Guest {
       node.mounted = Some(id);
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
-         tag:    node.tag,
+         tag:     node.tag,
+         placed:  Some((self.plugin.name.clone(), slot)),
       });
       drop(node);
       self
@@ -2402,6 +2546,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         placed: None,
       });
       self
          .table
@@ -2423,6 +2568,18 @@ impl ui::Host for Guest {
       self
          .table
          .push(Mounted::DoubleTap(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn hook_voice_join_requests(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
+      if !self.voice_handler {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      actions::add_voice_join(id, self.session.clone(), tag)?;
+      self
+         .table
+         .push(Mounted::VoiceJoin(id))
          .map_err(|_| ui::UiError::Failed)
    }
 
@@ -2603,6 +2760,27 @@ pub(crate) fn place_here() -> Place {
 /// Sends a press to the plugin that mounted the button with platform id `id`.
 pub fn pressed(id: u64) {
    send_mounted(id, None, UiEvent::Press);
+}
+
+/// The slots `plugin` has a button in.
+#[must_use]
+pub fn slots(plugin: &str) -> Vec<MountSlot> {
+   lock(&MOUNTS)
+      .values()
+      .filter_map(|mount| mount.placed.as_ref())
+      .filter(|(owner, _)| owner == plugin)
+      .map(|&(_, slot)| slot)
+      .collect()
+}
+
+/// Presses the button `plugin` has in `slot`, and whether it has one.
+#[must_use]
+pub fn press_slot(plugin: &str, slot: MountSlot) -> bool {
+   let id = lock(&MOUNTS).iter().find_map(|(&id, mount)| {
+      let (owner, placed) = mount.placed.as_ref()?;
+      (owner == plugin && *placed == slot).then_some(id)
+   });
+   id.inspect(|&id| pressed(id)).is_some()
 }
 
 /// A press on the dropdown row of button `id` sending `toggled` to `tag`.

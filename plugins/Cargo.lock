@@ -76,6 +76,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "canary"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "clear-urls"
 version = "0.4.0"
 dependencies = [
@@ -113,6 +120,13 @@ dependencies = [
 [[package]]
 name = "disable-call-idle"
 version = "0.2.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "double-click-voice-channel"
+version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -180,6 +194,13 @@ dependencies = [
 
 [[package]]
 name = "gif-paste"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "gif-shuffle"
 version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
@@ -432,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "read-all"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -535,6 +556,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "show-me-your-name"
+version = "0.2.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "show-timeout-duration"
 version = "0.2.0"
 dependencies = [
@@ -571,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -580,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "proc-macro2",
  "quote",

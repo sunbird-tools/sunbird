@@ -9,7 +9,9 @@
 //! back to Stable always works and never downgrades Discord.
 //!
 //! A prerelease start compares the installed Discord with prerelease's pin
-//! too, and asks once per pin in a banner that stays until closed.
+//! too. With updates on and a Discord Sunbird can stage, it downloads the pin
+//! by itself (the launcher keeps the loader it has until then), and otherwise
+//! asks once per pin in a banner that stays until closed.
 
 use std::{
    sync::{
@@ -63,10 +65,10 @@ pub enum Updater {
       expect(dead_code, reason = "only Windows and Linux stage Discord builds")
    )]
    Unmanaged,
-   /// Discord's own updater (macOS).
+   /// Discord's own updater (macOS, and Windows channel installs).
    #[cfg_attr(
-      not(any(target_os = "macos", test)),
-      expect(dead_code, reason = "only macOS leaves Discord to its own updater")
+      not(any(target_os = "macos", windows, test)),
+      expect(dead_code, reason = "Linux never leaves Discord to its own updater")
    )]
    Discord,
 }
@@ -175,6 +177,10 @@ fn update_first(updater: Updater, version: &str) -> String {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn updater() -> Updater {
+   #[cfg(windows)]
+   if crate::discord_update::channel_install() {
+      return Updater::Discord;
+   }
    if crate::discord_update::can_download() {
       Updater::Sunbird
    } else {
@@ -554,7 +560,14 @@ pub fn check_on_start() {
             installed.as_deref().unwrap_or("?"),
             pin.version
          );
-         if discord_pins::once_per_pin(PROMPTED, &pin.version) {
+         // The launcher keeps the loader it has until this build is staged,
+         // as on stable.
+         if updater() == Updater::Sunbird
+            && !is_staged(&pin.version)
+            && crate::config::load().auto_update
+         {
+            download_on_start(pin);
+         } else if discord_pins::once_per_pin(PROMPTED, &pin.version) {
             show(older_notice(&pin, installed.as_deref().unwrap_or("?")));
          }
       },
@@ -657,6 +670,14 @@ fn download_for_start(pin: Pin) {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn download_for_start(_pin: Pin) {}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn download_on_start(pin: Pin) {
+   crate::discord_prompt::fetch(crate::discord_update::Distro::pinned(pin, None));
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn download_on_start(_pin: Pin) {}
 
 #[cfg(any(windows, target_os = "linux"))]
 fn restart_for_discord() {

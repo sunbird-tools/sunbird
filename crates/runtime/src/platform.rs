@@ -11,6 +11,10 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+use serde::{
+   Deserialize,
+   Serialize,
+};
 use rquickjs::{
    Ctx,
    Object,
@@ -41,7 +45,8 @@ use crate::{
 };
 
 /// Where a wasm plugin's button goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum MountSlot {
    ComposerActions,
    /// The account row at the foot of the channel list, ahead of Mute.
@@ -122,7 +127,7 @@ pub enum UiRefusal {
 }
 
 /// A switch that stays on while any plugin holds it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tweak {
    HideFriendRequestCount,
    HideMessageRequestCount,
@@ -212,6 +217,9 @@ pub enum Decoration {
    MessageContent,
    /// After a message's timestamp, by message id.
    MessageHeader,
+   /// A message's body text, which a decorator's tint mixes into, by message
+   /// id.
+   MessageText,
    /// After a name in the member and DM lists, by user id.
    MemberName,
    /// After the author's name in message headers, by user id.
@@ -744,6 +752,12 @@ pub trait Platform: Sync {
       FrontAccount::Untracked
    }
 
+   /// The OS and CPU plugins are matched against, as `std::env::consts`
+   /// names them.
+   fn host(&self) -> (&'static str, &'static str) {
+      (std::env::consts::OS, std::env::consts::ARCH)
+   }
+
    /// Keeps the platform's own JS state in `ctx`'s userdata.
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()>;
 
@@ -939,6 +953,12 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Turns voice channel join interception on or off. On, each user-initiated
+   /// join reaches [`crate::wasm_voice_join`].
+   fn voice_joins(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Whether wasm plugins take `picker`'s presses, through
    /// [`crate::wasm_emoji_pick`] and [`crate::wasm_sticker_pick`].
    fn pickers(&self, _picker: Picker, _on: bool) {}
@@ -979,6 +999,12 @@ pub trait Platform: Sync {
    /// What a native library's `query` asks the platform, like a locator's
    /// result as JSON. `None` for what the platform doesn't know.
    fn native_query(&self, _what: &str) -> Option<String> {
+      None
+   }
+
+   /// Message `id` as JSON, as the client last drew it, for messages its
+   /// cache never stored. `None` sends `stores.find-message` to the cache.
+   fn drawn_message(&self, _id: u64) -> Option<Arc<str>> {
       None
    }
 

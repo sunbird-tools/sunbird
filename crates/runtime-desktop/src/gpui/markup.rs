@@ -54,6 +54,9 @@ const LINE_PX: f32 = 22.0;
 /// Emojis in a line of text, and alone in a message.
 const EMOJI_PX: f32 = 22.0;
 const JUMBO_PX: f32 = 48.0;
+/// Markup under a message, like an older version of it, is drawn this much
+/// smaller than the message itself so the two read apart.
+const UNDER: f32 = 0.875;
 
 /// How one run of text is drawn.
 #[derive(Clone, Copy)]
@@ -92,9 +95,10 @@ impl Look {
       self
    }
 
-   fn apply(&self, s: &Style) {
-      s.length(s.at.font_size, gpui_px(self.px));
-      s.length(s.at.line_height, gpui_px(self.line));
+   /// Styles `s` with sizes encoded by `size`.
+   fn apply(&self, s: &Style, size: impl Fn(f32) -> u64) {
+      s.length(s.at.font_size, size(self.px));
+      s.length(s.at.line_height, size(self.line));
       s.hsla(s.at.text_color, self.color);
       if let (Some(field), Some(weight)) = (s.at.font_weight, self.weight) {
          s.float(field, weight);
@@ -170,6 +174,12 @@ pub(super) fn draw(
 }
 
 impl Painter<'_> {
+   /// `px` of message-sized markup encoded at the size it is drawn under a
+   /// message.
+   fn size(&self, px: f32) -> u64 {
+      (self.b.size)(px * UNDER)
+   }
+
    fn quote_bar(&self) -> RawDiv {
       let mut bar = self.b.v_stack(2.0);
       let quote = self.palette.quote;
@@ -334,7 +344,9 @@ impl Painter<'_> {
                   let shown = emoji
                      .url(if jumbo { 96 } else { 48 })
                      .filter(|_| !matches!(spoiler, Some((_, false))))
-                     .and_then(|url| super::image_any(&url, px, px, 0.0));
+                     .and_then(|url| {
+                        super::image_sized(&url, self.size(px), self.size(px), super::gpui_px(0.0))
+                     });
                   match shown {
                      Some(mut image) => {
                         let mut holder = b.raw_div();
@@ -424,7 +436,7 @@ impl Painter<'_> {
       let str_into_any = b.sym.str_into_any?;
       let mut div = b.raw_div();
       b.style_div(&mut div, |s| {
-         look.apply(s);
+         look.apply(s, |px| self.size(px));
          if !wrap {
             s.float(s.at.flex_shrink, 0.0);
             s.set(s.at.white_space, WHITE_SPACE_NOWRAP);

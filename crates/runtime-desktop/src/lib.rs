@@ -52,6 +52,8 @@ mod health;
 mod holds;
 mod icons;
 mod js;
+#[cfg(target_os = "macos")]
+mod krisp;
 mod located;
 mod looks;
 pub mod mana_theme;
@@ -95,9 +97,14 @@ mod toolbar;
 mod user_link;
 mod user_panel;
 #[cfg(windows)]
+#[path = "../../inject/src/channel.rs"]
+mod channel;
+#[cfg(windows)]
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
 mod views;
+#[cfg(any(x86_desktop, arm64_desktop))]
+mod voice_join;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 
 use std::{
@@ -520,6 +527,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("sticker", || sticker::install(&image, &ix));
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("gif_paste", || gif_paste::install(&image, &ix));
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   feature("voice_join", || voice_join::install(&image, &ix));
    feature("stream", || stream::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("wheel", || wheel::install(&image, &ix));
@@ -534,6 +543,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
    feature("window_frames", || frames::install(&ix));
    feature("os_redraw", || Os::install(&image, &ix));
+   #[cfg(target_os = "macos")]
+   feature("krisp", || krisp::install(&image));
    #[cfg(target_os = "linux")]
    feature("shortcuts", shortcuts::linux::install);
    let walked = located::get("registry::gateway", || {
@@ -1142,6 +1153,22 @@ impl Platform for Desktop {
       Ok(())
    }
 
+   fn voice_joins(&self, on: bool) -> Result<(), UiRefusal> {
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      {
+         if on && !voice_join::ready() {
+            return Err(UiRefusal::NotFoundInThisBuild);
+         }
+         voice_join::set_wasm_active(on);
+         Ok(())
+      }
+      #[cfg(not(any(x86_desktop, arm64_desktop)))]
+      {
+         let _ = on;
+         Err(UiRefusal::NotOnThisPlatform)
+      }
+   }
+
    fn command_added(
       &self,
       command: &phoenix_runtime::WasmCommand,
@@ -1211,6 +1238,10 @@ impl Platform for Desktop {
 
    fn restart(&self) -> Result<(), LookError> {
       recovery::restart().map_err(LookError::Failed)
+   }
+
+   fn drawn_message(&self, id: u64) -> Option<Arc<str>> {
+      rows::json(id)
    }
 
    fn native_query(&self, what: &str) -> Option<String> {
@@ -1715,7 +1746,8 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
    match decoration {
       Decoration::MessageContent
       | Decoration::MessageHeader
-      | Decoration::MessageContentMarkup => accessories::redecorate(id),
+      | Decoration::MessageContentMarkup
+      | Decoration::MessageText => accessories::redecorate(id),
       Decoration::ServerTooltip => server_tooltip::redecorate(id),
       Decoration::ProfileSection => {},
       Decoration::MemberName
@@ -1981,6 +2013,10 @@ fn install_update(
       return Ok(ready);
    }
    if !loader_is_installed(version) {
+      // The new loader runs with the Discord its release pins, which the
+      // restart installs together with it.
+      #[cfg(any(windows, target_os = "linux"))]
+      discord_update::stage_for_loader(&|step| slot.step(step))?;
       slot.step(format!("Downloading Sunbird {version}..."));
       recovery::install_loader(version, update)?;
       *INSTALLED_UPDATE

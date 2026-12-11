@@ -159,6 +159,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
    match row.start {
       Some(start) => hook_start(image, start),
+      // The start slot locator reads only Win64 setters.
+      None if matches!(phoenix_hook::x86::Abi::of(image), phoenix_hook::x86::Abi::SysV) => {
+         log::info!("desktop channels: leading decorations draw before the name on System V");
+      },
       None => {
          log::warn!("desktop channels: no start slot, leading decorations draw before the name");
       },

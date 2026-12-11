@@ -151,7 +151,10 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       Decoration::MemberName => Some(Target::Member),
       Decoration::AuthorName => Some(Target::Author),
       Decoration::ProfileSection => Some(Target::Profile),
-      Decoration::ChannelStart | Decoration::ChannelEnd | Decoration::ServerTooltip => None,
+      Decoration::ChannelStart
+      | Decoration::ChannelEnd
+      | Decoration::ServerTooltip
+      | Decoration::MessageText => None,
    }
 }
 
@@ -275,7 +278,8 @@ pub fn mount_button(
    let target = match slot {
       MountSlot::ComposerActions => Target::Composer,
       MountSlot::HeaderActions => Target::Header,
-      MountSlot::ServerList | MountSlot::AccountActions | MountSlot::GifPicker => {
+      MountSlot::GifPicker => Target::GifPicker,
+      MountSlot::ServerList | MountSlot::AccountActions => {
          return Err(UiRefusal::NotOnThisPlatform);
       },
    };

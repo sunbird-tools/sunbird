@@ -101,6 +101,8 @@ pub mod video;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
+pub mod voice_join;
+#[cfg(desktop_locators)]
 pub mod titlebar;
 #[cfg(desktop_locators)]
 pub mod tokio;
@@ -595,7 +597,14 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "composer buttons",
       families: DESKTOP,
-      run:      |ix| composer::composer_buttons(ix).map(|func| format!("{func:#x}")),
+      run:      |ix| {
+         let bar = composer::composer_buttons(ix)?;
+         let emoji = composer::composer_emoji(ix, bar)?;
+         Ok(emoji.map_or_else(
+            || format!("{bar:#x}"),
+            |emoji| format!("{bar:#x}, emoji button {emoji:#x}"),
+         ))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -627,6 +636,19 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "header text",
+      families: DESKTOP,
+      run:      |ix| {
+         if !redraw_desktop(ix) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         header::message_header(ix)
+            .and_then(|found| header::node_text(ix, &found))
+            .map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "composer gift",
       families: DESKTOP,
       run:      |ix| composer::composer_gift(ix).map(|patch| format!("{patch:x?}")),
@@ -647,6 +669,7 @@ pub const LOCATORS: &[Locator] = &[
                found.set_value,
                match found.set_value_arg {
                   fields::ValueArg::Borrowed => "",
+                  fields::ValueArg::Windowless => " (no window)",
                   fields::ValueArg::Promoted => " (data, len)",
                },
                found.layout,
@@ -725,6 +748,18 @@ pub const LOCATORS: &[Locator] = &[
       name:     "gif send",
       families: DESKTOP,
       run:      |ix| gif_picker::gif_send(ix).and_then(|func| hookable(ix, func)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice join",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = voice_join::voice_join(ix)?;
+         for &join in &found.joins {
+            hookable(ix, join)?;
+         }
+         Ok(format!("{found:x?}"))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -820,7 +855,15 @@ pub const LOCATORS: &[Locator] = &[
             Ok("arm64 not supported yet".to_owned())
          } else {
             let item = menu::message_context_menu(ix)?.layout.size;
-            menu::target_menus(ix, item).map(|menus| format!("{menus:x?}"))
+            // The runtime hooks whichever menus it finds, but a new build
+            // that loses one should still miss here.
+            let menus = menu::target_menus(ix, item)?;
+            for (what, menu) in
+               [("person", &menus.user), ("channel", &menus.channel), ("server", &menus.guild)]
+            {
+               menu.as_ref().map_err(|err| format!("{what} menu: {err}"))?;
+            }
+            Ok(format!("{menus:x?}"))
          }
       },
    },
@@ -934,9 +977,42 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "video HTTP source check",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Elf
+            && matches!(ix.isa, crate::index::Isa::X86_64 { win64: false })
+         {
+            video::http_source_check(ix).map(|patch| format!("{patch:x?}"))
+         } else {
+            Ok("not a Linux x86-64 build".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "member row",
       families: DESKTOP,
       run:      |ix| rows::member_row(ix).map(|row| format!("{row:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member node row",
+      families: DESKTOP,
+      run:      |ix| {
+         match rows::member_row(ix)? {
+            rows::MemberRow {
+               func,
+               name: rows::MemberName::Calls { .. },
+               ..
+            } => rows::node_row(ix, func).map(|row| format!("{row:x?}")),
+            rows::MemberRow {
+               name: rows::MemberName::Builder { .. },
+               ..
+            } => Ok("rows are nodes".to_owned()),
+            _ => Ok("not located on arm64".to_owned()),
+         }
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -1045,6 +1121,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "selection copy",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            selectable::copy_selection(ix).map(|copy| format!("{copy:#x}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "GPUI shortcuts",
       families: DESKTOP,
       run:      |ix| {
@@ -1105,7 +1193,14 @@ pub const LOCATORS: &[Locator] = &[
          settings::settings_visibility(ix).map(|guards| {
             guards
                .iter()
-               .map(|guard| format!("{:#x} (imm8 {:#x})", guard.cmp, guard.imm8()))
+               .map(|guard| {
+                  format!(
+                     "{:#x} (imm8 {:#x}, page {})",
+                     guard.cmp,
+                     guard.imm8(),
+                     guard.page()
+                  )
+               })
                .collect::<Vec<_>>()
                .join(", ")
          })
@@ -1253,10 +1348,14 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          mana_theme::mana_theme(ix).and_then(|found| {
             Ok(format!(
-               "set_global {}, pool {:#x}, sync {:#x}, drop {:#x}, size {:#x}, get_mut {:#x}, \
-                colors {:#x}, {:x?}",
+               "set_global {}, pool {:#x}, pool_set {}, sync {:#x}, drop {:#x}, size {:#x}, \
+                get_mut {:#x}, colors {:#x}, {:x?}",
                hookable(ix, found.set_global)?,
                found.sync_pool,
+               match found.pool_set {
+                  Some(pool_set) => hookable(ix, pool_set)?,
+                  None => "none".to_owned(),
+               },
                found.sync_theme,
                found.drop_in_place,
                found.size,
@@ -1273,13 +1372,19 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          mana_theme::scene_draw(ix).and_then(|found| {
+            let entry = if found.entry == found.draw {
+               "draw".to_owned()
+            } else {
+               hookable(ix, found.entry)?
+            };
+            let offset =
+               |at: Option<usize>| at.map_or_else(|| "off".to_owned(), |at| format!("+{at:#x}"));
             Ok(format!(
-               "draw {}, quads +{:#x}, shadows {}",
+               "draw {}, entry {entry}, quads +{:#x}, shadows {}, clips {}",
                hookable(ix, found.draw)?,
                found.quads,
-               found
-                  .shadows
-                  .map_or_else(|| "off".to_owned(), |at| format!("+{at:#x}"))
+               offset(found.shadows),
+               offset(found.clips),
             ))
          })
       },
@@ -1415,8 +1520,9 @@ pub const LOCATORS: &[Locator] = &[
          let found = counts::pending_counts(ix)?;
          let badges = found
             .badges
-            .iter()
-            .map(|&badge| hookable(ix, badge))
+            .funcs()
+            .into_iter()
+            .map(|badge| hookable(ix, badge))
             .collect::<Found<Vec<String>>>()?;
          Ok(format!(
             "badges {}, friend requests {}, message requests {:#x}",
@@ -1748,9 +1854,12 @@ pub fn windows_restart_script(image: &Image<'_>) -> Found<usize> {
    )
 }
 
-/// The `ClientAccessGate` read the runtime makes answer "no gate". The
-/// blocked page calls the `signed_in && access(..) != 2` stub, whose first
-/// call is the read, and then the read itself.
+/// The `ClientAccessGate` read the runtime makes answer "no gate".
+///
+/// The blocked page calls the `signed_in && access(..) != 2` stub, whose first
+/// call is the read, and then the read itself. Builds since 2.0.101334 inline
+/// the stub's `!= 2` test into the page, leaving the read as the call whose
+/// result the page compares with 2; [`gate_read_by_cmp`] catches that form.
 pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    const STUB: usize = 64;
 
@@ -1768,7 +1877,52 @@ pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
       })
       .collect::<Vec<Func<'ix>>>();
 
+   crate::one("access gate read", &reads).or_else(|_| gate_read_by_cmp(ix, &page))
+}
+
+/// The gate read where the `access(..) != 2` test is inlined into the page:
+/// the page's own call whose returned value the next `cmp` tests against 2. The
+/// read answers the gate enum in the return register, which x86-64 compares
+/// directly (`cmp al, 2`); arm64 first masks it into another register (`and w,
+/// w0, #0xff`), so [`zero_extend`] follows that register into the `cmp`.
+fn gate_read_by_cmp<'ix>(ix: &'ix Index<'ix>, page: &Func<'ix>) -> Found<Func<'ix>> {
+   let ret = ix.isa.ret();
+   let steps = page.steps();
+   let mut reads = steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         let Op::Call(target) = step.op else {
+            return None;
+         };
+         let next = steps.get(at + 1)?;
+         let tested = match zero_extend(next) {
+            Some((dst, src)) if src == ret => {
+               matches!(steps.get(at + 2)?.op, Op::Cmp { reg, value: 2 } if reg == dst)
+            },
+            _ => matches!(next.op, Op::Cmp { reg, value: 2 } if reg == ret),
+         };
+         tested.then(|| ix.func(target).ok()).flatten()
+      })
+      .collect::<Vec<Func<'ix>>>();
+   reads.sort_unstable_by_key(|func| func.start);
+   reads.dedup_by_key(|func| func.start);
+
    crate::one("access gate read", &reads)
+}
+
+/// `(dst, src)` of an arm64 `and wd, wn, #0xff`, the byte zero-extension the
+/// compiler puts between the gate read and the `cmp`. x86-64 compares the
+/// return register directly, so this matches arm64 only.
+fn zero_extend(step: &Step) -> Option<(Reg, Reg)> {
+   let Native::Arm64(Insn::Other(word)) = step.native else {
+      return None;
+   };
+   // AND (immediate), 32-bit, N=0 immr=0 imms=7: the `#0xff` byte mask.
+   if word & 0xFFFF_FC00 != 0x1200_1C00 {
+      return None;
+   }
+   Some((u8::try_from(word & 0x1F).ok()?, u8::try_from((word >> 5) & 0x1F).ok()?))
 }
 
 /// `mov w0, #2; ret`, the access read answering "no gate".
