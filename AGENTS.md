@@ -29,6 +29,7 @@ Read this file before changing code. Every fact here cost someone hours to learn
 | `crates/runtime-mobile` | Mobile runtime for Android and iOS. iOS has no installer or native staff hook (`socket.rs` sets the flag in READY), and uses Foundation HTTP plus a bundled SQLite. |
 | `crates/runtime-mobile/src/bridge/` | Sinks every guest/host frame passes, returning `Action::{Pass, Drop, Replace}`. `jni.rs` patches the JNI table on `GuestHost.invoke`/`applyOps` and rebinds `nativeDispatch`; `ios.rs` swaps the dispatch slot in the guest's vtable and the call slot in the host callbacks' vtable. |
 | `crates/runtime-mobile/src/settings/` | Mobile Phoenix Unlock settings pages built from UI ops. |
+| `crates/runtime-mobile/src/themes/` | Mobile themes: Phoenix's four const color tables repointed at heap copies at startup (`tables.rs`), and the theme painted into them. |
 | `crates/runtime-mobile/src/patches/` | UI patch targets, slash commands, profile tabs, and emoji picker. |
 | `crates/runtime-mobile/src/discord.rs` | Plugin requests to Discord through Phoenix's own `Networking` module. |
 | `crates/runtime-mobile/src/host.rs` | Phoenix's host call, event, and field numbers, read at startup from the installed APK's dex name table or the host's Swift name table on iOS (`host::send` and `host::ask` call host modules). |

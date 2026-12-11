@@ -1247,6 +1247,7 @@ dependencies = [
  "phoenix-hook",
  "phoenix-runtime",
  "phoenix-sigs",
+ "phoenix-themes",
  "phoenix-ui-mobile",
  "phoenix-wire",
  "rquickjs",
