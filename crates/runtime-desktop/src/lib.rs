@@ -120,7 +120,10 @@ use std::{
       Mutex,
       PoisonError,
    },
-   time::Duration,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phoenix_hook::image::Image;
@@ -1313,6 +1316,10 @@ impl Platform for Desktop {
       // SAFETY: every registry handler takes the store state first, and this
       // runs inside one.
       unsafe { staff::apply(store) };
+   }
+
+   fn deliver(&self, event: &str, data: &str, expires: Instant) {
+      gateway_send::inject_raw(event, data, expires);
    }
 
    fn started(&self, _first_run: bool, _plugins: &[String]) {
