@@ -446,7 +446,7 @@ impl Host {
    fn store_bundled(&self, bytes: &[u8]) -> Source {
       let dir = self.cache.join("bundled");
       let path = dir.join(format!("{}.wasm", crate::hex(&sha2::Sha256::digest(bytes))));
-      if path.exists()
+      if std::fs::read(&path).is_ok_and(|existing| existing == bytes)
          || (std::fs::create_dir_all(&dir).is_ok() && crate::atomic_file::replace(&path, bytes).is_ok())
       {
          Source::File(path)
@@ -817,12 +817,22 @@ impl Host {
    /// Compiles plugin `plugin` and boots it under `token`.
    fn restart(&'static self, plugin: &Arc<Plugin>, token: u64) {
       let name = &plugin.shared.name;
-      let bytes = match plugin.source.read() {
-         Ok(bytes) => bytes,
-         Err(err) => {
-            plugin.fail_start(token, format!("could not read plugin: {err}"));
+      let bytes = {
+         let _guard = crate::initial_plugins::file_lock();
+         let active = matches!(
+            *lock(&plugin.state),
+            Lifecycle::Starting { token: now, .. } if now == token
+         );
+         if !active {
             return;
-         },
+         }
+         match plugin.source.read() {
+            Ok(bytes) => bytes,
+            Err(err) => {
+               plugin.fail_start(token, format!("could not read plugin: {err}"));
+               return;
+            },
+         }
       };
       let linked = self.link(name, &bytes).and_then(|(pre, grants)| {
          // A plugin loaded while off took its grants from its import names,
@@ -853,8 +863,12 @@ impl Host {
       lock(&self.bundled).get(name).cloned()?.to_arc()
    }
 
-   pub fn restore_bundled(&'static self, name: &str, choices: Choices) -> Option<Result<bool, WasmError>> {
+   pub fn restore_bundled(&'static self, name: &str, choices_path: &Path) -> Option<Result<bool, WasmError>> {
       let source = lock(&self.bundled).get(name).cloned()?;
+      let choices = match choices(choices_path, name) {
+         Ok(choices) => choices,
+         Err(err) => return Some(Err(err)),
+      };
       let bytes = match source.read() {
          Ok(bytes) => bytes,
          Err(err) => {

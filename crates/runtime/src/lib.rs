@@ -954,6 +954,10 @@ fn save_wasm_locked(name: &str, bytes: &[u8]) -> Result<(), Error> {
    let choices = wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?;
    std::fs::create_dir_all(&dir).map_err(io_error(&dir))?;
    atomic_file::replace(&pending, bytes).map_err(io_error(&pending))?;
+   if let Err(err) = std::fs::rename(&pending, &file) {
+      let _ = std::fs::remove_file(&pending);
+      return Err(io_error(&file)(err));
+   }
    // Unloading the JS copy forgets every hook registered under its name, so
    // it goes before the component's `init` registers its own.
    if let Some(mut engine) = engine() {
@@ -961,14 +965,13 @@ fn save_wasm_locked(name: &str, bytes: &[u8]) -> Result<(), Error> {
    }
    host.load_checked(
       name,
-      wasm::Source::File(file.clone()),
+      wasm::Source::File(file),
       bytes,
       choices,
       checked,
       state.storage_path(name),
    );
    plugins_changed();
-   std::fs::rename(&pending, &file).map_err(io_error(&file))?;
    let js = dir.join(format!("{name}.js"));
    if js.exists() {
       std::fs::remove_file(&js).map_err(io_error(&js))?;
@@ -1071,8 +1074,7 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       std::fs::remove_file(&file).map_err(io_error(&file))?;
       repos::record(name, None);
       host.unload(name);
-      let choices = wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?;
-      let Some(restored) = host.restore_bundled(name, choices) else {
+      let Some(restored) = host.restore_bundled(name, &state.choices_path()) else {
          return Ok(Uninstalled::Removed);
       };
       restored.map_err(Error::Wasm)?;
