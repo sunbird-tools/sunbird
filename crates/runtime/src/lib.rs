@@ -569,7 +569,7 @@ pub fn hex(bytes: &[u8]) -> String {
 #[must_use]
 pub fn code_crc(name: &str) -> Option<u32> {
    if let Some(host) = wasm_owner(name) {
-      return host.code(name).map(|code| crc32fast::hash(&code));
+      return host.code_crc(name);
    }
    source(name).map(|source| crc32fast::hash(source.as_bytes()))
 }
@@ -578,7 +578,7 @@ pub fn code_crc(name: &str) -> Option<u32> {
 #[must_use]
 pub fn code_sha256(name: &str) -> Option<String> {
    if let Some(host) = wasm_owner(name) {
-      return host.code(name).map(|code| repos::sha256(&code));
+      return host.code_sha256(name);
    }
    source(name).map(|source| repos::sha256(source.as_bytes()))
 }
@@ -919,7 +919,7 @@ fn add(
    if bytes.starts_with(WASM_MAGIC) {
       {
          let replaced = installer::Replaced::of(previous.as_ref(), wasm::version_of(&bytes));
-         save_wasm(&name, bytes)?;
+         save_wasm(&name, &bytes)?;
          repos::record(&name, repo);
          return Ok(installer::Installed { name, replaced });
       }
@@ -938,28 +938,35 @@ fn add(
 
 /// Loads a wasm component as plugin `name` and writes it to
 /// `home/plugins/<name>.wasm`, replacing a JS plugin of the same name.
-pub fn save_wasm(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+pub fn save_wasm(name: &str, bytes: &[u8]) -> Result<(), Error> {
    let _guard = initial_plugins::file_lock();
    save_wasm_locked(name, bytes)
 }
 
-fn save_wasm_locked(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+fn save_wasm_locked(name: &str, bytes: &[u8]) -> Result<(), Error> {
    let state = STATE.get().ok_or(Error::NotStarted)?;
    let host = wasm::host().ok_or(Error::Wasm(wasm::WasmError::NotStarted))?;
    let dir = state.plugins_dir();
    let file = dir.join(format!("{name}.wasm"));
    let pending = dir.join(format!(".{name}.pending"));
    // A copy this host can't run leaves the running one in place.
-   let checked = host.check(name, &bytes).map_err(Error::Wasm)?;
+   let checked = host.check(name, bytes).map_err(Error::Wasm)?;
    let choices = wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?;
    std::fs::create_dir_all(&dir).map_err(io_error(&dir))?;
-   atomic_file::replace(&pending, &bytes).map_err(io_error(&pending))?;
+   atomic_file::replace(&pending, bytes).map_err(io_error(&pending))?;
    // Unloading the JS copy forgets every hook registered under its name, so
    // it goes before the component's `init` registers its own.
    if let Some(mut engine) = engine() {
       engine.hand_over(name);
    }
-   host.load_checked(name, bytes, choices, checked, state.storage_path(name));
+   host.load_checked(
+      name,
+      wasm::Source::File(file.clone()),
+      bytes,
+      choices,
+      checked,
+      state.storage_path(name),
+   );
    plugins_changed();
    std::fs::rename(&pending, &file).map_err(io_error(&file))?;
    let js = dir.join(format!("{name}.js"));
@@ -1064,13 +1071,11 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       std::fs::remove_file(&file).map_err(io_error(&file))?;
       repos::record(name, None);
       host.unload(name);
-      let Some(bundled) = host.bundled(name) else {
+      let choices = wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?;
+      let Some(restored) = host.restore_bundled(name, choices) else {
          return Ok(Uninstalled::Removed);
       };
-      let choices = wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?;
-      host
-         .load(name, bundled.to_vec(), choices)
-         .map_err(Error::Wasm)?;
+      restored.map_err(Error::Wasm)?;
       return Ok(Uninstalled::RestoredBundled);
    }
    let file = state.plugins_dir().join(format!("{name}.js"));

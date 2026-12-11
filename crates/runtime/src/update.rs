@@ -1099,7 +1099,7 @@ fn install_update(
    crate::native::pin(name);
    match fetched {
       Fetched::Js(source) => crate::save_source_locked(name, source, true),
-      Fetched::Wasm(bytes) => crate::save_wasm_locked(name, bytes),
+      Fetched::Wasm(bytes) => crate::save_wasm_locked(name, &bytes),
    }
    .map_err(|err| err.to_string())?;
    Ok(Outcome::Installed)
