@@ -111,6 +111,23 @@ const fn identifier_char(ch: char) -> bool {
       || (!ch.is_ascii() && !ch.is_whitespace() && ch != '\u{feff}')
 }
 
+fn colored_runs<K: PartialEq>(
+   source: &str,
+   token: impl Fn(usize) -> (K, usize),
+) -> Vec<(K, &str)> {
+   let mut runs: Vec<(K, &str)> = Vec::new();
+   let mut at = 0;
+   while at < source.len() {
+      let (kind, end) = token(at);
+      match runs.last_mut() {
+         Some((previous, text)) if *previous == kind => *text = &source[at - text.len()..end],
+         _ => runs.push((kind, &source[at..end])),
+      }
+      at = end;
+   }
+   runs
+}
+
 /// Splits JavaScript `source` into colored runs that together are all of it.
 // ponytail: no regex literals or template `${}` nesting; both read as strings
 // or plain text, which only miscolors, never drops text.
@@ -118,10 +135,8 @@ const fn identifier_char(ch: char) -> bool {
 pub fn js(source: &str) -> Vec<(Kind, &str)> {
    let bytes = source.as_bytes();
    let len = bytes.len();
-   let mut runs: Vec<(Kind, usize, usize)> = Vec::new();
-   let mut at = 0;
-   while at < len {
-      let start = at;
+   colored_runs(source, |start| {
+      let mut at = start;
       let byte = bytes[at];
       let next = bytes.get(at + 1).copied();
       let kind = match byte {
@@ -181,15 +196,8 @@ pub fn js(source: &str) -> Vec<(Kind, &str)> {
             Kind::Plain
          },
       };
-      match runs.last_mut() {
-         Some(last) if last.0 == kind && last.2 == start => last.2 = at,
-         _ => runs.push((kind, start, at)),
-      }
-   }
-   runs
-      .into_iter()
-      .map(|(kind, start, end)| (kind, &source[start..end]))
-      .collect()
+      (kind, at)
+   })
 }
 
 /// Splits JSON `source` into colored runs distinguishing object keys, string
@@ -198,10 +206,8 @@ pub fn js(source: &str) -> Vec<(Kind, &str)> {
 pub fn json(source: &str) -> Vec<(JsonKind, &str)> {
    let bytes = source.as_bytes();
    let len = bytes.len();
-   let mut runs: Vec<(JsonKind, usize, usize)> = Vec::new();
-   let mut at = 0;
-   while at < len {
-      let start = at;
+   colored_runs(source, |start| {
+      let mut at = start;
       let byte = bytes[at];
       let kind = match byte {
          b'"' => {
@@ -273,15 +279,8 @@ pub fn json(source: &str) -> Vec<(JsonKind, &str)> {
             JsonKind::Plain
          },
       };
-      match runs.last_mut() {
-         Some(last) if last.0 == kind && last.2 == start => last.2 = at,
-         _ => runs.push((kind, start, at)),
-      }
-   }
-   runs
-      .into_iter()
-      .map(|(kind, start, end)| (kind, &source[start..end]))
-      .collect()
+      (kind, at)
+   })
 }
 
 /// Returns true if `text` looks like JSON (starts with `{` or `[` after
