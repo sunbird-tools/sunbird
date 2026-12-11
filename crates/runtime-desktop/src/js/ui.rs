@@ -2332,6 +2332,155 @@ pub fn run_shortcut(engine: &Engine, shortcut: &Shortcut) {
    });
 }
 
+/// `phoenix.ui.addGlobalShortcut`: runs `run` when a key is pressed in any app,
+/// which still gets it.
+#[cfg(windows)]
+fn add_global_shortcut<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_GLOBAL: AtomicU64 = AtomicU64::new(1);
+
+   let key = options.get::<_, String>("key")?.to_lowercase();
+   if key.is_empty() || key.len() > 32 {
+      return Err(Exception::throw_type(
+         ctx,
+         "a global shortcut needs a key name",
+      ));
+   }
+   let flag = |name: &str| -> rquickjs::Result<bool> {
+      Ok(options.get::<_, Option<bool>>(name)?.unwrap_or(false))
+   };
+   let shortcut = Shortcut {
+      key:   key.into(),
+      ctrl:  flag("ctrl")?,
+      shift: flag("shift")?,
+      alt:   flag("alt")?,
+   };
+   let run = options.get::<_, Function<'js>>("run")?;
+   // A promise job of an unloaded plugin can still get here.
+   if granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let id = NEXT_GLOBAL.fetch_add(1, Ordering::Relaxed);
+   // Made before the shortcut is held, so a failure here leaves nothing held.
+   let remover = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      let mut held = registry.global_shortcuts.borrow_mut();
+      let before = held.len();
+      held.retain(|(existing, ..)| *existing != id);
+      if held.len() != before {
+         shortcuts::global::release(shortcuts::global::Holder::Js(id));
+      }
+   })?;
+   match shortcuts::global::hold(shortcuts::global::Holder::Js(id), shortcut) {
+      Ok(()) => {},
+      Err(shortcuts::global::Refused::UnknownKey) => {
+         return Err(Exception::throw_type(
+            ctx,
+            "no key press is named so: use a letter, digit, f1 to f24, numpad0 to numpad9, a \
+             named key or a punctuation character",
+         ));
+      },
+      Err(shortcuts::global::Refused::Unhooked) => {
+         return Err(Exception::throw_message(
+            ctx,
+            "Windows refused the keyboard hook global shortcuts need",
+         ));
+      },
+   }
+   registry
+      .global_shortcuts
+      .borrow_mut()
+      .push((id, plugin.to_owned(), run));
+   Ok(remover)
+}
+
+/// `phoenix.ui.addGlobalShortcut` where there is no global key hook yet.
+#[cfg(not(windows))]
+fn add_global_shortcut<'js>(
+   ctx: &Ctx<'js>,
+   _plugin: &str,
+   _options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   noop_handle(ctx)
+}
+
+/// `phoenix.ui.recordShortcut`: the next key pressed in any app with its
+/// modifiers, which no app sees, or null for Escape, 30 seconds passing, the
+/// plugin unloading, or a platform without global shortcuts.
+fn record_shortcut<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<rquickjs::Promise<'js>> {
+   // Armed here, on the engine's thread, so an unload that comes after can
+   // cancel it, and one that came before leaves nothing to arm.
+   #[cfg(windows)]
+   if granted(ctx, plugin).is_some() {
+      let armed = shortcuts::global::arm(plugin, Duration::from_secs(30)).map_err(|_| {
+         Exception::throw_message(ctx, "Windows refused the keyboard hook recording needs")
+      })?;
+      return in_background(ctx, plugin, move || {
+         Settlement::Json(Ok(armed.wait().map(|shortcut| {
+            serde_json::json!({
+               "key": &*shortcut.key,
+               "ctrl": shortcut.ctrl,
+               "shift": shortcut.shift,
+               "alt": shortcut.alt,
+            })
+            .to_string()
+         })))
+      });
+   }
+   #[cfg(not(windows))]
+   let _ = plugin;
+   // Nothing waits for a key, so it settles now, with no thread.
+   let (promise, resolve, _) = ctx.promise()?;
+   resolve.call::<_, ()>((rquickjs::Null,))?;
+   Ok(promise)
+}
+
+/// Runs the `phoenix.ui.addGlobalShortcut` handler `id`.
+#[cfg(windows)]
+pub fn run_global_shortcut(engine: &Engine, id: u64) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let handler = registry
+         .global_shortcuts
+         .borrow()
+         .iter()
+         .find(|(held, ..)| *held == id)
+         .map(|(_, plugin, run)| (plugin.clone(), run.clone()));
+      drop(registry);
+      if let Some((plugin, run)) = handler
+         && let Err(err) = run.call::<_, Value<'_>>(()).catch(&ctx)
+      {
+         log::error!("[{plugin}] global shortcut: {err}");
+      }
+   });
+}
+
+/// Lets go of the global shortcuts `plugin` added, and ends its recording.
+#[cfg(windows)]
+pub fn unload_global_shortcuts(registry: &Desktop<'_>, plugin: &str) {
+   shortcuts::global::cancel(plugin);
+   registry
+      .global_shortcuts
+      .borrow_mut()
+      .retain(|(id, owner, _)| {
+         let held = owner == plugin;
+         if held {
+            shortcuts::global::release(shortcuts::global::Holder::Js(*id));
+         }
+         !held
+      });
+}
+
 /// `phoenix.ui.onEvent`. Desktop sends `rowDoubleTap`, on message rows.
 fn on_event<'js>(
    ctx: &Ctx<'js>,
@@ -2718,6 +2867,20 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "addShortcut",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          add_shortcut(&ctx, &shortcut_owner, &options)
+      })?,
+   )?;
+   let global_owner = plugin.to_owned();
+   ui.set(
+      "addGlobalShortcut",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_global_shortcut(&ctx, &global_owner, &options)
+      })?,
+   )?;
+   let record_owner = plugin.to_owned();
+   ui.set(
+      "recordShortcut",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+         record_shortcut(&ctx, &record_owner)
       })?,
    )?;
    let event_owner = plugin.to_owned();

@@ -1293,7 +1293,16 @@ declare namespace Phoenix {
     /// resolves to the command's result: `command("list_guilds")`, `command("get_pending_reply",
     /// { channel_id })`. Names and argument names are libdiscord's (`"hello"` lists them). Desktop
     /// only; elsewhere, and for commands that wait on the network, it rejects with why. Many
-    /// commands act as the account (send, delete, ban), so treat it like `post`.
+    /// commands act as the account (send, delete, ban), so treat it like `post`. On Windows x86-64
+    /// `start_stream` also takes `{ source }`, the id of what to share instead of the main screen:
+    /// a screen from `voice_screens`, `camera:` and a `video_input` id from `voice_devices`, or
+    /// `window:` and a window handle in decimal. During a share it switches to that source.
+    /// `{ sound }` turns the share's sound on or off, also during a share, and is on when left out.
+    /// `{ sound }` without `source` changes only the running share's sound and keeps its source,
+    /// however it started, and rejects when no share runs. With neither, it starts the share
+    /// Discord would. There `voice_state` can also have `share: { source, sound }` while the account
+    /// streams: what the share captures, as Discord last started it. It is left out when Sunbird
+    /// can't hook this Discord build's share start, so check for it before reading it.
     command<T = unknown>(name: string, args?: Record<string, unknown>): Promise<T>;
     request(path: string, init?: FetchInit): Promise<FetchResponse>;
     get(path: string, init?: FetchInit): Promise<FetchResponse>;
@@ -1794,6 +1803,22 @@ declare namespace Phoenix {
       alt?: boolean;
       run(): void;
     }): Remover;
+    /// Runs `run` when the key is pressed in any app, also in a fullscreen game, with or without
+    /// modifiers. The focused app still gets the key. Key names are letters, digits, `f1` to
+    /// `f24`, `numpad0` to `numpad9`, `numpad+` and the like, `space`, `enter`, arrows and other
+    /// named keys, or the character the user's layout types, and any other name throws. Windows
+    /// only; elsewhere the handle does nothing.
+    addGlobalShortcut?(options: {
+      key: string;
+      ctrl?: boolean;
+      shift?: boolean;
+      alt?: boolean;
+      run(): void;
+    }): Remover;
+    /// Waits for the next key the user presses in any app, with its modifiers, which no app
+    /// sees, for a setting that records a global shortcut. Null for Escape, after 30 seconds,
+    /// or off Windows.
+    recordShortcut?(): Promise<{ key: string; ctrl: boolean; shift: boolean; alt: boolean } | null>;
     /// Observes or intercepts any Phoenix view event (e.g. `"rowDoubleTap"`, `"press"`),
     /// filtered by event name in Rust. With `intercept: true`, return `false` to pass the event
     /// back to Phoenix; any other return consumes it.

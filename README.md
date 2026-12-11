@@ -77,6 +77,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`no-reply-mention`](plugins/no-reply-mention) | Stops your replies from pinging the person you reply to |
 | [`quick-delete`](plugins/quick-delete) | Adds a message action that deletes your message without asking to confirm |
 | [`send-timestamps`](plugins/send-timestamps) | Turns a time you send in backticks into a Discord timestamp |
+| [`shortcut-screenshare`](plugins/shortcut-screenshare) | Starts, stops and switches a screen share of a display, a camera or the running game from global shortcuts (Windows x86-64) |
 | [`silent-message-toggle`](plugins/silent-message-toggle) | Sends messages without notifying anyone, always or when they start with a prefix |
 | [`silent-typing`](plugins/silent-typing) | Prevents Discord from sending typing indicators |
 | [`spoiler-mode`](plugins/spoiler-mode) | Adds a toggle to automatically spoiler everything you send |

@@ -25,6 +25,7 @@ pub use app::{
    Channel,
    Draft,
    Event,
+   Keys,
    Message,
    Method,
    Panel,
@@ -39,7 +40,9 @@ pub use app::{
 };
 pub use discord::{
    Device,
+   Game,
    Reply,
+   Stream,
 };
 pub use probe::{
    Report,

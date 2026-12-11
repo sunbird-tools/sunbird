@@ -8,6 +8,7 @@ use std::{
    path::Path,
    str::FromStr,
    sync::Arc,
+   time::Duration,
 };
 
 use phoenix_hook::image::Image;
@@ -117,6 +118,9 @@ pub struct PanelSpec {
    pub progress: Option<ProgressSpec>,
    pub buttons:  Vec<PanelButtonSpec>,
 }
+
+/// The wait for the shortcut [`Platform::record_shortcut`] started recording.
+pub type ShortcutWait = Box<dyn FnOnce() -> Option<ShortcutSpec> + Send>;
 
 /// Why the platform could not do what a wasm plugin asked.
 #[derive(Clone, Copy, Debug)]
@@ -293,7 +297,8 @@ pub struct WasmDecorator {
    pub title:      String,
 }
 
-/// A GPUI key name held with Ctrl or Alt.
+/// A GPUI key name held with Ctrl or Alt, or for a global shortcut a key name
+/// from the platform's global key hook, held with any modifiers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutSpec {
    pub key:   Arc<str>,
@@ -890,6 +895,30 @@ pub trait Platform: Sync {
    }
 
    fn remove_shortcut(&self, _id: u64) {}
+
+   /// Like [`Self::add_shortcut`] for wasm shortcut `id`, but in any app and
+   /// also without Ctrl or Alt, and the focused app still gets the key.
+   fn add_global_shortcut(&self, _id: u64, _shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_global_shortcut(&self, _id: u64) {}
+
+   /// Starts taking the next key pressed with its modifiers in any app, which
+   /// no app sees, as a shortcut for plugin `owner` to hold, for `timeout`.
+   /// Returns the wait for it, which may run on another thread: `None` for
+   /// Escape, the time running out, or [`Self::cancel_shortcut_recording`].
+   /// Dropping the wait unrun ends the recording.
+   fn record_shortcut(
+      &self,
+      _owner: &str,
+      _timeout: Duration,
+   ) -> Result<ShortcutWait, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Ends the recording plugin `owner` started, which then takes no key.
+   fn cancel_shortcut_recording(&self, _owner: &str) {}
 
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {

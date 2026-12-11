@@ -140,6 +140,254 @@ fn worker() -> &'static mpsc::Sender<Shortcut> {
    })
 }
 
+/// Plugin shortcuts that fire in any app, and a recording in progress, on a
+/// keyboard hook that stays set only while either is.
+#[cfg(windows)]
+pub mod global {
+   use std::{
+      sync::{
+         Mutex,
+         MutexGuard,
+         PoisonError,
+         atomic::{
+            AtomicU64,
+            Ordering,
+         },
+         mpsc,
+      },
+      time::{
+         Duration,
+         Instant,
+      },
+   };
+
+   use phoenix_runtime::ShortcutSpec as Shortcut;
+   use phoenix_ui_desktop::global_keys::{
+      self,
+      Press,
+      Unhooked,
+   };
+
+   /// Who a press goes to: a wasm shortcut or a `phoenix.ui.addGlobalShortcut`
+   /// handler, by id.
+   #[derive(Clone, Copy, PartialEq, Eq)]
+   pub enum Holder {
+      Wasm(u64),
+      Js(u64),
+   }
+
+   static HELD: Mutex<Vec<(Holder, Shortcut)>> = Mutex::new(Vec::new());
+   /// Where the next press goes while a recording waits for it.
+   static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
+   static WORKER: Mutex<Option<mpsc::SyncSender<Vec<Holder>>>> = Mutex::new(None);
+   /// Presses waiting on a busy worker. Later ones are dropped rather than
+   /// run long after the user moved on.
+   const QUEUED: usize = 8;
+
+   struct Recording {
+      id:       u64,
+      /// The plugin that started it, whose unload ends it.
+      owner:    String,
+      /// When it stops taking keys, checked by the hook itself so a key
+      /// pressed after its wait timed out reaches the app.
+      deadline: Instant,
+      sender:   mpsc::Sender<Option<Shortcut>>,
+   }
+
+   /// Why a shortcut can't be held.
+   pub enum Refused {
+      /// No key press is ever named so.
+      UnknownKey,
+      Unhooked,
+   }
+
+   fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+      mutex.lock().unwrap_or_else(PoisonError::into_inner)
+   }
+
+   pub fn hold(holder: Holder, shortcut: Shortcut) -> Result<(), Refused> {
+      if !global_keys::is_key_name(&shortcut.key) {
+         return Err(Refused::UnknownKey);
+      }
+      lock(&HELD).push((holder, shortcut));
+      watch().map_err(|Unhooked| {
+         release(holder);
+         Refused::Unhooked
+      })
+   }
+
+   pub fn release(holder: Holder) {
+      lock(&HELD).retain(|(held, _)| *held != holder);
+      // Taking the hook down can't fail.
+      let _ = watch();
+   }
+
+   /// A recording [`arm`] started, which [`Armed::wait`] waits on. Dropping
+   /// it ends the recording.
+   pub struct Armed {
+      id:       u64,
+      deadline: Instant,
+      receiver: mpsc::Receiver<Option<Shortcut>>,
+   }
+
+   /// Takes the next key pressed with its modifiers in any app for `owner`,
+   /// which no app sees, for `timeout` or until the [`Armed`] it returns is
+   /// dropped, [`cancel`] ends it or a later recording takes over.
+   pub fn arm(owner: &str, timeout: Duration) -> Result<Armed, Unhooked> {
+      static NEXT: AtomicU64 = AtomicU64::new(0);
+      let id = NEXT.fetch_add(1, Ordering::Relaxed);
+      let deadline = Instant::now() + timeout;
+      let (sender, receiver) = mpsc::channel();
+      *lock(&RECORDING) = Some(Recording {
+         id,
+         owner: owner.to_owned(),
+         deadline,
+         sender,
+      });
+      let armed = Armed {
+         id,
+         deadline,
+         receiver,
+      };
+      // Dropping `armed` ends the recording.
+      watch().map(|()| armed)
+   }
+
+   impl Armed {
+      /// Waits for the key. `None` for Escape alone, the time running out, a
+      /// later recording taking over, or the owner unloading.
+      pub fn wait(self) -> Option<Shortcut> {
+         let left = self.deadline.saturating_duration_since(Instant::now());
+         if let Ok(recorded) = self.receiver.recv_timeout(left) {
+            return recorded;
+         }
+         // The hook sends while it holds the recording, so once `end` has it,
+         // a key the hook took at the deadline is queued.
+         end(self.id);
+         self.receiver.try_recv().ok().flatten()
+      }
+   }
+
+   impl Drop for Armed {
+      fn drop(&mut self) {
+         end(self.id);
+      }
+   }
+
+   /// Ends recording `id`, unless a later one replaced it.
+   fn end(id: u64) {
+      let mut recording = lock(&RECORDING);
+      if recording
+         .as_ref()
+         .is_some_and(|recording| recording.id == id)
+      {
+         *recording = None;
+      }
+      drop(recording);
+      let _ = watch();
+   }
+
+   /// Ends the recording `owner` started, so it takes no more keys.
+   pub fn cancel(owner: &str) {
+      let mut recording = lock(&RECORDING);
+      if recording
+         .as_ref()
+         .is_some_and(|recording| recording.owner == owner)
+      {
+         // Dropping the sender wakes its wait with nothing.
+         *recording = None;
+      }
+      drop(recording);
+      let _ = watch();
+   }
+
+   fn watch() -> Result<(), Unhooked> {
+      // Two threads deciding at once could set the hook from a stale view.
+      static DECIDING: Mutex<()> = Mutex::new(());
+      let _deciding = lock(&DECIDING);
+      global_keys::set_handler(pressed);
+      let on = !lock(&HELD).is_empty() || lock(&RECORDING).is_some();
+      global_keys::watch(on)
+   }
+
+   /// Runs on the hook's thread for every key press, so it only matches and
+   /// hands the ids to a worker.
+   fn pressed(press: &Press) -> bool {
+      let shortcut = Shortcut {
+         key:   press.key.as_str().into(),
+         ctrl:  press.ctrl,
+         shift: press.shift,
+         alt:   press.alt,
+      };
+      {
+         let mut slot = lock(&RECORDING);
+         let live = slot
+            .as_ref()
+            .is_some_and(|recording| Instant::now() < recording.deadline);
+         if live && let Some(recording) = slot.take() {
+            let cancel =
+               &*shortcut.key == "escape" && !shortcut.ctrl && !shortcut.shift && !shortcut.alt;
+            // Sent before the lock is let go, so a wait that just timed out
+            // still gets the key it takes from the app.
+            if recording
+               .sender
+               .send((!cancel).then_some(shortcut.clone()))
+               .is_ok()
+            {
+               return true;
+            }
+         }
+      }
+      let holders = lock(&HELD)
+         .iter()
+         .filter(|(_, held)| *held == shortcut)
+         .map(|(holder, _)| *holder)
+         .collect::<Vec<_>>();
+      if !holders.is_empty() {
+         dispatch(holders);
+      }
+      false
+   }
+
+   /// Hands `holders` to the worker that runs them, started on first use and
+   /// again after it could not start.
+   fn dispatch(holders: Vec<Holder>) {
+      let mut worker = lock(&WORKER);
+      if worker.is_none() {
+         let (tx, rx) = mpsc::sync_channel::<Vec<Holder>>(QUEUED);
+         let spawned = std::thread::Builder::new()
+            .name("sunbird-global-shortcuts".to_owned())
+            .spawn(move || {
+               while let Ok(holders) = rx.recv() {
+                  for holder in holders {
+                     match holder {
+                        Holder::Wasm(id) => phoenix_runtime::wasm_button_pressed(id),
+                        Holder::Js(id) => {
+                           if let Some(engine) = phoenix_runtime::engine() {
+                              crate::js::ui::run_global_shortcut(&engine, id);
+                           }
+                        },
+                     }
+                  }
+               }
+            });
+         match spawned {
+            Ok(_) => *worker = Some(tx),
+            Err(err) => {
+               log::warn!("global shortcuts: no worker thread: {err}");
+               return;
+            },
+         }
+      }
+      // The hook can't wait on a full queue, since Windows waits on the hook.
+      if let Some(tx) = worker.as_ref()
+         && let Err(mpsc::TrySendError::Full(_)) = tx.try_send(holders)
+      {
+         log::warn!("global shortcuts: busy, a press was dropped");
+      }
+   }
+}
+
 /// Linux GPUI reads keys from libwayland-client and libxcb, both shared
 /// libraries, so their event paths are hooked there and need no locator.
 /// Keys are matched by evdev code, the physical key, as `X11` key codes are

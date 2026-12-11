@@ -75,6 +75,96 @@ pub struct Device {
    pub place:  &'static str,
 }
 
+/// A game Discord sees running, as `running_games` lists one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Game {
+   pub name:          String,
+   /// Its window, which a share of it names in decimal.
+   pub window_handle: Option<u64>,
+   pub hidden:        bool,
+   /// When it last had focus, later ones higher.
+   pub last_focused:  Option<u64>,
+}
+
+/// The account's own share in its call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stream {
+   /// The screen, window or camera shared, by the id Discord lists it under.
+   pub source:  String,
+   pub sound:   bool,
+   /// Others see a preview of it, which Discord decides when it starts.
+   pub preview: bool,
+}
+
+/// The account's call and what it can share, as libdiscord's voice commands
+/// play them.
+#[derive(Default)]
+struct Voice {
+   /// The server and voice channel the account is in.
+   call:         Option<(u64, u64)>,
+   screens:      Vec<Screen>,
+   cameras:      Vec<Camera>,
+   games:        Vec<Game>,
+   stream:       Option<Stream>,
+   /// Cameras plugged in so far, which numbers the next one's id.
+   plugged:      usize,
+   /// The account's setting that hides its streams' previews.
+   previews_off: bool,
+   /// `start_stream` takes a source and `voice_state` says what is shared,
+   /// which Sunbird adds on Windows x86-64 only.
+   picks:        bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Screen {
+   id:   String,
+   name: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Camera {
+   id:   String,
+   name: String,
+}
+
+/// What `voice_devices` answers that this Discord plays.
+#[derive(Serialize, Deserialize)]
+struct Devices {
+   video_input: Vec<Camera>,
+}
+
+/// What `voice_state` answers that this Discord plays, with Sunbird's
+/// `share`.
+#[derive(Serialize, Deserialize)]
+struct VoiceState {
+   connected:  bool,
+   streaming:  bool,
+   guild_id:   Option<String>,
+   channel_id: Option<String>,
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   share:      Option<Share>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Share {
+   source: String,
+   sound:  bool,
+}
+
+#[derive(Serialize)]
+struct Started {
+   stream_key: String,
+}
+
+/// Why this Discord gives no `ok` value for a command.
+#[derive(Debug)]
+pub enum Refusal {
+   /// One this Discord does not play.
+   Unplayed,
+   /// libdiscord's own error.
+   Failed(String),
+}
+
 /// The username `user` gets.
 pub fn username(user: u64) -> String {
    format!("user{user}")
@@ -104,6 +194,7 @@ pub struct Discord {
    language:  String,
    /// The messages a channel shows, oldest first.
    said:      Vec<Said>,
+   voice:     Voice,
 }
 
 struct Said {
@@ -158,7 +249,8 @@ struct Counted {
 /// The settings `get_settings` answers with that this Discord plays.
 #[derive(Serialize, Deserialize)]
 struct Settings {
-   show_current_game: bool,
+   show_current_game:       bool,
+   disable_stream_previews: bool,
 }
 
 /// A friend as `list_relationships` lists one.
@@ -173,6 +265,8 @@ struct Relationship {
 enum SettingKey {
    #[serde(rename = "status.show_current_game")]
    ShowCurrentGame,
+   #[serde(rename = "voice_and_video.disable_stream_previews")]
+   DisableStreamPreviews,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +287,17 @@ enum Command {
    GetSettings,
    SetSetting { key: SettingKey, value: bool },
    ListRelationships { filter: RelationshipFilter },
+   VoiceState,
+   VoiceScreens,
+   VoiceDevices,
+   RunningGames,
+   StartStream {
+      source: Option<String>,
+      sound:  Option<bool>,
+   },
+   StopStream {
+      stream_key: String,
+   },
 }
 
 /// A command whose reply this Discord plays.
@@ -204,6 +309,10 @@ pub enum Reply {
    GetSettings,
    ListRelationships,
    GetLocale,
+   VoiceState,
+   VoiceScreens,
+   VoiceDevices,
+   RunningGames,
 }
 
 impl FromStr for Reply {
@@ -217,6 +326,10 @@ impl FromStr for Reply {
          "get_settings" => Ok(Self::GetSettings),
          "get_locale" => Ok(Self::GetLocale),
          "list_relationships" => Ok(Self::ListRelationships),
+         "voice_state" => Ok(Self::VoiceState),
+         "voice_screens" => Ok(Self::VoiceScreens),
+         "voice_devices" => Ok(Self::VoiceDevices),
+         "running_games" => Ok(Self::RunningGames),
          _ => Err(()),
       }
    }
@@ -278,6 +391,22 @@ impl Reply {
          },
          Self::ListRelationships => {
             serde_ignored::deserialize::<_, _, Answer<Vec<Relationship>>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
+         },
+         Self::VoiceState => {
+            serde_ignored::deserialize::<_, _, Answer<VoiceState>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
+         },
+         Self::VoiceScreens => {
+            serde_ignored::deserialize::<_, _, Answer<Vec<Screen>>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
+         },
+         Self::VoiceDevices => {
+            serde_ignored::deserialize::<_, _, Answer<Devices>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
+         },
+         Self::RunningGames => {
+            serde_ignored::deserialize::<_, _, Answer<Vec<Game>>>(json, &mut seen)
                .map_err(|err| Drift::of(&err))?;
          },
       }
@@ -357,14 +486,18 @@ pub fn muted_ping() -> Option<[Seen; 3]> {
 
    let seen = |discord: &mut Discord| {
       let wrap = |ok: String| format!(r#"{{"ok":{ok}}}"#);
-      let guilds = wrap(discord.command(r#"{"type":"list_guilds"}"#)?);
-      let unread = wrap(discord.command(r#"{"type":"list_unread_channels"}"#)?);
+      let guilds = wrap(discord.command(r#"{"type":"list_guilds"}"#).ok()?);
+      let unread = wrap(discord.command(r#"{"type":"list_unread_channels"}"#).ok()?);
       Seen::of(&guilds, &unread, &server_id, &channel_id)
    };
    let before = seen(&mut discord)?;
    discord.post(channel, 1);
    let pinged = seen(&mut discord)?;
-   discord.command(&format!(r#"{{"type":"ack_guilds","guild_ids":["{server}"]}}"#))?;
+   discord
+      .command(&format!(
+         r#"{{"type":"ack_guilds","guild_ids":["{server}"]}}"#
+      ))
+      .ok()?;
    let acked = seen(&mut discord)?;
    Some([before, pinged, acked])
 }
@@ -755,10 +888,162 @@ impl Discord {
       }
    }
 
-   /// The `ok` value of `request`, or `None` for one this Discord does not
-   /// play.
-   pub fn command(&mut self, request: &str) -> Option<String> {
-      let reply = match serde_json::from_str::<Command>(request).ok()? {
+   /// Lets `start_stream` take a source, as Sunbird does on Windows x86-64.
+   pub const fn pick_sources(&mut self, on: bool) {
+      self.voice.picks = on;
+   }
+
+   /// Puts the account in a new voice channel of `server`.
+   pub fn join_call(&mut self, server: u64) {
+      let channel = self.add_channel(Some(server));
+      self.voice.call = Some((server, channel));
+      // Joining another call ends the share of the one before.
+      self.voice.stream = None;
+   }
+
+   /// A new display, which Discord lists after the ones before, and its id.
+   pub fn add_screen(&mut self, name: &str) -> String {
+      let id = format!("screen-handle:{}", 65_537 + self.voice.screens.len());
+      self.voice.screens.push(Screen {
+         id:   id.clone(),
+         name: name.to_owned(),
+      });
+      id
+   }
+
+   /// A new camera or capture card, and the id a share of it names.
+   pub fn add_camera(&mut self, name: &str) -> String {
+      self.voice.plugged += 1;
+      let id = format!(r"\\?\usb#vid_{:04x}", self.voice.plugged);
+      self.voice.cameras.push(Camera {
+         id:   id.clone(),
+         name: name.to_owned(),
+      });
+      format!("camera:{id}")
+   }
+
+   /// Takes away the camera a share of names `camera`, as unplugging it does.
+   pub fn unplug_camera(&mut self, camera: &str) {
+      self
+         .voice
+         .cameras
+         .retain(|listed| format!("camera:{}", listed.id) != camera);
+   }
+
+   pub fn add_game(&mut self, game: Game) {
+      self.voice.games.push(game);
+   }
+
+   pub fn stream(&self) -> Option<Stream> {
+      self.voice.stream.clone()
+   }
+
+   pub const fn previews_off(&self) -> bool {
+      self.voice.previews_off
+   }
+
+   /// Shares display `at` from Discord's own picker, with sound, or switches
+   /// the running share to it as Change Stream does. The picker shares only
+   /// in a call.
+   pub fn share_from_picker(&mut self, at: usize) {
+      let Some(screen) = self.voice.screens.get(at) else {
+         return;
+      };
+      if self.voice.call.is_none() {
+         return;
+      }
+      let preview = self
+         .voice
+         .stream
+         .as_ref()
+         .map_or(!self.voice.previews_off, |running| running.preview);
+      self.voice.stream = Some(Stream {
+         source: screen.id.clone(),
+         sound: true,
+         preview,
+      });
+   }
+
+   /// The key Discord gives the account's share in its call.
+   fn stream_key(&self) -> Option<String> {
+      let (server, channel) = self.voice.call?;
+      Some(format!("guild:{server}:{channel}:{ACCOUNT}"))
+   }
+
+   fn voice_state(&self) -> VoiceState {
+      let call = self.voice.call;
+      VoiceState {
+         connected:  call.is_some(),
+         streaming:  self.voice.stream.is_some(),
+         guild_id:   call.map(|(server, _)| server.to_string()),
+         channel_id: call.map(|(_, channel)| channel.to_string()),
+         share:      self
+            .voice
+            .stream
+            .as_ref()
+            .filter(|_| self.voice.picks)
+            .map(|stream| {
+               Share {
+                  source: stream.source.clone(),
+                  sound:  stream.sound,
+               }
+            }),
+      }
+   }
+
+   /// What `start_stream` does: shares `source`, or the running share's
+   /// source with only `sound`, or else the first display, and switches a
+   /// running share to it in place.
+   fn start_stream(
+      &mut self,
+      source: Option<String>,
+      sound: Option<bool>,
+   ) -> Result<String, Refusal> {
+      let failed = |message: &str| Err(Refusal::Failed(message.to_owned()));
+      if (source.is_some() || sound.is_some()) && !self.voice.picks {
+         return failed("picking a share's source or sound works only on Windows x86-64 so far");
+      }
+      let source = match (source, sound) {
+         (Some(source), _) => Some(source),
+         (None, Some(_)) => {
+            let Some(running) = &self.voice.stream else {
+               return failed("no share is running, so sound needs a source");
+            };
+            Some(running.source.clone())
+         },
+         (None, None) => None,
+      };
+      let Some(key) = self.stream_key() else {
+         return failed("join a voice channel first");
+      };
+      let first = || self.voice.screens.first().map(|screen| screen.id.clone());
+      let Some(source) = source.or_else(first) else {
+         return failed("no screen to share");
+      };
+      if !["screen-handle:", "window:", "camera:"]
+         .iter()
+         .any(|prefix| source.starts_with(prefix))
+      {
+         return failed("source is not a screen-handle:, window: or camera: id");
+      }
+      let preview = self
+         .voice
+         .stream
+         .as_ref()
+         .map_or(!self.voice.previews_off, |running| running.preview);
+      self.voice.stream = Some(Stream {
+         source,
+         sound: sound.unwrap_or(true),
+         preview,
+      });
+      serde_json::to_string(&Started { stream_key: key })
+         .map_err(|err| Refusal::Failed(err.to_string()))
+   }
+
+   /// The `ok` value of `request`.
+   pub fn command(&mut self, request: &str) -> Result<String, Refusal> {
+      let command = serde_json::from_str::<Command>(request).map_err(|_| Refusal::Unplayed)?;
+      let reply = match command {
          Command::ListGuilds => {
             let guilds = self
                .servers
@@ -789,7 +1074,7 @@ impl Discord {
          },
          Command::AckGuilds { guild_ids } => {
             self.ack(&guild_ids);
-            return Some("null".to_owned());
+            return Ok("null".to_owned());
          },
          Command::GetLocale => {
             let locale = if self.language.is_empty() {
@@ -803,15 +1088,32 @@ impl Discord {
          },
          Command::GetSettings => {
             serde_json::to_string(&Settings {
-               show_current_game: !self.hidden,
+               show_current_game:       !self.hidden,
+               disable_stream_previews: self.voice.previews_off,
             })
          },
-         Command::SetSetting {
-            key: SettingKey::ShowCurrentGame,
-            value,
-         } => {
-            self.hidden = !value;
-            return Some("null".to_owned());
+         Command::SetSetting { key, value } => {
+            match key {
+               SettingKey::ShowCurrentGame => self.hidden = !value,
+               SettingKey::DisableStreamPreviews => self.voice.previews_off = value,
+            }
+            return Ok("null".to_owned());
+         },
+         Command::VoiceState => serde_json::to_string(&self.voice_state()),
+         Command::VoiceScreens => serde_json::to_string(&self.voice.screens),
+         Command::VoiceDevices => {
+            serde_json::to_string(&Devices {
+               video_input: self.voice.cameras.clone(),
+            })
+         },
+         Command::RunningGames => serde_json::to_string(&self.voice.games),
+         Command::StartStream { source, sound } => return self.start_stream(source, sound),
+         Command::StopStream { stream_key } => {
+            if self.voice.stream.is_none() || self.stream_key() != Some(stream_key) {
+               return Err(Refusal::Failed("no such stream".to_owned()));
+            }
+            self.voice.stream = None;
+            return Ok("null".to_owned());
          },
          Command::ListRelationships {
             filter: RelationshipFilter::Online,
@@ -830,7 +1132,7 @@ impl Discord {
             serde_json::to_string(&friends)
          },
       };
-      reply.ok()
+      reply.map_err(|err| Refusal::Failed(err.to_string()))
    }
 }
 

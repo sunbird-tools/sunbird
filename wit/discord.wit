@@ -108,7 +108,9 @@ interface discord-write {
 
    send: async func(request: write) -> result<response, request-error>;
    /// Runs one of the client's own named commands, like `list_guilds`, with a JSON object of
-   /// arguments, and returns its JSON result. Desktop only. Many act as the account.
+   /// arguments, and returns its JSON result. Desktop only. Many act as the account. On Windows
+   /// x86-64 `start_stream` also takes `source` and `sound`, and `voice_state` can have `share`,
+   /// as `phoenix.discord.command` in `phoenix.d.ts` says.
    command: async func(name: string, args: string) -> result<string, string>;
    /// Opens Discord's own authorize screen for OAuth2 application `client-id` and returns the
    /// redirect URL (`redirect-uri?code=...`) once the user approves, within 10 minutes. The URL

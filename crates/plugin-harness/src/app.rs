@@ -6,6 +6,7 @@ use std::{
    thread,
    time::{
       Duration,
+      Instant,
       SystemTime,
       UNIX_EPOCH,
    },
@@ -25,6 +26,7 @@ use phoenix_runtime::{
    PageSpec,
    PluginState,
    Rendered,
+   ShortcutSpec,
    Tweak,
    arguments::Input,
    discord::{
@@ -43,6 +45,8 @@ use crate::{
    discord::{
       Device,
       Discord,
+      Game,
+      Stream,
       username,
    },
    recorder::{
@@ -908,6 +912,58 @@ impl Message {
    }
 }
 
+/// Keys pressed together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keys {
+   key:   String,
+   ctrl:  bool,
+   shift: bool,
+   alt:   bool,
+}
+
+impl Keys {
+   /// `key` alone, by the name the global key hook gives it, like `f9`.
+   #[must_use]
+   pub fn new(key: &str) -> Self {
+      Self {
+         key:   key.to_owned(),
+         ctrl:  false,
+         shift: false,
+         alt:   false,
+      }
+   }
+
+   #[must_use]
+   pub const fn ctrl(mut self) -> Self {
+      self.ctrl = true;
+      self
+   }
+
+   #[must_use]
+   pub const fn shift(mut self) -> Self {
+      self.shift = true;
+      self
+   }
+
+   fn spec(&self) -> ShortcutSpec {
+      ShortcutSpec {
+         key:   self.key.as_str().into(),
+         ctrl:  self.ctrl,
+         shift: self.shift,
+         alt:   self.alt,
+      }
+   }
+
+   fn of(spec: &ShortcutSpec) -> Self {
+      Self {
+         key:   spec.key.to_string(),
+         ctrl:  spec.ctrl,
+         shift: spec.shift,
+         alt:   spec.alt,
+      }
+   }
+}
+
 /// The plugin under test, started and on.
 pub struct App {
    session: Session,
@@ -1257,6 +1313,26 @@ impl App {
       self.session.wait().expect("the plugin settles");
    }
 
+   /// Waits for `done`, for a plugin that sleeps on the way there, then for
+   /// what the plugin does after it.
+   ///
+   /// # Panics
+   ///
+   /// When `done` is still false ten seconds later.
+   pub fn wait_until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+      let started = Instant::now();
+      while !done(self) {
+         assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{what} didn't happen within ten seconds as {}, the plugin called:\n{}",
+            self.host,
+            self.session.trace().join("\n")
+         );
+         thread::sleep(POLL);
+      }
+      self.session.wait().expect("the plugin settles");
+   }
+
    /// What a double tap on `message` starts, `None` when the plugin leaves
    /// it to Discord.
    #[must_use]
@@ -1268,6 +1344,103 @@ impl App {
    /// shows. A picker with no answer waiting is dismissed.
    pub fn pick(&self, option: u32) {
       RECORDER.pick(option);
+   }
+
+   /// Has the user press `keys` at the next shortcut recording the plugin
+   /// starts. A recording with no keys waiting runs out.
+   pub fn press_when_recording(&self, keys: &Keys) {
+      RECORDER.press_next(keys.spec());
+   }
+
+   /// The global shortcuts the plugin holds, oldest first.
+   #[must_use]
+   pub fn global_shortcuts(&self) -> Vec<Keys> {
+      RECORDER
+         .global_shortcuts()
+         .iter()
+         .map(|(_, spec)| Keys::of(spec))
+         .collect()
+   }
+
+   /// Presses `keys` in any app, which runs every global shortcut the plugin
+   /// holds on them, as Windows does, and waits for the plugin to finish.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin holds no such shortcut, or is still running ten
+   /// seconds later.
+   pub fn press(&self, keys: &Keys) {
+      let spec = keys.spec();
+      let held = RECORDER
+         .global_shortcuts()
+         .into_iter()
+         .filter(|(_, held)| *held == spec)
+         .map(|(id, _)| id)
+         .collect::<Vec<u64>>();
+      assert!(
+         !held.is_empty(),
+         "no global shortcut on {keys:?} as {}, the plugin called:\n{}",
+         self.host,
+         self.session.trace().join("\n")
+      );
+      for id in held {
+         phoenix_runtime::wasm_button_pressed(id);
+      }
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Puts the account in a voice channel of `server`.
+   pub fn join_voice(&self, server: Server) {
+      RECORDER.discord(|discord| discord.join_call(server.id()));
+   }
+
+   /// A new display Discord can share, listed after the ones before, and
+   /// its id.
+   #[must_use]
+   pub fn screen(&self, name: &str) -> String {
+      RECORDER.discord(|discord| discord.add_screen(name))
+   }
+
+   /// A new camera Discord can share, and the id a share of it names.
+   #[must_use]
+   pub fn camera(&self, name: &str) -> String {
+      RECORDER.discord(|discord| discord.add_camera(name))
+   }
+
+   /// Unplugs `camera`, by the id [`Self::camera`] gave.
+   pub fn unplug_camera(&self, camera: &str) {
+      RECORDER.discord(|discord| discord.unplug_camera(camera));
+   }
+
+   /// A game Discord sees running.
+   pub fn game(&self, game: Game) {
+      RECORDER.discord(|discord| discord.add_game(game));
+   }
+
+   /// The account's own share in its call, if it shares something.
+   #[must_use]
+   pub fn stream(&self) -> Option<Stream> {
+      RECORDER.discord(|discord| discord.stream())
+   }
+
+   /// Shares display `at`, in the order they were added, from Discord's own
+   /// picker, or switches the running share to it as Change Stream does.
+   pub fn share_from_picker(&self, at: usize) {
+      RECORDER.discord(|discord| discord.share_from_picker(at));
+   }
+
+   /// Has Sunbird miss this Discord build's share start, as on a build its
+   /// locator doesn't know, so `start_stream` takes no source and
+   /// `voice_state` doesn't say what is shared.
+   pub fn miss_share_start(&self) {
+      RECORDER.discord(|discord| discord.pick_sources(false));
+   }
+
+   /// Whether the account hides its streams' previews, as its settings have
+   /// it.
+   #[must_use]
+   pub fn previews_off(&self) -> bool {
+      RECORDER.discord(|discord| discord.previews_off())
    }
 
    /// The links the plugin opened in the browser.
@@ -1690,6 +1863,52 @@ impl Setting<'_> {
    /// When the plugin is still running ten seconds later.
    pub fn switch(&self, on: bool) {
       self.choose(Chosen::Switch(on));
+   }
+
+   /// Presses it, a button.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press(&self) {
+      phoenix_runtime::press(self.app.session.name(), self.key);
+      self.app.settle();
+   }
+
+   fn shown(&self) -> Option<phoenix_runtime::Setting> {
+      phoenix_runtime::plugins()
+         .into_iter()
+         .find(|plugin| plugin.name == self.app.session.name())?
+         .settings
+         .into_iter()
+         .find(|setting| setting.key == self.key)
+   }
+
+   /// Its title, as the settings page shows it now.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin has no such setting.
+   #[must_use]
+   pub fn title(&self) -> String {
+      self
+         .shown()
+         .unwrap_or_else(|| panic!("no setting {}", self.key))
+         .title
+   }
+
+   /// The line under its title, as the settings page shows it now.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin has no such setting.
+   #[must_use]
+   pub fn description(&self) -> String {
+      self
+         .shown()
+         .unwrap_or_else(|| panic!("no setting {}", self.key))
+         .description
+         .unwrap_or_default()
    }
 }
 

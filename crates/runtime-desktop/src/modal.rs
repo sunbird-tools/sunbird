@@ -1050,11 +1050,16 @@ static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
 /// A page's text box, with the text last seen in it, and whether it waits to
 /// be filled from its section's `initial`.
 struct PageFieldState {
-   entity: RawEntity,
-   seen:   String,
-   refill: bool,
+   entity:  RawEntity,
+   seen:    String,
+   refill:  bool,
    /// The value last set, so the first read can tell it from a user edit.
    written: Option<String>,
+   /// The section's value the field last showed or was filled from, so a
+   /// value its plugin changes while the page is open shows.
+   filled:  String,
+   /// The user typed in it since it was filled, so its text stays theirs.
+   edited:  bool,
 }
 
 /// Page text boxes by section id, kept while Discord runs.
@@ -1162,6 +1167,8 @@ fn ensure_page_field(
          seen: String::new(),
          refill: true,
          written: None,
+         filled: String::new(),
+         edited: false,
       });
    }
    Some(entity)
@@ -1196,6 +1203,8 @@ pub fn prime_page(spec: &PageModalSpec, app: *mut c_void, window: *mut c_void) {
       if let Some(field) = fields.get_mut(id) {
          field.refill = false;
          field.written = Some(initial.to_owned());
+         initial.clone_into(&mut field.filled);
+         field.edited = false;
       }
    }
 }
@@ -4157,6 +4166,8 @@ unsafe fn page_field(
          let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
          if let Some(field) = fields.get_mut(id) {
             field.written = Some(initial.to_owned());
+            initial.clone_into(&mut field.filled);
+            field.edited = false;
          }
          drop(fields);
          break 'sync;
@@ -4177,22 +4188,32 @@ unsafe fn page_field(
       let Some(field) = fields.get_mut(id) else {
          break 'sync;
       };
-      let changed = if let Some(written) = field.written.take() {
-         let changed = text != written;
-         field.seen.clone_from(&text);
-         changed
-      } else {
-         let changed = text != field.seen;
-         if changed {
-            field.seen.clone_from(&text);
-         }
-         changed
+      // Text that differs from what the box last showed, or from the value
+      // last set into it, is the user's.
+      let changed = match field.written.take() {
+         Some(written) => text != written,
+         None => text != field.seen,
       };
+      field.seen.clone_from(&text);
+      field.edited |= changed;
+      // The plugin changed the value while the page is open. It shows only in
+      // a box the user hasn't typed in, an edit read this frame included,
+      // since the user's saves land a frame or more after the typing.
+      let apply = field.filled != initial && !field.edited && text != initial;
+      initial.clone_into(&mut field.filled);
+      if apply {
+         field.written = Some(initial.to_owned());
+      }
       drop(fields);
 
       if changed {
          let on_change = Arc::clone(on_change);
          page_work(move || on_change(text));
+      }
+      if apply {
+         // SAFETY: the render's live `app` and `window`, with `PAGE_FIELDS`
+         // released.
+         unsafe { set_field_text(app, window, &entity, initial) };
       }
    }
 

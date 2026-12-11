@@ -19,6 +19,7 @@ use std::{
       MutexGuard,
       PoisonError,
    },
+   time::Duration,
 };
 
 use phoenix_hook::image::Image;
@@ -41,6 +42,7 @@ use phoenix_runtime::{
    Picker,
    Platform,
    ShortcutSpec,
+   ShortcutWait,
    ThemeInfo,
    Tweak,
    UiRefusal,
@@ -74,7 +76,10 @@ use rquickjs::{
 use crate::{
    app::Api,
    calls,
-   discord::Discord,
+   discord::{
+      Discord,
+      Refusal,
+   },
 };
 
 /// The signed-in user every run sees.
@@ -118,6 +123,10 @@ struct State {
    picks:    VecDeque<u32>,
    /// Mounted buttons by slot, with their labels.
    buttons:  Vec<(MountSlot, String, u64)>,
+   /// The global shortcuts the plugins hold, oldest first.
+   global:   Vec<(u64, ShortcutSpec)>,
+   /// The keys the user presses at the recordings still to come.
+   pressing: VecDeque<ShortcutSpec>,
    discord:  Discord,
 }
 
@@ -215,6 +224,8 @@ impl Recorder {
             page:     None,
             picks:    VecDeque::new(),
             buttons:  Vec::new(),
+            global:   Vec::new(),
+            pressing: VecDeque::new(),
             discord:  Discord::default(),
          }
       }))
@@ -226,6 +237,7 @@ impl Recorder {
       self.with(|state| {
          state.host = host;
          state.calls = calls;
+         state.discord.pick_sources(matches!(host, Host::Windows));
       });
       Ok(())
    }
@@ -310,12 +322,23 @@ impl Recorder {
       self.with(|state| state.copied.clone())
    }
 
+   /// Whether a picker or a recording has an answer waiting.
    pub fn picks_waiting(&self) -> bool {
-      self.with(|state| !state.picks.is_empty())
+      self.with(|state| !state.picks.is_empty() || !state.pressing.is_empty())
    }
 
    pub fn pick(&self, option: u32) {
       self.with(|state| state.picks.push_back(option));
+   }
+
+   /// Has the user press `keys` at the next shortcut recording.
+   pub fn press_next(&self, keys: ShortcutSpec) {
+      self.with(|state| state.pressing.push_back(keys));
+   }
+
+   /// The global shortcuts the plugins hold, oldest first.
+   pub fn global_shortcuts(&self) -> Vec<(u64, ShortcutSpec)> {
+      self.with(|state| state.global.clone())
    }
 
    pub fn toasts(&self) -> Vec<String> {
@@ -456,13 +479,20 @@ impl Platform for Recorder {
          });
       }
 
-      let ok = self.with(|state| state.discord.command(request));
-      ok.map(|ok| format!(r#"{{"ok":{ok}}}"#))
-         .ok_or_else(|| {
-            DiscordError::CommandPending {
+      match self.with(|state| state.discord.command(request)) {
+         Ok(ok) => Ok(format!(r#"{{"ok":{ok}}}"#)),
+         Err(Refusal::Unplayed) => {
+            Err(DiscordError::CommandPending {
                name: name.to_owned(),
-            }
-         })
+            })
+         },
+         Err(Refusal::Failed(message)) => {
+            Err(DiscordError::Command {
+               name: name.to_owned(),
+               message,
+            })
+         },
+      }
    }
 
    fn front_account(&self) -> FrontAccount {
@@ -688,6 +718,38 @@ impl Platform for Recorder {
       }
       self.keep(format!("shortcut {id}"));
       Ok(())
+   }
+
+   fn add_global_shortcut(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      if !self.asked(
+         "add_global_shortcut",
+         format!("add_global_shortcut {id:?} {shortcut:?}"),
+      ) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      self.keep(format!("global shortcut {id}"));
+      self.with(|state| state.global.push((id, shortcut)));
+      Ok(())
+   }
+
+   fn remove_global_shortcut(&self, id: u64) {
+      record(format!("remove_global_shortcut {id:?}"));
+      self.free(&format!("global shortcut {id}"));
+      self.with(|state| state.global.retain(|(held, _)| *held != id));
+   }
+
+   fn record_shortcut(&self, owner: &str, _timeout: Duration) -> Result<ShortcutWait, UiRefusal> {
+      if !self.asked("record_shortcut", format!("record_shortcut {owner:?}")) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      // With nothing pressed the recording runs out, as it does after its
+      // timeout, and Escape alone cancels it as Windows does.
+      let pressed = self
+         .with(|state| state.pressing.pop_front())
+         .filter(|pressed| {
+            &*pressed.key != "escape" || pressed.ctrl || pressed.shift || pressed.alt
+         });
+      Ok(Box::new(move || pressed))
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {

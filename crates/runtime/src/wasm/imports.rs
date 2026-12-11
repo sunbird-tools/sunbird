@@ -1828,6 +1828,7 @@ pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
 pub enum Mounted {
    Button(u64),
    Shortcut(u64),
+   GlobalShortcut(u64),
    DoubleTap(u64),
    VoiceJoin(u64),
    Page(u64),
@@ -1853,6 +1854,12 @@ impl Drop for Mounted {
             lock(&MOUNTS).remove(&id);
             if let Some(platform) = crate::platform() {
                platform.remove_shortcut(id);
+            }
+         },
+         Self::GlobalShortcut(id) => {
+            lock(&MOUNTS).remove(&id);
+            if let Some(platform) = crate::platform() {
+               platform.remove_global_shortcut(id);
             }
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
@@ -2551,6 +2558,35 @@ impl ui::Host for Guest {
       self
          .table
          .push(Mounted::Shortcut(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn add_global_shortcut(
+      &mut self,
+      tag: u32,
+      shortcut: ui::Shortcut,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      if shortcut.key.is_empty() || shortcut.key.len() > 32 {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      platform
+         .add_global_shortcut(id, ShortcutSpec {
+            key:   shortcut.key.to_lowercase().into(),
+            ctrl:  shortcut.ctrl,
+            shift: shortcut.shift,
+            alt:   shortcut.alt,
+         })
+         .map_err(refusal)?;
+      lock(&MOUNTS).insert(id, Mount {
+         session: self.session.clone(),
+         tag,
+         placed: None,
+      });
+      self
+         .table
+         .push(Mounted::GlobalShortcut(id))
          .map_err(|_| ui::UiError::Failed)
    }
 

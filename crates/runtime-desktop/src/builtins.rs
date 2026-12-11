@@ -736,7 +736,7 @@ fn host_string(text: &str) -> Option<[usize; 3]> {
 /// # Safety
 ///
 /// `at` is a live `String` of Discord's.
-unsafe fn replace_string(at: *mut u8, text: &str) -> bool {
+pub unsafe fn replace_string(at: *mut u8, text: &str) -> bool {
    let (_, Some(dealloc)) = crate::discord::host_allocator() else {
       return false;
    };
