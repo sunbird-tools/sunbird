@@ -63,7 +63,10 @@ impl Theme {
 pub fn load_active_layers(themes_dir: &Path, config: &ThemeConfig) -> Vec<Theme> {
    let base = config.active.as_deref().and_then(|file| {
       let raw = read_contained_theme(themes_dir, file).ok()?;
-      Theme::parse(file, &raw).ok()
+      match Theme::parse(file, &raw).ok()? {
+         Theme::Spec(spec) => Some(Theme::Spec(spec.with_picked(config.picked(file)))),
+         vendetta @ Theme::Vendetta(_) => Some(vendetta),
+      }
    });
    let quick =
       (!config.quick_css.trim().is_empty()).then(|| ThemeSpec::parse_css(&config.quick_css));

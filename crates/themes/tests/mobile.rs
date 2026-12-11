@@ -565,6 +565,28 @@ fn spec_2_parsing_is_lenient_where_clients_are() {
 }
 
 #[test]
+fn layers_take_the_picked_params() {
+   let themes = std::env::temp_dir().join(format!(
+      "phoenix-themes-params-{}-{:?}",
+      std::process::id(),
+      std::thread::current().id()
+   ));
+   std::fs::create_dir_all(&themes).expect("creates the folder");
+   let css = "/**\n * @name Glow\n * @param glow color #ff0000 Glow\n */\n:root { --text-default: \
+              var(--param-glow); }\n";
+   std::fs::write(themes.join("glow.theme.css"), css).expect("writes the theme");
+   let picked = phoenix_themes::Picked::from([("glow".to_owned(), "#00ff00".into())]);
+   let config = ThemeConfig {
+      active: Some("glow.theme.css".to_owned()),
+      settings: [("glow.theme.css".to_owned(), picked.clone())].into(),
+      ..ThemeConfig::default()
+   };
+   let layers = load_active_layers(&themes, &config);
+   let _ = std::fs::remove_dir_all(&themes);
+   assert!(matches!(&layers[..], [Theme::Spec(spec)] if spec.picked == picked));
+}
+
+#[test]
 fn imports_spec_2_on_mobile_only() {
    let dir = std::env::temp_dir().join(format!(
       "phoenix-themes-mobile-{}-{:?}",
