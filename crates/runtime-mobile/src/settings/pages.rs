@@ -417,13 +417,14 @@ fn debug_section() -> Tree {
    section("Debug", debug_rows)
 }
 
+/// The URL field and the outcome of the last install come first: under the
+/// plugin list the keyboard covers the field, and the outcome is off screen.
 pub fn install_sections(
    status: Option<&(String, i64)>,
    plugins: &[PluginInfo],
    installing: &[String],
 ) -> Vec<Tree> {
    let mut sections = vec![
-      section("From Sunbird", listed_rows(plugins, installing)),
       section("From a URL", vec![text_field(
          Field::Install,
          Some(ICON_PLUGIN),
@@ -445,5 +446,6 @@ pub fn install_sections(
       line.set(Prop::LINE_HEIGHT, Some(Value::F64(18.0)));
       sections.push(section("", vec![line]));
    }
+   sections.push(section("From Sunbird", listed_rows(plugins, installing)));
    sections
 }
