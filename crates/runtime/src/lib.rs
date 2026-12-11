@@ -965,7 +965,7 @@ fn save_wasm_locked(name: &str, bytes: &[u8]) -> Result<(), Error> {
    }
    host.load_checked(
       name,
-      wasm::Source::File(file),
+      wasm::Source::file(file, bytes),
       bytes,
       choices,
       checked,
@@ -1068,20 +1068,25 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
    let state = STATE.get().ok_or(Error::NotStarted)?;
    initial_plugins::finish_pending(&state.home, name)?;
    update::discard_staged(&state.home, name)?;
-   native::forget(name);
    if let Some(host) = wasm_owner(name) {
+      let prepared = host
+         .prepare_bundled(name, &state.choices_path())
+         .transpose()
+         .map_err(Error::Wasm)?;
       let file = state.plugins_dir().join(format!("{name}.wasm"));
       std::fs::remove_file(&file).map_err(io_error(&file))?;
+      native::forget(name);
       repos::record(name, None);
-      host.unload(name);
-      let Some(restored) = host.restore_bundled(name, &state.choices_path()) else {
+      let Some(prepared) = prepared else {
+         host.unload(name);
          return Ok(Uninstalled::Removed);
       };
-      restored.map_err(Error::Wasm)?;
+      host.activate_bundled(name, prepared, state.storage_path(name));
       return Ok(Uninstalled::RestoredBundled);
    }
    let file = state.plugins_dir().join(format!("{name}.js"));
    std::fs::remove_file(&file).map_err(io_error(&file))?;
+   native::forget(name);
    repos::record(name, None);
    Ok(engine().map_or(Uninstalled::Removed, |mut engine| engine.uninstall(name)))
 }

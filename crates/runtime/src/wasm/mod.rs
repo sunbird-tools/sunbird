@@ -303,24 +303,47 @@ fn token() -> u64 {
 
 #[derive(Clone)]
 pub(super) enum Source {
-   File(PathBuf),
+   File { path: PathBuf, sha256: [u8; 32] },
    Bytes(Arc<[u8]>),
 }
 
 impl Source {
+   pub(super) fn file(path: PathBuf, bytes: &[u8]) -> Self {
+      Self::File {
+         path,
+         sha256: sha2::Sha256::digest(bytes).into(),
+      }
+   }
+
    fn read(&self) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
       match self {
-         Self::File(path) => std::fs::read(path).map(std::borrow::Cow::Owned),
+         Self::File { path, sha256 } => {
+            let bytes = std::fs::read(path)?;
+            if sha2::Sha256::digest(&bytes).as_slice() != sha256 {
+               return Err(std::io::Error::new(
+                  std::io::ErrorKind::InvalidData,
+                  "plugin file changed on disk",
+               ));
+            }
+            Ok(std::borrow::Cow::Owned(bytes))
+         },
          Self::Bytes(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
       }
    }
 
    fn to_arc(&self) -> Option<Arc<[u8]>> {
       match self {
-         Self::File(path) => std::fs::read(path).ok().map(Arc::from),
+         Self::File { .. } => self.read().ok().map(|bytes| Arc::from(bytes.into_owned())),
          Self::Bytes(bytes) => Some(Arc::clone(bytes)),
       }
    }
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+   std::fs::canonicalize(left)
+      .ok()
+      .zip(std::fs::canonicalize(right).ok())
+      .is_some_and(|(left, right)| left == right)
 }
 
 pub(crate) struct Plugin {
@@ -336,6 +359,13 @@ pub(super) struct Checked {
    manifest:    Manifest,
    code:        Code,
    permissions: Permissions,
+}
+
+pub(super) struct PreparedBundled {
+   source:  Source,
+   bytes:   Vec<u8>,
+   choices: Choices,
+   checked: Checked,
 }
 
 enum Code {
@@ -444,12 +474,13 @@ fn hash(value: &impl std::hash::Hash) -> u64 {
 
 impl Host {
    fn store_bundled(&self, bytes: &[u8]) -> Source {
+      let sha256: [u8; 32] = sha2::Sha256::digest(bytes).into();
       let dir = self.cache.join("bundled");
-      let path = dir.join(format!("{}.wasm", crate::hex(&sha2::Sha256::digest(bytes))));
+      let path = dir.join(format!("{}.wasm", crate::hex(&sha256)));
       if std::fs::read(&path).is_ok_and(|existing| existing == bytes)
          || (std::fs::create_dir_all(&dir).is_ok() && crate::atomic_file::replace(&path, bytes).is_ok())
       {
-         Source::File(path)
+         Source::File { path, sha256 }
       } else {
          Source::Bytes(Arc::from(bytes))
       }
@@ -460,7 +491,7 @@ impl Host {
    /// in order, as closely spaced as on a warm start.
    fn compile_missing(
       &self,
-      found: &BTreeMap<String, (Source, std::io::Result<Vec<u8>>)>,
+      found: &BTreeMap<String, std::io::Result<(Source, Vec<u8>)>>,
       saved: &SavedChoices,
    ) {
       // Android loads plugins in the library's constructor, under the linker's
@@ -472,8 +503,8 @@ impl Host {
       // Largest first, so the slowest compile never starts last.
       let mut plugins = found
          .iter()
-         .filter_map(|(name, (_, bytes))| {
-            let bytes = bytes.as_ref().ok()?;
+         .filter_map(|(name, entry)| {
+            let (_, bytes) = entry.as_ref().ok()?;
             let manifest = vet(name, bytes).ok()?;
             (manifest.platform.supported() && manifest.starts(saved.toggled(name)))
                .then_some((name, bytes))
@@ -676,6 +707,24 @@ impl Host {
       self.load_from_source(name, source.clone(), &bytes, choices)
    }
 
+   fn check_for_choices(
+      &self,
+      name: &str,
+      bytes: &[u8],
+      choices: &Choices,
+   ) -> Result<Checked, WasmError> {
+      let manifest = vet(name, bytes)?;
+      if manifest.platform.supported() && !manifest.starts(choices.enabled) {
+         Ok(Checked {
+            manifest,
+            code: Code::Deferred,
+            permissions: grants_of(name, bytes)?,
+         })
+      } else {
+         self.checked(name, bytes, manifest)
+      }
+   }
+
    fn load_from_source(
       &'static self,
       name: &str,
@@ -684,16 +733,7 @@ impl Host {
       choices: Choices,
    ) -> Result<bool, WasmError> {
       let state = crate::state().ok_or(WasmError::NotStarted)?;
-      let manifest = vet(name, bytes)?;
-      let checked = if manifest.platform.supported() && !manifest.starts(choices.enabled) {
-         Checked {
-            manifest,
-            code: Code::Deferred,
-            permissions: grants_of(name, bytes)?,
-         }
-      } else {
-         self.checked(name, bytes, manifest)?
-      };
+      let checked = self.check_for_choices(name, bytes, &choices)?;
       Ok(self.load_checked(name, source, bytes, choices, checked, state.storage_path(name)))
    }
 
@@ -746,8 +786,33 @@ impl Host {
             Lifecycle::Off
          }),
       });
-      let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
-      if let Some(previous) = previous {
+      let mut retired = Vec::new();
+      {
+         let mut plugins = lock(&self.plugins);
+         if let Some(previous) = plugins.insert(name.to_owned(), Arc::clone(&plugin)) {
+            retired.push(previous);
+         }
+         if let Source::File { path, .. } = &plugin.source {
+            let aliases = plugins
+               .iter()
+               .filter(|(other, entry)| {
+                  other.as_str() != name
+                     && other.eq_ignore_ascii_case(name)
+                     && matches!(
+                        &entry.source,
+                        Source::File { path: other_path, .. } if same_file(other_path, path)
+                     )
+               })
+               .map(|(other, _)| other.clone())
+               .collect::<Vec<_>>();
+            for alias in aliases {
+               if let Some(previous) = plugins.remove(&alias) {
+                  retired.push(previous);
+               }
+            }
+         }
+      }
+      for previous in retired {
          previous.stop(Lifecycle::Off);
       }
       let (Code::Linked(pre), true) = (code, requested) else {
@@ -863,14 +928,18 @@ impl Host {
       lock(&self.bundled).get(name).cloned()?.to_arc()
    }
 
-   pub fn restore_bundled(&'static self, name: &str, choices_path: &Path) -> Option<Result<bool, WasmError>> {
+   pub(super) fn prepare_bundled(
+      &self,
+      name: &str,
+      choices_path: &Path,
+   ) -> Option<Result<PreparedBundled, WasmError>> {
       let source = lock(&self.bundled).get(name).cloned()?;
       let choices = match choices(choices_path, name) {
          Ok(choices) => choices,
          Err(err) => return Some(Err(err)),
       };
       let bytes = match source.read() {
-         Ok(bytes) => bytes,
+         Ok(bytes) => bytes.into_owned(),
          Err(err) => {
             return Some(Err(WasmError::Start {
                name:    name.to_owned(),
@@ -878,7 +947,32 @@ impl Host {
             }));
          },
       };
-      Some(self.load_from_source(name, source.clone(), &bytes, choices))
+      let checked = match self.check_for_choices(name, &bytes, &choices) {
+         Ok(checked) => checked,
+         Err(err) => return Some(Err(err)),
+      };
+      Some(Ok(PreparedBundled {
+         source,
+         bytes,
+         choices,
+         checked,
+      }))
+   }
+
+   pub(super) fn activate_bundled(
+      &'static self,
+      name: &str,
+      prepared: PreparedBundled,
+      storage: PathBuf,
+   ) -> bool {
+      self.load_checked(
+         name,
+         prepared.source,
+         &prepared.bytes,
+         prepared.choices,
+         prepared.checked,
+         storage,
+      )
    }
 
    /// The component plugin `name` runs.
@@ -952,7 +1046,7 @@ impl Host {
       for (name, bytes) in bundled {
          let source = self.store_bundled(&bytes);
          lock(&self.bundled).insert(name.clone(), source.clone());
-         found.insert(name, (source, Ok(bytes)));
+         found.insert(name, Ok((source, bytes)));
       }
       for path in std::fs::read_dir(dir)
          .into_iter()
@@ -964,11 +1058,12 @@ impl Host {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .filter(|_| path.extension().is_some_and(|ext| ext == "wasm"))
+            .map(str::to_owned)
          else {
             continue;
          };
-         let bytes = std::fs::read(&path);
-         found.insert(name.to_owned(), (Source::File(path), bytes));
+         let entry = std::fs::read(&path).map(|bytes| (Source::file(path, &bytes), bytes));
+         found.insert(name, entry);
       }
       let mut saved = SavedChoices::read(choices_path);
       // No plugin starts without its choices, so none is compiled for nothing.
@@ -976,15 +1071,15 @@ impl Host {
          self.compile_missing(&found, saved);
       }
       let mut names = Vec::new();
-      for (name, (source, bytes)) in found {
-         let loaded = bytes
+      for (name, entry) in found {
+         let loaded = entry
             .map_err(|err| {
                WasmError::Start {
                   name:    name.clone(),
                   message: err.to_string(),
                }
             })
-            .and_then(|bytes| {
+            .and_then(|(source, bytes)| {
                let choices = saved
                   .as_mut()
                   .map(|saved| saved.take(&name))
@@ -1429,13 +1524,24 @@ fn manifest(bytes: &[u8]) -> Option<Manifest> {
 mod platform_tests {
    use super::*;
 
-   #[test]
-   fn foreign_component_stays_listed_without_a_session() {
-      // A valid component containing only a manifest. It has no lifecycle export to start.
-      let section = b"\x10sunbird:manifest{\"platform\":\"unknown\", \"enabled\":false}";
+   fn foreign_component(extra: &str) -> Vec<u8> {
+      let manifest = format!(
+         "{{\"platform\":\"unknown\", \"enabled\":false, \"description\":\"{extra}\"}}"
+      );
+      let mut section = Vec::with_capacity(17 + manifest.len());
+      section.push(16);
+      section.extend_from_slice(b"sunbird:manifest");
+      section.extend_from_slice(manifest.as_bytes());
       let mut bytes = b"\0asm\x0d\0\x01\0\0".to_vec();
       bytes.push(u8::try_from(section.len()).unwrap());
       bytes.extend(section);
+      bytes
+   }
+
+   #[test]
+   fn foreign_component_stays_listed_without_a_session() {
+      // A valid component containing only a manifest. It has no lifecycle export to start.
+      let bytes = foreign_component("a");
       let dir = std::env::temp_dir().join("sunbird-platform-test");
       let host = start(&dir).unwrap();
       let name = "unsupported-fixture";
@@ -1457,5 +1563,104 @@ mod platform_tests {
       assert!(plugin.session().is_none());
       assert!(host.toggled().0.iter().any(|enabled| enabled == name));
       host.unload(name);
+   }
+
+   #[test]
+   fn source_rejects_modified_file() {
+      let dir = std::env::temp_dir().join("sunbird-source-integrity-test");
+      let _ = std::fs::create_dir_all(&dir);
+      let path = dir.join("plugin.wasm");
+      let original = foreign_component("orig");
+      std::fs::write(&path, &original).unwrap();
+      let source = Source::file(path.clone(), &original);
+      assert_eq!(source.read().unwrap().as_ref(), original.as_slice());
+      assert_eq!(source.to_arc().as_deref(), Some(original.as_slice()));
+
+      let replacement = foreign_component("evil");
+      std::fs::write(&path, &replacement).unwrap();
+      let err = source.read().unwrap_err();
+      assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+      assert!(source.to_arc().is_none());
+
+      let _ = std::fs::remove_dir_all(&dir);
+   }
+
+   #[test]
+   fn prepare_bundled_rejects_tampered_cache() {
+      let dir = std::env::temp_dir().join("sunbird-platform-test");
+      let host = start(&dir).unwrap();
+      let name = "bundled-integrity-fixture";
+      let bytes = foreign_component("bundled-v1");
+      let source = host.store_bundled(&bytes);
+      let Source::File { path, .. } = &source else {
+         panic!("expected bundled cache to be file-backed");
+      };
+      let cache_path = path.clone();
+      lock(&host.bundled).insert(name.to_owned(), source);
+
+      let choices_path = dir.join("nonexistent-choices.json");
+      let prepared = host
+         .prepare_bundled(name, &choices_path)
+         .expect("bundled entry exists")
+         .expect("intact cache prepares cleanly");
+      assert!(!host.activate_bundled(name, prepared, dir.join("storage-bundled.json")));
+      assert!(host.owns(name));
+
+      std::fs::write(&cache_path, foreign_component("tampered")).unwrap();
+      assert!(host.bundled(name).is_none());
+      let err = host
+         .prepare_bundled(name, &choices_path)
+         .expect("bundled entry exists")
+         .err()
+         .expect("tampered cache must fail prepare_bundled");
+      assert!(err.to_string().contains("changed on disk"), "{err}");
+
+      let _ = std::fs::remove_file(&cache_path);
+      lock(&host.bundled).remove(name);
+      host.unload(name);
+   }
+
+   #[cfg(unix)]
+   #[test]
+   fn load_checked_retires_same_file_case_alias() {
+      let dir = std::env::temp_dir().join("sunbird-platform-test");
+      let host = start(&dir).unwrap();
+      let alias_dir = std::env::temp_dir().join("sunbird-case-alias-test");
+      let _ = std::fs::remove_dir_all(&alias_dir);
+      std::fs::create_dir_all(&alias_dir).unwrap();
+
+      let upper_path = alias_dir.join("AliasFixture.wasm");
+      let lower_path = alias_dir.join("aliasfixture.wasm");
+      let bytes_a = foreign_component("one");
+      std::fs::write(&upper_path, &bytes_a).unwrap();
+      std::os::unix::fs::symlink(&upper_path, &lower_path).unwrap();
+
+      let checked_a = host.check("AliasFixture", &bytes_a).unwrap();
+      host.load_checked(
+         "AliasFixture",
+         Source::file(upper_path.clone(), &bytes_a),
+         &bytes_a,
+         Choices::default(),
+         checked_a,
+         alias_dir.join("a.json"),
+      );
+      assert!(host.owns("AliasFixture"));
+
+      let bytes_b = foreign_component("two");
+      std::fs::write(&upper_path, &bytes_b).unwrap();
+      let checked_b = host.check("aliasfixture", &bytes_b).unwrap();
+      host.load_checked(
+         "aliasfixture",
+         Source::file(lower_path, &bytes_b),
+         &bytes_b,
+         Choices::default(),
+         checked_b,
+         alias_dir.join("b.json"),
+      );
+      assert!(!host.owns("AliasFixture"));
+      assert!(host.owns("aliasfixture"));
+
+      host.unload("aliasfixture");
+      let _ = std::fs::remove_dir_all(&alias_dir);
    }
 }
