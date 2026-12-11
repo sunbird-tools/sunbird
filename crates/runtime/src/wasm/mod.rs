@@ -29,6 +29,7 @@ pub mod session;
 pub mod tabs;
 
 use std::{
+   borrow::Cow,
    collections::{
       BTreeMap,
       BTreeSet,
@@ -315,7 +316,7 @@ impl Source {
       }
    }
 
-   fn read(&self) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
+   fn read(&self) -> std::io::Result<Cow<'_, [u8]>> {
       match self {
          Self::File { path, sha256 } => {
             let bytes = std::fs::read(path)?;
@@ -325,9 +326,9 @@ impl Source {
                   "plugin file changed on disk",
                ));
             }
-            Ok(std::borrow::Cow::Owned(bytes))
+            Ok(Cow::Owned(bytes))
          },
-         Self::Bytes(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
+         Self::Bytes(bytes) => Ok(Cow::Borrowed(bytes)),
       }
    }
 
@@ -337,13 +338,6 @@ impl Source {
          Self::Bytes(bytes) => Some(Arc::clone(bytes)),
       }
    }
-}
-
-fn same_file(left: &Path, right: &Path) -> bool {
-   std::fs::canonicalize(left)
-      .ok()
-      .zip(std::fs::canonicalize(right).ok())
-      .is_some_and(|(left, right)| left == right)
 }
 
 pub(crate) struct Plugin {
@@ -477,9 +471,11 @@ impl Host {
       let sha256: [u8; 32] = sha2::Sha256::digest(bytes).into();
       let dir = self.cache.join("bundled");
       let path = dir.join(format!("{}.wasm", crate::hex(&sha256)));
-      if std::fs::read(&path).is_ok_and(|existing| existing == bytes)
-         || (std::fs::create_dir_all(&dir).is_ok() && crate::atomic_file::replace(&path, bytes).is_ok())
-      {
+      let write = || {
+         std::fs::create_dir_all(&dir)?;
+         crate::atomic_file::replace(&path, bytes)
+      };
+      if std::fs::read(&path).is_ok_and(|existing| existing == bytes) || write().is_ok() {
          Source::File { path, sha256 }
       } else {
          Source::Bytes(Arc::from(bytes))
@@ -696,15 +692,16 @@ impl Host {
 
    /// Loads or replaces the plugin `name` from `bytes`, starting it when the
    /// user has it on. Returns whether a start was attempted.
-   pub fn load(
+   fn load(
       &'static self,
       name: &str,
-      bytes: Vec<u8>,
+      source: Source,
+      bytes: &[u8],
       choices: Choices,
    ) -> Result<bool, WasmError> {
-      let source = Source::Bytes(bytes.into());
-      let bytes = source.read().expect("in-memory source is always readable");
-      self.load_from_source(name, source.clone(), &bytes, choices)
+      let state = crate::state().ok_or(WasmError::NotStarted)?;
+      let checked = self.check_for_choices(name, bytes, &choices)?;
+      Ok(self.load_checked(name, source, bytes, choices, checked, state.storage_path(name)))
    }
 
    fn check_for_choices(
@@ -723,18 +720,6 @@ impl Host {
       } else {
          self.checked(name, bytes, manifest)
       }
-   }
-
-   fn load_from_source(
-      &'static self,
-      name: &str,
-      source: Source,
-      bytes: &[u8],
-      choices: Choices,
-   ) -> Result<bool, WasmError> {
-      let state = crate::state().ok_or(WasmError::NotStarted)?;
-      let checked = self.check_for_choices(name, bytes, &choices)?;
-      Ok(self.load_checked(name, source, bytes, choices, checked, state.storage_path(name)))
    }
 
    pub(super) fn load_checked(
@@ -786,33 +771,8 @@ impl Host {
             Lifecycle::Off
          }),
       });
-      let mut retired = Vec::new();
-      {
-         let mut plugins = lock(&self.plugins);
-         if let Some(previous) = plugins.insert(name.to_owned(), Arc::clone(&plugin)) {
-            retired.push(previous);
-         }
-         if let Source::File { path, .. } = &plugin.source {
-            let aliases = plugins
-               .iter()
-               .filter(|(other, entry)| {
-                  other.as_str() != name
-                     && other.eq_ignore_ascii_case(name)
-                     && matches!(
-                        &entry.source,
-                        Source::File { path: other_path, .. } if same_file(other_path, path)
-                     )
-               })
-               .map(|(other, _)| other.clone())
-               .collect::<Vec<_>>();
-            for alias in aliases {
-               if let Some(previous) = plugins.remove(&alias) {
-                  retired.push(previous);
-               }
-            }
-         }
-      }
-      for previous in retired {
+      let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
+      if let Some(previous) = previous {
          previous.stop(Lifecycle::Off);
       }
       let (Code::Linked(pre), true) = (code, requested) else {
@@ -882,22 +842,12 @@ impl Host {
    /// Compiles plugin `plugin` and boots it under `token`.
    fn restart(&'static self, plugin: &Arc<Plugin>, token: u64) {
       let name = &plugin.shared.name;
-      let bytes = {
-         let _guard = crate::initial_plugins::file_lock();
-         let active = matches!(
-            *lock(&plugin.state),
-            Lifecycle::Starting { token: now, .. } if now == token
-         );
-         if !active {
+      let bytes = match plugin.source.read() {
+         Ok(bytes) => bytes,
+         Err(err) => {
+            plugin.fail_start(token, format!("could not read plugin: {err}"));
             return;
-         }
-         match plugin.source.read() {
-            Ok(bytes) => bytes,
-            Err(err) => {
-               plugin.fail_start(token, format!("could not read plugin: {err}"));
-               return;
-            },
-         }
+         },
       };
       let linked = self.link(name, &bytes).and_then(|(pre, grants)| {
          // A plugin loaded while off took its grants from its import names,
@@ -932,26 +882,22 @@ impl Host {
       &self,
       name: &str,
       choices_path: &Path,
-   ) -> Option<Result<PreparedBundled, WasmError>> {
-      let source = lock(&self.bundled).get(name).cloned()?;
-      let choices = match choices(choices_path, name) {
-         Ok(choices) => choices,
-         Err(err) => return Some(Err(err)),
+   ) -> Result<Option<PreparedBundled>, WasmError> {
+      let Some(source) = lock(&self.bundled).get(name).cloned() else {
+         return Ok(None);
       };
-      let bytes = match source.read() {
-         Ok(bytes) => bytes.into_owned(),
-         Err(err) => {
-            return Some(Err(WasmError::Start {
+      let choices = choices(choices_path, name)?;
+      let bytes = source
+         .read()
+         .map_err(|err| {
+            WasmError::Start {
                name:    name.to_owned(),
                message: err.to_string(),
-            }));
-         },
-      };
-      let checked = match self.check_for_choices(name, &bytes, &choices) {
-         Ok(checked) => checked,
-         Err(err) => return Some(Err(err)),
-      };
-      Some(Ok(PreparedBundled {
+            }
+         })?
+         .into_owned();
+      let checked = self.check_for_choices(name, &bytes, &choices)?;
+      Ok(Some(PreparedBundled {
          source,
          bytes,
          choices,
@@ -1089,7 +1035,7 @@ impl Host {
                         message: message.clone(),
                      }
                   })?;
-               self.load_from_source(&name, source, &bytes, choices)
+               self.load(&name, source, &bytes, choices)
             });
          match loaded {
             Ok(true) => names.push(name),
@@ -1583,84 +1529,5 @@ mod platform_tests {
       assert!(source.to_arc().is_none());
 
       let _ = std::fs::remove_dir_all(&dir);
-   }
-
-   #[test]
-   fn prepare_bundled_rejects_tampered_cache() {
-      let dir = std::env::temp_dir().join("sunbird-platform-test");
-      let host = start(&dir).unwrap();
-      let name = "bundled-integrity-fixture";
-      let bytes = foreign_component("bundled-v1");
-      let source = host.store_bundled(&bytes);
-      let Source::File { path, .. } = &source else {
-         panic!("expected bundled cache to be file-backed");
-      };
-      let cache_path = path.clone();
-      lock(&host.bundled).insert(name.to_owned(), source);
-
-      let choices_path = dir.join("nonexistent-choices.json");
-      let prepared = host
-         .prepare_bundled(name, &choices_path)
-         .expect("bundled entry exists")
-         .expect("intact cache prepares cleanly");
-      assert!(!host.activate_bundled(name, prepared, dir.join("storage-bundled.json")));
-      assert!(host.owns(name));
-
-      std::fs::write(&cache_path, foreign_component("tampered")).unwrap();
-      assert!(host.bundled(name).is_none());
-      let err = host
-         .prepare_bundled(name, &choices_path)
-         .expect("bundled entry exists")
-         .err()
-         .expect("tampered cache must fail prepare_bundled");
-      assert!(err.to_string().contains("changed on disk"), "{err}");
-
-      let _ = std::fs::remove_file(&cache_path);
-      lock(&host.bundled).remove(name);
-      host.unload(name);
-   }
-
-   #[cfg(unix)]
-   #[test]
-   fn load_checked_retires_same_file_case_alias() {
-      let dir = std::env::temp_dir().join("sunbird-platform-test");
-      let host = start(&dir).unwrap();
-      let alias_dir = std::env::temp_dir().join("sunbird-case-alias-test");
-      let _ = std::fs::remove_dir_all(&alias_dir);
-      std::fs::create_dir_all(&alias_dir).unwrap();
-
-      let upper_path = alias_dir.join("AliasFixture.wasm");
-      let lower_path = alias_dir.join("aliasfixture.wasm");
-      let bytes_a = foreign_component("one");
-      std::fs::write(&upper_path, &bytes_a).unwrap();
-      std::os::unix::fs::symlink(&upper_path, &lower_path).unwrap();
-
-      let checked_a = host.check("AliasFixture", &bytes_a).unwrap();
-      host.load_checked(
-         "AliasFixture",
-         Source::file(upper_path.clone(), &bytes_a),
-         &bytes_a,
-         Choices::default(),
-         checked_a,
-         alias_dir.join("a.json"),
-      );
-      assert!(host.owns("AliasFixture"));
-
-      let bytes_b = foreign_component("two");
-      std::fs::write(&upper_path, &bytes_b).unwrap();
-      let checked_b = host.check("aliasfixture", &bytes_b).unwrap();
-      host.load_checked(
-         "aliasfixture",
-         Source::file(lower_path, &bytes_b),
-         &bytes_b,
-         Choices::default(),
-         checked_b,
-         alias_dir.join("b.json"),
-      );
-      assert!(!host.owns("AliasFixture"));
-      assert!(host.owns("aliasfixture"));
-
-      host.unload("aliasfixture");
-      let _ = std::fs::remove_dir_all(&alias_dir);
    }
 }

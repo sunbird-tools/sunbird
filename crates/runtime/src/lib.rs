@@ -1071,7 +1071,6 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
    if let Some(host) = wasm_owner(name) {
       let prepared = host
          .prepare_bundled(name, &state.choices_path())
-         .transpose()
          .map_err(Error::Wasm)?;
       let file = state.plugins_dir().join(format!("{name}.wasm"));
       std::fs::remove_file(&file).map_err(io_error(&file))?;
