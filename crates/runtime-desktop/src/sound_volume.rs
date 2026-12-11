@@ -4,24 +4,43 @@
 //! other register as Discord passed it. Voice, video and the media engine's
 //! sounds keep their level.
 
-use std::sync::atomic::{
-   AtomicBool,
-   AtomicU32,
-   AtomicUsize,
-   Ordering,
+use std::sync::{
+   Mutex,
+   OnceLock,
+   PoisonError,
+   atomic::{
+      AtomicBool,
+      AtomicU32,
+      AtomicUsize,
+      Ordering,
+   },
 };
 
 use phoenix_hook::image::Image;
+use phoenix_sigs::locate::{
+   apply_all,
+   sounds::SecretRingtone,
+};
 
 /// The factor as `f32` bits, which the shim reads. 1.0 while no plugin holds
 /// one, which leaves every volume exact.
 static FACTOR: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 static PLAY: AtomicUsize = AtomicUsize::new(0);
 static HOOKED: AtomicBool = AtomicBool::new(false);
+static RINGTONE: OnceLock<SecretRingtone> = OnceLock::new();
+static RINGTONE_STATE: Mutex<(bool, bool)> = Mutex::new((false, false));
 
 /// Hooks the sound player from [`crate::prepare`], before Discord's threads
 /// run.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   match crate::located::get("sounds::secret_ringtone", || {
+      phoenix_sigs::locate::sounds::secret_ringtone(ix)
+   }) {
+      Ok(ringtone) => {
+         let _ = RINGTONE.set(ringtone);
+      },
+      Err(err) => log::warn!("secret ringtone: {err}, call ringtone roll stays as shipped"),
+   }
    match crate::located::get("sounds::play", || phoenix_sigs::locate::sounds::play(ix)) {
       Ok(play) => {
          // SAFETY: runs before Discord's threads, and the shim keeps the
@@ -40,6 +59,41 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 
 pub fn ready() -> bool {
    HOOKED.load(Ordering::Acquire)
+}
+
+pub fn ringtone_ready() -> bool {
+   RINGTONE.get().is_some()
+}
+
+/// Forces Discord's 1-in-1000 secret call ringtone roll on or off, and when
+/// `only_snow` is set on x86-64, forces the coin flip to Snow Halation.
+pub fn set_ringtone(always: bool, only_snow: bool) {
+   let (Some(found), Some(state)) = (RINGTONE.get(), phoenix_runtime::state()) else {
+      return;
+   };
+   let snow = always && only_snow;
+   let mut current = RINGTONE_STATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   if current.0 != always {
+      // SAFETY: the locator patches one x86 opcode byte or one aligned arm64
+      // instruction, so any thread at the roll executes the branch whole.
+      match unsafe { apply_all(&state.image, std::slice::from_ref(&found.always), always) } {
+         Ok(()) => current.0 = always,
+         Err(err) => log::error!("secret ringtone: {err}"),
+      }
+   }
+   if current.1 != snow {
+      if let Some(patch) = &found.only_snow {
+         // SAFETY: single x86 opcode byte inside one aligned word.
+         match unsafe { apply_all(&state.image, std::slice::from_ref(patch), snow) } {
+            Ok(()) => current.1 = snow,
+            Err(err) => log::error!("secret ringtone snow: {err}"),
+         }
+      } else {
+         current.1 = snow;
+      }
+   }
 }
 
 /// Plays sounds at the lowest of `held`, each a percentage, or as Discord

@@ -20,6 +20,7 @@ use crate::{
          Op,
       },
    },
+   locate::CodePatch,
 };
 
 /// The play function, which takes the sound's volume as an `f32` argument.
@@ -258,4 +259,113 @@ mod arm64 {
          Volume::Clobbered
       })
    }
+}
+
+/// The 1-in-1000 secret ringtone roll (`rng % 1000 == 499`) and its 50/50
+/// `call_ringing_beat` vs. `call_ringing_snow_halation` coin flip in
+/// `sounds.rs`.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SecretRingtone {
+   /// Skips the `rng % 1000 != 499` exit so normal calls always play a secret
+   /// ringtone (Halloween and Winter event ringtones branch earlier and stay).
+   pub always:    CodePatch,
+   /// Forces bit 32 of the roll to 1 so the coin flip picks Snow Halation (and
+   /// its 26-byte slice length).
+   pub only_snow: Option<CodePatch>,
+}
+
+const RINGTONE_ROLL: u64 = 499;
+const ARM64_NOP: u32 = 0xD503_201F;
+
+pub fn secret_ringtone(ix: &Index<'_>) -> Found<SecretRingtone> {
+   use phoenix_hook::arm64::Insn;
+
+   let mut candidates = Vec::new();
+   for hit in ix.literal(b"call_ringing_snow_halation").iter() {
+      let func = if ix.outlined(hit.start, 12).is_some() {
+         let Ok(caller) = hit.callers().one("secret ringtone's caller") else {
+            continue;
+         };
+         caller
+      } else {
+         *hit
+      };
+      if !candidates.iter().any(|seen: &Func<'_>| seen.start == func.start) {
+         candidates.push(func);
+      }
+   }
+   let mut found = Vec::new();
+   for ring in candidates {
+      let steps = ring.steps();
+      let mut rolls = Vec::new();
+      for (at, pair) in steps.windows(2).enumerate() {
+         if matches!(pair[0].op, Op::Cmp { value: RINGTONE_ROLL, .. })
+            && matches!(pair[1].op, Op::Branch(_))
+         {
+            rolls.push(at + 1);
+         }
+      }
+      if let [branch_idx] = rolls[..] {
+         found.push((steps, branch_idx));
+      }
+   }
+   let (steps, branch_idx) = match found.len() {
+      1 => found.swap_remove(0),
+      0 => return Err("no secret ringtone roll found".into()),
+      n => return Err(format!("secret ringtone roll matched {n} times")),
+   };
+   let branch = steps[branch_idx];
+   let always = match ix.isa {
+      #[cfg(desktop_locators)]
+      Isa::X86_64 { .. } => {
+         // `edx` is `rng % 1000` (0..999), so `cmp edx, 499` clears OF and `jo`
+         // never jumps.
+         match ix.image.read(branch.at, 2) {
+            Some(&[0x75, _]) => CodePatch::at(ix, branch.at, &[0x70])?,
+            Some(&[0x0F, 0x85]) => CodePatch::at(ix, branch.at + 1, &[0x80])?,
+            _ => return Err(format!("ringtone roll branch at {:#x} is no jne", branch.at)),
+         }
+      },
+      Isa::Aarch64 => {
+         match branch.native {
+            Native::Arm64(Insn::BCond { cond: 1, .. }) => {
+               CodePatch::at(ix, branch.at, &ARM64_NOP.to_le_bytes())?
+            },
+            _ => return Err(format!("ringtone roll branch at {:#x} is no b.ne", branch.at)),
+         }
+      },
+      Isa::Thumb2 => return Err("Desktop Phoenix has no Thumb-2 build".into()),
+   };
+   let tail = &steps[branch_idx + 1..steps.len().min(branch_idx + 14)];
+   let only_snow = match ix.isa {
+      #[cfg(desktop_locators)]
+      Isa::X86_64 { .. } => x86_snow_patch(ix, tail),
+      Isa::Aarch64 | Isa::Thumb2 => None,
+   };
+   Ok(SecretRingtone { always, only_snow })
+}
+
+/// Forces the x86-64 coin flip between the two secret ringtones to Snow
+/// Halation.
+///
+/// The coin flip masks the roll with `1 << 32` via `REX.W AND r64, r64`, then
+/// shifts right by 32 for the length and tests it for `cmove`. Rewriting
+/// `0x21` (`AND`) to `0x89` (`MOV`) sets the register to `1 << 32`, giving
+/// length 26 and keeping `call_ringing_snow_halation`.
+#[cfg(desktop_locators)]
+fn x86_snow_patch(ix: &Index<'_>, tail: &[crate::index::Step]) -> Option<CodePatch> {
+   let mut masks = Vec::new();
+   for step in tail {
+      if step.len == 3
+         && let Some(&[rex, 0x21, modrm]) = ix.image.read(step.at, 3)
+         && rex & 0xF8 == 0x48
+         && modrm >= 0xC0
+      {
+         masks.push(step.at + 1);
+      }
+   }
+   let [opcode_at] = masks[..] else {
+      return None;
+   };
+   CodePatch::at(ix, opcode_at, &[0x89]).ok()
 }

@@ -80,6 +80,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`silent-message-toggle`](plugins/silent-message-toggle) | Sends messages without notifying anyone, always or when they start with a prefix |
 | [`silent-typing`](plugins/silent-typing) | Prevents Discord from sending typing indicators |
 | [`spoiler-mode`](plugins/spoiler-mode) | Adds a toggle to automatically spoiler everything you send |
+| [`sticker-paste`](plugins/sticker-paste) | Inserts picked stickers into the message box as links instead of sending them (Desktop) |
 | [`text-replace`](plugins/text-replace) | Rewrites your outgoing messages by find and replace rules |
 | [`translate`](plugins/translate) | Translates messages from the message menu, or every message in selected channels, using Kagi or Google |
 | [`unsuppress-embeds`](plugins/unsuppress-embeds) | Suppresses or unsuppresses embeds on messages from the message menu |
@@ -123,8 +124,11 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`no-pending-count`](plugins/no-pending-count) | Hides the badge counts of incoming friend requests and message requests (Desktop) |
 | [`no-telemetry`](plugins/no-telemetry) | Blocks Discord's analytics events and client metrics |
 | [`no-profile-themes`](plugins/no-profile-themes) | Strips profile themes, effects, avatar decorations, and name styles |
+| [`no-system-badge`](plugins/no-system-badge) | Hides the unread badge on the system tray icon and the taskbar or Dock (Desktop) |
 | [`notification-volume`](plugins/notification-volume) | Plays notification, call and other app sounds quieter (Desktop) |
+| [`plain-folder-icon`](plugins/plain-folder-icon) | Shows Discord's plain folder icon on collapsed server folders instead of the 2x2 server grid (Desktop) |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |
+| [`secret-ring-tone`](plugins/secret-ring-tone) | Plays Discord's 1-in-1000 secret call ringtone on every incoming call (Desktop) |
 | [`taptap`](plugins/taptap) | Double-tap a message to reply, or your own to edit |
 
 </details>

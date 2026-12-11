@@ -17,6 +17,8 @@ use crate::{
       },
    },
    locate::{
+      CodePatch,
+      arm64_b,
       rail,
       scale_fade::ScaleFadeLayout,
    },
@@ -155,18 +157,13 @@ struct Put {
    value: Option<u64>,
 }
 
-/// The grid is the loader of [`MEDIA_BADGE`] that only the loader of
-/// [`rail::FOLDER`] calls, from `GRID_SITES` places. `img_new` is `img(&str)`
-/// from [`crate::locate::image::img_builders`].
-///
-/// 2.0.100825 has the folder load the id and hand it to the grid as a `&str`,
-/// in the first call after each load.
-pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
+/// The folder grid function `folders` calls from [`GRID_SITES`] places, and
+/// whether `folders` passes the badge's element id to it as `&str`.
+fn locate_grid(ix: &Index<'_>, folders: usize) -> Found<(usize, bool)> {
    /// How far past a load of the id in the folder its grid call comes.
    const NAME_REACH: usize = 0x80;
    /// The longest outlined stub, in instructions.
    const OUTLINED: usize = 12;
-   let folders = rail::loader(ix, rail::FOLDER)?;
    // macOS 2.0.100825 loads the id in an outlined stub, which stands for
    // the calls to it.
    let loads = ix
@@ -220,6 +217,91 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
       &format!("the folder grid {folders:#x} calls from {GRID_SITES} places"),
       &grids,
    )?;
+   Ok((grid, takes_name))
+}
+
+/// The branch in the folder row that draws only the plain folder glyph.
+///
+/// Normally taken when the folder is open (`slide >= 1.0`), it is patched to
+/// jump unconditionally so collapsed folders draw the plain glyph instead of
+/// the 2x2 server icon grid.
+pub fn plain_icon(ix: &Index<'_>) -> Found<CodePatch> {
+   use phoenix_hook::arm64::Insn;
+
+   use crate::index::Native;
+
+   let folders = rail::loader(ix, rail::FOLDER)?;
+   let (grid, _) = locate_grid(ix, folders)?;
+   let mut sites = ix.func(grid)?.flat_call_sites();
+   sites.sort_unstable();
+   let [first_grid, second_grid] = sites[..] else {
+      return Err(format!("folder grid {grid:#x} has {} call sites", sites.len()));
+   };
+   let steps = ix.func(folders)?.steps();
+   let mut found = Vec::new();
+   for (index, step) in steps.iter().enumerate() {
+      if step.at >= first_grid {
+         break;
+      }
+      let Op::Branch(plain_target) = step.op else {
+         continue;
+      };
+      if !(first_grid < plain_target && plain_target < second_grid) {
+         continue;
+      }
+      let next_closed = steps[index + 1..]
+         .iter()
+         .take(4)
+         .find_map(|next| {
+            if let Op::Branch(closed) = next.op {
+               Some(closed)
+            } else {
+               None
+            }
+         });
+      let Some(closed_target) = next_closed else {
+         continue;
+      };
+      if !(plain_target < closed_target && closed_target < second_grid) {
+         continue;
+      }
+      let Some(plain_start) = steps.iter().position(|s| s.at == plain_target) else {
+         continue;
+      };
+      let ends_before_closed = steps[plain_start..]
+         .iter()
+         .take_while(|s| s.at < closed_target)
+         .last()
+         .is_some_and(|last| matches!(last.op, Op::Jump(join) if join > second_grid));
+      if ends_before_closed {
+         found.push((step.at, plain_target, step.native));
+      }
+   }
+   let (site, target, native) = one("plain folder icon branch", &found)?;
+   if let Native::Arm64(insn) = native {
+      return match insn {
+         Insn::BCond { .. } => CodePatch::at(ix, site, &arm64_b(site, target)?.to_le_bytes()),
+         _ => Err(format!("plain folder branch at {site:#x} is no b.cond")),
+      };
+   }
+   match ix.image.read(site, 2) {
+      Some(&[short, _]) if short & 0xF0 == 0x70 => CodePatch::at(ix, site, &[0xEB]),
+      Some(&[0x0F, near]) if near & 0xF0 == 0x80 && site % 8 != 7 => {
+         CodePatch::at(ix, site, &[0x90, 0xE9])
+      },
+      _ => Err(format!("plain folder branch at {site:#x} is no patchable jcc")),
+   }
+}
+
+/// The grid is the loader of [`MEDIA_BADGE`] that only the loader of
+/// [`rail::FOLDER`] calls, from `GRID_SITES` places. `img_new` is `img(&str)`
+/// from [`crate::locate::image::img_builders`].
+///
+/// 2.0.100825 has the folder load the id and hand it to the grid as a `&str`,
+/// in the first call after each load.
+pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
+   let folders = rail::loader(ix, rail::FOLDER)?;
+   let (grid, takes_name) = locate_grid(ix, folders)?;
    crate::locate::entry_hookable(ix, grid)?;
 
    let (layer, mut layout) = layer_push(ix, grid)?;

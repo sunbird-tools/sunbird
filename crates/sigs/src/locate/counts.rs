@@ -669,3 +669,54 @@ fn same_shape(ix: &Index<'_>, first: usize, second: usize) -> bool {
    let common = row[second.len()];
    first.len().max(second.len()) <= common + common / 32
 }
+
+/// `(state, count) f(iter)`, the tally in `badge.rs` that combines every
+/// signed-in account's unread dot and mention count for the OS taskbar, Dock
+/// and system tray badge.
+///
+/// The caller logs `app badge` (distinct from `app badge: OS setting`) and is
+/// the tally's only caller. The tally takes one argument, loads no static data
+/// and makes at most one call, dropping the iterator before returning.
+pub fn system_badge(ix: &Index<'_>) -> Found<usize> {
+   let flat = |func: Func<'_>| {
+      if ix.outlined(func.start, 12).is_some() {
+         func.callers().iter().map(|caller| caller.start).collect::<Vec<_>>()
+      } else {
+         vec![func.start]
+      }
+   };
+   let os_setting = ix
+      .literal(b"app badge: OS setting")
+      .into_iter()
+      .flat_map(&flat)
+      .collect::<Vec<_>>();
+   let mut updaters = ix
+      .literal(b"app badge")
+      .into_iter()
+      .flat_map(&flat)
+      .filter(|start| !os_setting.contains(start))
+      .collect::<Vec<_>>();
+   updaters.sort_unstable();
+   updaters.dedup();
+   let updater = one("app badge updater", &updaters)?;
+   let mut found = Vec::new();
+   for callee in ix.func(updater)?.calls() {
+      let Ok(func) = ix.func(callee) else {
+         continue;
+      };
+      let callers = func.flat_callers();
+      let only_caller = callers.len() == 1
+         && callers.iter().all(|caller| caller.start == updater);
+      if only_caller
+         && func.loads().is_empty()
+         && func.calls().len() <= 1
+         && !reads_arg(ix, &func, 1)
+         && !found.contains(&callee)
+      {
+         found.push(callee);
+      }
+   }
+   let sum = one("system badge tally", &found)?;
+   entry_hookable(ix, sum)?;
+   Ok(sum)
+}

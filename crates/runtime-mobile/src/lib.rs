@@ -295,6 +295,7 @@ impl Platform for Mobile {
          Tweak::FavoriteMedia => Err(UiRefusal::NotOnThisPlatform),
          Tweak::HideFriendRequestCount
          | Tweak::HideMessageRequestCount
+         | Tweak::HideSystemBadge
          | Tweak::KeepDmCalls
          | Tweak::NoAfkMove
          | Tweak::SaveAvatars
@@ -312,7 +313,10 @@ impl Platform for Mobile {
          | Tweak::WheelLineHeight
          | Tweak::NoAnimationMessageFade
          | Tweak::CtrlEnterSend
-         | Tweak::GifPaste => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::GifPaste
+         | Tweak::PlainFolderIcons
+         | Tweak::SecretRingtone
+         | Tweak::SecretRingtoneSnow => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 

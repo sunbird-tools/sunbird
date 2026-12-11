@@ -396,6 +396,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "no-system-badge"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "no-telemetry"
 version = "0.1.0"
 dependencies = [
@@ -404,6 +411,13 @@ dependencies = [
 
 [[package]]
 name = "notification-volume"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "plain-folder-icon"
 version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
@@ -473,6 +487,13 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scroll-speed-fix"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "secret-ring-tone"
 version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
@@ -593,6 +614,13 @@ dependencies = [
 [[package]]
 name = "spotify-tweaks"
 version = "0.2.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "sticker-paste"
+version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
 ]

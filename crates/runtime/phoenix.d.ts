@@ -1758,10 +1758,11 @@ declare namespace Phoenix {
     /// `"dm.shop"` and `"dm.quests"` rows.
     hide(accessibilityId: string): Remover;
     /// Hides the count of pending friend requests (the DM list's Friends row, the inbox's Friends
-    /// tab, the Friends page's Pending tab and their share of the Home button's count) or message
-    /// requests (the DM list's Message Requests row and their share of the Home button's count)
-    /// until the returned function runs. The requests themselves stay listed. Desktop only.
-    hideCount?(count: "friendRequests" | "messageRequests"): Remover;
+    /// tab, the Friends page's Pending tab and their share of the Home button's count), message
+    /// requests (the DM list's Message Requests row and their share of the Home button's count), or
+    /// the unread badge on the system tray icon and the OS taskbar or Dock (`"systemBadge"`) until
+    /// the returned function runs. The requests and unreads themselves stay listed. Desktop only.
+    hideCount?(count: "friendRequests" | "messageRequests" | "systemBadge"): Remover;
     /// Turns off Desktop Phoenix's solo DM call disconnect after 3 minutes (`"dmCall"`) or the
     /// guild AFK move and disconnect (`"guildAfk"`) until the returned function runs. Desktop
     /// only.
@@ -1783,6 +1784,18 @@ declare namespace Phoenix {
     /// "Message forwarded!" toast instead. Available on Desktop Phoenix builds with a
     /// recognized forward dialog.
     stayAfterForward?(): Remover;
+    /// Draws Discord's plain colored folder glyph on collapsed server folders in place of the 2x2
+    /// server icon grid until the returned function runs. Available on Desktop Phoenix builds with
+    /// a recognized server rail.
+    plainFolderIcons?(): Remover;
+    /// Forces incoming calls to play Discord's 1-in-1000 secret ringtone until the returned
+    /// function runs. With `onlySnow: true` on x86-64 Desktop Phoenix, every call plays Snow
+    /// Halation instead of flipping 50/50 with the beat remix. Seasonal Halloween and Winter call
+    /// ringtones still play during their events.
+    secretRingtone?(options?: { onlySnow?: boolean }): Remover;
+    /// Inserts `text` at the cursor in the open channel's message box on Desktop Phoenix, or at the
+    /// end of the message box on mobile. Resolves to whether the active message box accepted it.
+    insertComposer?(text: string): Promise<boolean>;
     /// Runs `run` and consumes the key while Discord is focused. `ctrl` or `alt` is required.
     /// Desktop supports letters and digits. Where the GPUI shortcut hook is available, use
     /// Discord's key names such as `up`, `f9` and `escape`. On macOS `ctrl` is Command and `alt`

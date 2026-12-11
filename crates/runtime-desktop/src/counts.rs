@@ -1,5 +1,6 @@
-//! Phoenix's pending friend and message request counts, which
-//! `phoenix.ui.hideCount` hides while the requests themselves stay listed.
+//! Phoenix's pending friend and message request counts and system unread
+//! badge, which `phoenix.ui.hideCount` hides while the requests and unreads
+//! themselves stay listed.
 //!
 //! The friend requests count is answered with 0 where Phoenix computes it, for
 //! the DM list's Friends row and the inbox's Friends tab, and taken out of the
@@ -57,6 +58,7 @@ const STATE_NONE: u32 = 0;
 
 static HIDE_FRIEND_REQUESTS: AtomicBool = AtomicBool::new(false);
 static HIDE_MESSAGE_REQUESTS: AtomicBool = AtomicBool::new(false);
+static HIDE_SYSTEM_BADGE: AtomicBool = AtomicBool::new(false);
 /// Linux builds draw each DM badge through its own copy of the badge.
 const BADGES: usize = 2;
 static BADGE: [OnceLock<BadgeFn>; BADGES] = [const { OnceLock::new() }; BADGES];
@@ -74,6 +76,7 @@ const TALLY_DETOURS: [TallyFn; TALLIES] = [tally::<0>, tally::<1>];
 pub enum Count {
    FriendRequests,
    MessageRequests,
+   SystemBadge,
 }
 
 impl FromStr for Count {
@@ -83,6 +86,7 @@ impl FromStr for Count {
       match name {
          "friendRequests" => Ok(Self::FriendRequests),
          "messageRequests" => Ok(Self::MessageRequests),
+         "systemBadge" => Ok(Self::SystemBadge),
          _ => Err(()),
       }
    }
@@ -100,6 +104,7 @@ enum Returns {
 /// Hooks what draws and computes the counts from [`crate::prepare`], before
 /// Discord's threads run.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   install_system_badge(image, ix);
    let found = match crate::located::PENDING_COUNTS.get(ix) {
       Ok(found) => found,
       Err(err) => {
@@ -191,6 +196,22 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
 }
 
+fn install_system_badge(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let sys_badge = crate::located::get("counts::system_badge", || counts::system_badge(ix));
+   // SAFETY: runs before Discord's threads, and `system_badge` matches
+   // `Badge::sum`'s two-register scalar-pair return ABI.
+   if let Some(original) = unsafe {
+      attach::<system_badge::Original>(
+         image,
+         sys_badge,
+         system_badge::detour_addr(),
+         Returns::Registers,
+      )
+   } {
+      system_badge::set(original);
+   }
+}
+
 /// Hooks the DM list's row badges.
 fn attach_badges(image: &Image<'static>, badges: &Badges) {
    match badges {
@@ -254,18 +275,24 @@ unsafe fn attach<F: Copy>(
    Some(original)
 }
 
+pub fn system_badge_ready() -> bool {
+   system_badge::ready()
+}
+
 /// Hides each count in `hidden` and shows the others again.
 pub fn hide(hidden: impl IntoIterator<Item = Count>) {
-   let (mut friends, mut requests) = (false, false);
+   let (mut friends, mut requests, mut system) = (false, false, false);
    for count in hidden {
       match count {
          Count::FriendRequests => friends = true,
          Count::MessageRequests => requests = true,
+         Count::SystemBadge => system = true,
       }
    }
    let friends_changed = HIDE_FRIEND_REQUESTS.swap(friends, Ordering::AcqRel) != friends;
    let requests_changed = HIDE_MESSAGE_REQUESTS.swap(requests, Ordering::AcqRel) != requests;
-   if friends_changed || requests_changed {
+   let system_changed = HIDE_SYSTEM_BADGE.swap(system, Ordering::AcqRel) != system;
+   if friends_changed || requests_changed || system_changed {
       crate::accessories::invalidate_discord_windows();
    }
 }
@@ -457,6 +484,90 @@ mod home_badge {
          "ret",
          original = sym ORIGINAL,
          adjust = sym adjust,
+      );
+   }
+}
+
+/// `Badge::sum(iter) -> (state, count)` for the system tray and taskbar/Dock
+/// badge, returning `(STATE_NONE, 0)` after dropping `iter` while hidden.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod system_badge {
+   use std::sync::{
+      OnceLock,
+      atomic::Ordering,
+   };
+
+   #[repr(C)]
+   pub struct Pair {
+      state: u64,
+      count: u64,
+   }
+
+   pub type Original = unsafe extern "C" fn(usize, usize, usize, usize) -> Pair;
+
+   static ORIGINAL: OnceLock<Original> = OnceLock::new();
+
+   pub fn detour_addr() -> usize {
+      detour as *const () as usize
+   }
+
+   pub fn set(original: Original) {
+      let _ = ORIGINAL.set(original);
+   }
+
+   pub fn ready() -> bool {
+      ORIGINAL.get().is_some()
+   }
+
+   extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize) -> Pair {
+      // SAFETY: the trampoline runs `Badge::sum` with Phoenix's arguments.
+      let pair = unsafe { (*ORIGINAL.wait())(a0, a1, a2, a3) };
+      if super::HIDE_SYSTEM_BADGE.load(Ordering::Acquire) {
+         Pair { state: 0, count: 0 }
+      } else {
+         pair
+      }
+   }
+}
+
+/// `Badge::sum(iter) -> (state, count)` on Win64, returning `(eax, edx)`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod system_badge {
+   use std::sync::atomic::{
+      AtomicUsize,
+      Ordering,
+   };
+
+   pub type Original = usize;
+
+   static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+   pub fn detour_addr() -> usize {
+      shim as *const () as usize
+   }
+
+   pub fn set(original: Original) {
+      ORIGINAL.store(original, Ordering::Release);
+   }
+
+   pub fn ready() -> bool {
+      ORIGINAL.load(Ordering::Acquire) != 0
+   }
+
+   #[unsafe(naked)]
+   extern "C" fn shim() {
+      core::arch::naked_asm!(
+         "sub rsp, 40",
+         "call qword ptr [rip + {original}]",
+         "cmp byte ptr [rip + {hide}], 0",
+         "je 2f",
+         "xor eax, eax",
+         "xor edx, edx",
+         "2:",
+         "add rsp, 40",
+         "ret",
+         original = sym ORIGINAL,
+         hide = sym super::HIDE_SYSTEM_BADGE,
       );
    }
 }

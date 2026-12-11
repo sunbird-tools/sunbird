@@ -23,6 +23,7 @@ use crate::{
       self,
       Count,
    },
+   folder_icons,
    forward,
    reactions,
    roles,
@@ -61,6 +62,8 @@ pub enum Hold {
    NoMessageFade,
    CtrlEnterSend,
    GifPaste,
+   PlainFolderIcons,
+   SecretRingtone { only_snow: bool },
 }
 
 struct Held {
@@ -73,7 +76,8 @@ impl Hold {
    /// What the hold patches, for a plugin whose hold this build lacks.
    const fn what(self) -> &'static str {
       match self {
-         Self::HiddenCount(_) => "request counts",
+         Self::HiddenCount(Count::SystemBadge) => "system badge",
+         Self::HiddenCount(Count::FriendRequests | Count::MessageRequests) => "request counts",
          Self::CallIdleOff(_) => "call idle timers",
          Self::AvatarViewer => "avatar viewer",
          Self::FavoriteMedia => "favorite media",
@@ -95,6 +99,8 @@ impl Hold {
          Self::NoMessageFade => "message fade",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
+         Self::PlainFolderIcons => "folder icons",
+         Self::SecretRingtone { .. } => "call ringtone",
       }
    }
 }
@@ -170,7 +176,12 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
-      Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
+      Hold::PlainFolderIcons => folder_icons::plain_ready(),
+      Hold::SecretRingtone { .. } => sound_volume::ringtone_ready(),
+      Hold::HiddenCount(Count::SystemBadge) => counts::system_badge_ready(),
+      Hold::HiddenCount(Count::FriendRequests | Count::MessageRequests)
+      | Hold::CallIdleOff(_)
+      | Hold::NoF1 => true,
    };
    note(owner, hold, taken);
    if !taken {
@@ -240,7 +251,9 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::HiddenCount(_)
-         | Hold::CallIdleOff(_) => {},
+         | Hold::CallIdleOff(_)
+         | Hold::PlainFolderIcons
+         | Hold::SecretRingtone { .. } => {},
       }
       false
    });
@@ -286,4 +299,12 @@ fn apply(held: &[Held]) {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
    }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
+   folder_icons::set_plain(held.iter().any(|entry| entry.hold == Hold::PlainFolderIcons));
+   let any_ringtone = held
+      .iter()
+      .any(|entry| matches!(entry.hold, Hold::SecretRingtone { .. }));
+   let only_snow = held
+      .iter()
+      .any(|entry| matches!(entry.hold, Hold::SecretRingtone { only_snow: true }));
+   sound_volume::set_ringtone(any_ringtone, only_snow);
 }
