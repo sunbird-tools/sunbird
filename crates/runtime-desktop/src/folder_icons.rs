@@ -11,6 +11,7 @@ use std::{
    },
    sync::{
       Arc,
+      Mutex,
       OnceLock,
       PoisonError,
       RwLock,
@@ -24,14 +25,19 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::{
    index::Isa,
-   locate::folder_icon::{
-      FIELDS,
-      FOLDER,
-      ID_BYTES,
-      IdLayout,
-      LAYER_BYTES,
-      MASK_SIZES,
-      SOURCE_BYTES,
+   locate::{
+      CodePatch,
+      apply_all,
+      folder_icon::{
+         self,
+         FIELDS,
+         FOLDER,
+         ID_BYTES,
+         IdLayout,
+         LAYER_BYTES,
+         MASK_SIZES,
+         SOURCE_BYTES,
+      },
    },
 };
 
@@ -105,6 +111,8 @@ static ICONS: RwLock<Vec<(u64, u64, Arc<str>)>> = RwLock::new(Vec::new());
 /// Read before every grid draws.
 static ANY: AtomicBool = AtomicBool::new(false);
 static HOOKED: OnceLock<Hooked> = OnceLock::new();
+static PLAIN: OnceLock<CodePatch> = OnceLock::new();
+static PLAIN_ON: Mutex<bool> = Mutex::new(false);
 
 /// `original` and `layer` are a [`GridFn`] (or [`NamedGridFn`] for
 /// [`grid_named`]) and a [`LayerFn`] for the mask size whose detour is hooked.
@@ -121,6 +129,12 @@ struct Hooked {
 
 /// Runs before `server_list` hooks the entry the locator reads.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   match crate::located::get("folder_icon::plain_icon", || folder_icon::plain_icon(ix)) {
+      Ok(patch) => {
+         let _ = PLAIN.set(patch);
+      },
+      Err(err) => log::warn!("folder icons: {err}, plain folder icons stay off"),
+   }
    let found = crate::located::FOLDER_GRID.get(ix).and_then(|found| {
       let id = found.check(Isa::HOST, || Ok(crate::located::SCALE_FADE.get(ix)?.layout))?;
       Ok((found, id))
@@ -171,6 +185,31 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       gap: found.layout.fields - SOURCE_BYTES,
    });
    log::info!("folder icons: hooked the folder grid @ {:#x}", found.grid);
+}
+
+pub fn plain_ready() -> bool {
+   PLAIN.get().is_some()
+}
+
+/// Switches collapsed server folders between Discord's plain colored folder
+/// glyph and its 2x2 guild icon grid.
+pub fn set_plain(on: bool) {
+   let (Some(patch), Some(state)) = (PLAIN.get(), phoenix_runtime::state()) else {
+      return;
+   };
+   let mut current = PLAIN_ON.lock().unwrap_or_else(PoisonError::into_inner);
+   if *current == on {
+      return;
+   }
+   // SAFETY: the locator checked that all patched bytes lie in one aligned
+   // word, so any thread at the branch executes the old or new jump whole.
+   if let Err(err) = unsafe { apply_all(&state.image, std::slice::from_ref(patch), on) } {
+      log::error!("plain folder icons: {err}");
+      return;
+   }
+   *current = on;
+   drop(current);
+   server_list::invalidate();
 }
 
 /// False when the grid is not hooked.

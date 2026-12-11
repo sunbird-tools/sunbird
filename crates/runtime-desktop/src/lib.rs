@@ -1044,6 +1044,7 @@ impl Platform for Desktop {
       let hold = match tweak {
          Tweak::HideFriendRequestCount => Hold::HiddenCount(Count::FriendRequests),
          Tweak::HideMessageRequestCount => Hold::HiddenCount(Count::MessageRequests),
+         Tweak::HideSystemBadge => Hold::HiddenCount(Count::SystemBadge),
          Tweak::KeepDmCalls => Hold::CallIdleOff(Timer::DmCall),
          Tweak::NoAfkMove => Hold::CallIdleOff(Timer::GuildAfk),
          Tweak::SaveAvatars => Hold::AvatarViewer,
@@ -1063,6 +1064,9 @@ impl Platform for Desktop {
          Tweak::NoAnimationMessageFade if cfg!(x86_desktop) => Hold::NoMessageFade,
          Tweak::CtrlEnterSend if cfg!(any(x86_desktop, target_os = "macos")) => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::PlainFolderIcons => Hold::PlainFolderIcons,
+         Tweak::SecretRingtone => Hold::SecretRingtone { only_snow: false },
+         Tweak::SecretRingtoneSnow => Hold::SecretRingtone { only_snow: true },
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
          },

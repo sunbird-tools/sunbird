@@ -1499,6 +1499,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "secret ringtone",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = sounds::secret_ringtone(ix)?;
+         if matches!(ix.isa, crate::index::Isa::X86_64 { .. }) && found.only_snow.is_none() {
+            return Err(format!("no snow halation patch past {:#x}", found.always.site));
+         }
+         Ok(format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "call idle",
       families: DESKTOP,
       run:      |ix| {
@@ -1561,6 +1573,12 @@ pub const LOCATORS: &[Locator] = &[
             .collect::<Found<Vec<String>>>()
             .map(|tallies| tallies.join(", "))
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "system badge",
+      families: DESKTOP,
+      run:      |ix| counts::system_badge(ix).and_then(|func| hookable(ix, func)),
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -1642,6 +1660,12 @@ pub const LOCATORS: &[Locator] = &[
             found.save
          ))
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "plain folder icon",
+      families: DESKTOP,
+      run:      |ix| folder_icon::plain_icon(ix).map(|patch| format!("{patch:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {

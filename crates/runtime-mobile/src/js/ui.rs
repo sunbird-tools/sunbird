@@ -415,6 +415,16 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
          }
       })?,
    )?;
+   let insert_owner = plugin.to_owned();
+   ui.set(
+      "insertComposer",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String| {
+         in_background(&ctx, &insert_owner, move || {
+            let ok = crate::patches::commands::queue_insert_composer(&text).is_ok();
+            Settlement::Bool(Ok(ok))
+         })
+      })?,
+   )?;
    ui.set(
       "toast",
       Function::new(ctx.clone(), |text: String| {

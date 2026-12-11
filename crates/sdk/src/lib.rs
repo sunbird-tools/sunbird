@@ -129,6 +129,8 @@ names! {
    Tweak {
       HideFriendRequestCount = "hide-friend-request-count",
       HideMessageRequestCount = "hide-message-request-count",
+      /// Hides the unread badge on the system tray icon and the OS taskbar or Dock.
+      HideSystemBadge = "hide-system-badge",
       /// The solo DM call disconnect after 3 minutes.
       KeepDmCalls = "keep-dm-calls",
       /// The guild AFK move and disconnect.
@@ -173,6 +175,12 @@ names! {
       /// A GIF chosen in the picker goes into the message box as its link instead of being
       /// sent. Desktop.
       GifPaste = "gif-paste",
+      /// Collapsed server folders draw Discord's plain colored folder glyph.
+      PlainFolderIcons = "plain-folder-icons",
+      /// Incoming calls always play a secret ringtone.
+      SecretRingtone = "secret-ringtone",
+      /// Incoming calls always play Snow Halation on x86-64.
+      SecretRingtoneSnow = "secret-ringtone-snow",
    }
 }
 

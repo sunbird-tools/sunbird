@@ -2713,6 +2713,45 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          })?,
       )?;
    }
+   if crate::folder_icons::plain_ready() {
+      let plain_owner = plugin.to_owned();
+      ui.set(
+         "plainFolderIcons",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            hold_handle(&ctx, &plain_owner, Hold::PlainFolderIcons)
+         })?,
+      )?;
+   }
+   if crate::sound_volume::ringtone_ready() {
+      let ring_owner = plugin.to_owned();
+      ui.set(
+         "secretRingtone",
+         Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, options: Opt<Option<Object<'js>>>| {
+               let only_snow = match options.0.flatten() {
+                  Some(options) => options.get::<_, Option<bool>>("onlySnow")?.unwrap_or(false),
+                  None => false,
+               };
+               hold_handle(&ctx, &ring_owner, Hold::SecretRingtone { only_snow })
+            },
+         )?,
+      )?;
+   }
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   if composer::input::located() {
+      let insert_owner = plugin.to_owned();
+      ui.set(
+         "insertComposer",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String| {
+            in_background(&ctx, &insert_owner, move || {
+               let ok = phoenix_runtime::platform()
+                  .is_some_and(|platform| platform.insert_composer(&text).is_ok());
+               Settlement::Bool(Ok(ok))
+            })
+         })?,
+      )?;
+   }
    let shortcut_owner = plugin.to_owned();
    ui.set(
       "addShortcut",
@@ -3089,7 +3128,13 @@ fn hide_count<'js>(ctx: &Ctx<'js>, plugin: &str, name: &str) -> rquickjs::Result
    let count = name.parse::<Count>().map_err(|()| {
       Exception::throw_type(
          ctx,
-         &format!("unknown count {name:?}, expected \"friendRequests\" or \"messageRequests\""),
+         &format!(
+            concat!(
+               "unknown count {:?}, expected \"friendRequests\", ",
+               "\"messageRequests\" or \"systemBadge\""
+            ),
+            name,
+         ),
       )
    })?;
    hold_handle(ctx, plugin, Hold::HiddenCount(count))
