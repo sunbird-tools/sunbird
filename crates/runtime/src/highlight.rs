@@ -111,6 +111,22 @@ const fn identifier_char(ch: char) -> bool {
       || (!ch.is_ascii() && !ch.is_whitespace() && ch != '\u{feff}')
 }
 
+fn string_end(source: &str, start: usize) -> usize {
+   let quote = source.as_bytes()[start];
+   let mut chars = source[start + 1..].char_indices();
+   while let Some((offset, ch)) = chars.next() {
+      match ch {
+         '\\' => {
+            let _ = chars.next();
+         },
+         '\n' if quote != b'`' => return start + 1 + offset,
+         _ if ch == char::from(quote) => return start + 2 + offset,
+         _ => {},
+      }
+   }
+   source.len()
+}
+
 /// Splits JavaScript `source` into colored runs that together are all of it.
 // ponytail: no regex literals or template `${}` nesting; both read as strings
 // or plain text, which only miscolors, never drops text.
@@ -136,23 +152,7 @@ pub fn js(source: &str) -> Vec<(Kind, &str)> {
             Kind::Comment
          },
          b'"' | b'\'' | b'`' => {
-            at += 1;
-            while at < len {
-               match bytes[at] {
-                  b'\\' => at += 2,
-                  quote if quote == byte => {
-                     at += 1;
-                     break;
-                  },
-                  b'\n' if byte != b'`' => break,
-                  _ => at += 1,
-               }
-            }
-            at = at.min(len);
-            // An escape may have stepped into a multibyte character.
-            while !source.is_char_boundary(at) {
-               at += 1;
-            }
+            at = string_end(source, at);
             Kind::String
          },
          b'0'..=b'9' => {
@@ -205,22 +205,7 @@ pub fn json(source: &str) -> Vec<(JsonKind, &str)> {
       let byte = bytes[at];
       let kind = match byte {
          b'"' => {
-            at += 1;
-            while at < len {
-               match bytes[at] {
-                  b'\\' => at += 2,
-                  b'"' => {
-                     at += 1;
-                     break;
-                  },
-                  b'\n' => break,
-                  _ => at += 1,
-               }
-            }
-            at = at.min(len);
-            while !source.is_char_boundary(at) {
-               at += 1;
-            }
+            at = string_end(source, at);
             // A JSON key and its colon can be separated by any JSON whitespace.
             let mut look = at;
             while look < len && matches!(bytes[look], b' ' | b'\t' | b'\r' | b'\n') {
