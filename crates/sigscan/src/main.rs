@@ -15,6 +15,7 @@
 //!   shipping against it.
 //! - `dis <addr> [count]`: the bounds of the function holding `addr`, and
 //!   `count` instructions from `addr` to that function's end.
+//! - `colors`: a mobile library's color tables for `scripts/mobile-colors.py`.
 //!
 //! Addresses are hex at the file's preferred base. One below the base is an
 //! RVA. Every address printed carries its RVA too, for a live process's base.
@@ -53,6 +54,10 @@ use phoenix_sigs::{
       self,
       Family,
       LOCATORS,
+      mobile_theme::{
+         self,
+         SLOT,
+      },
    },
    registry::GatewayRegistry,
 };
@@ -60,7 +65,7 @@ use phoenix_sigs::{
 const USAGE: &str = "usage: sigscan <library.so | Discord.exe | Discord | PhoenixFatClient | \
                      main.jsbundle> [check | events | commands | strings <text> | refs <addr> \
                      [end] | dis <addr> [count] | explain <addr> | ops <addr> [count] | source \
-                     <path suffix>]";
+                     <path suffix> | colors]";
 
 fn main() -> misstep::Result<()> {
    misstep::install_panic_hook();
@@ -137,6 +142,7 @@ fn main() -> misstep::Result<()> {
          explain(&ix, addr(2)?, base);
          Ok(())
       },
+      Some("colors") => colors(&Index::new(image, isa_of(image, parsed.machine()))),
       Some("strings") => tools.strings(args.get(2).context(USAGE)?),
       Some("scan") => tools.scan(&args[2..].join(" ")),
       Some("refs") => {
@@ -660,6 +666,28 @@ fn events(image: &Image<'_>) -> misstep::Result<()> {
 fn commands(ix: &Index<'_>) -> misstep::Result<()> {
    for name in locate::commands::names(ix).map_err(misstep::Report::msg)? {
       println!("{name}");
+   }
+   Ok(())
+}
+
+/// Prints `slots <count>`, `name <name> <slot>` for every slot the binary
+/// names, and `slot <base> <slot> <r> <g> <b> <a>` for every slot of each base
+/// table. Channels are their `f32` bits in hex, so the reader rounds them
+/// itself.
+fn colors(ix: &Index<'_>) -> misstep::Result<()> {
+   let found = mobile_theme::color_tables(ix).map_err(misstep::Report::msg)?;
+   println!("slots {}", found.size / SLOT);
+   for (name, offset) in &found.names {
+      println!("name {name} {}", offset / SLOT);
+   }
+   let stock = found
+      .stock(ix.image)
+      .context("a color table is outside the image")?;
+   for (base, table) in stock.iter().enumerate() {
+      for (slot, rgba) in table.iter().enumerate() {
+         let [r, g, b, a] = rgba.map(f32::to_bits);
+         println!("slot {base} {slot} {r:08x} {g:08x} {b:08x} {a:08x}");
+      }
    }
    Ok(())
 }
