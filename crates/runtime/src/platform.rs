@@ -8,6 +8,7 @@ use std::{
    path::Path,
    str::FromStr,
    sync::Arc,
+   time::Instant,
 };
 
 use phoenix_hook::image::Image;
@@ -785,6 +786,10 @@ pub trait Platform: Sync {
 
    /// Runs first in every gateway handler call, with the store it received.
    fn gateway(&self, store: *mut c_void);
+
+   /// Hands a queued gateway event to every open gateway until `expires`, where
+   /// the platform can, instead of waiting for the next dispatch.
+   fn deliver(&self, _event: &str, _data: &str, _expires: Instant) {}
 
    /// A plugin hook changed the text of a message from `original` to `shown`.
    fn rewritten(&self, _original: String, _shown: String) {}

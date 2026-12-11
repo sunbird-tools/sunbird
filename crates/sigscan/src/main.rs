@@ -335,6 +335,18 @@ fn check(
                   )
                })
             });
+            checks.report("gateway receive", || {
+               locate::gateway::recv(ix).map(|recv| {
+                  recv
+                     .streams
+                     .iter()
+                     .map(|stream| {
+                        format!("{} ({} slots)", at(stream.poll_next), stream.slots.len())
+                     })
+                     .collect::<Vec<_>>()
+                     .join(", ")
+               })
+            });
             checks.report("dispatch observers", || {
                locate::gateway::dispatch_observers(ix)
                   .map(|obs| format!("register {}, lock {:#x}", at(obs.register), obs.lock))
@@ -486,6 +498,18 @@ fn check(
                      gw.start_send_slots.len(),
                      gw.ok_tag
                   )
+               })
+            });
+            checks.report("gateway receive", || {
+               locate::gateway::recv(ix).map(|recv| {
+                  recv
+                     .streams
+                     .iter()
+                     .map(|stream| {
+                        format!("{} ({} slots)", at(stream.poll_next), stream.slots.len())
+                     })
+                     .collect::<Vec<_>>()
+                     .join(", ")
                })
             });
             checks.report("dispatch observers", || {
