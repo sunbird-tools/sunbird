@@ -817,6 +817,13 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
       }
       desc.push_str(&part);
    }
+   let summary = theme.diagnostics.summary();
+   if !summary.is_empty() {
+      if !desc.is_empty() {
+         desc.push_str(" · ");
+      }
+      desc.push_str(&summary);
+   }
    let text = card_text(b, &theme.name, &desc, None);
    let mut controls = b.h_row(8.0, false);
    if theme.settings

@@ -1,0 +1,13 @@
+[package]
+name = "sunbird-backdrop-layer"
+description = "Sunbird Vulkan implicit layer drawing theme background images behind Discord's window on Linux"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+name = "sunbird_background"
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true

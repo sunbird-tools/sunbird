@@ -30,6 +30,7 @@ pub use params::{
 };
 pub use spec::{
    ResolvedPalette,
+   ThemeDiagnostics,
    ThemeSpec,
 };
 pub use store::{

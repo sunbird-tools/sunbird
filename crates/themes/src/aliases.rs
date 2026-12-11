@@ -1,12 +1,16 @@
 //! High-level `.theme.css` palette aliases expanded into Discord Mana semantic
-//! token families, aware of dark vs light lightness direction and WCAG contrast.
+//! token families, aware of dark vs light lightness direction and WCAG
+//! contrast.
 
 use std::collections::BTreeMap;
 
 use crate::{
    color::{
       Color,
+      Hsla,
+      clamp01,
       parse_css_color,
+      parse_number,
    },
    css::ThemeMode,
 };
@@ -38,6 +42,15 @@ fn is_alias_only(name: &str) -> bool {
          | "--text-2"
          | "--text-3"
          | "--text-4"
+         | "--main-color"
+         | "--hover-color"
+         | "--success-color"
+         | "--danger-color"
+         | "--online-color"
+         | "--idle-color"
+         | "--dnd-color"
+         | "--streaming-color"
+         | "--offline-color"
    )
 }
 
@@ -127,8 +140,8 @@ fn expand_surfaces(
          tokens.insert(name.to_owned(), color);
       }
 
-      let chat_input =
-         pick(vars, &["--channeltextarea-background"]).unwrap_or_else(|| primary.mix(elevated, 0.65));
+      let chat_input = pick(vars, &["--channeltextarea-background"])
+         .unwrap_or_else(|| primary.mix(elevated, 0.65));
       tokens.insert("chat-input-container-background".to_owned(), chat_input);
       tokens.insert("channeltextarea-background".to_owned(), chat_input);
    } else if let Some(chat_input) = pick(vars, &["--channeltextarea-background"]) {
@@ -145,7 +158,9 @@ fn expand_accent(vars: &BTreeMap<String, String>, tokens: &mut BTreeMap<String, 
       "--brand-500",
       "--accent-1",
       "--accent-2",
-   ]) else {
+   ])
+   .or_else(|| hsl_components(vars, "--accent-"))
+   .or_else(|| pick(vars, &["--main-color"])) else {
       return;
    };
    let dir = if accent.to_hsla().l > 0.55 { -1.0 } else { 1.0 };
@@ -176,6 +191,13 @@ fn expand_accent(vars: &BTreeMap<String, String>, tokens: &mut BTreeMap<String, 
    ] {
       tokens.insert(name.to_owned(), color);
    }
+   if let Some(explicit_hover) = pick(vars, &["--hover-color"]) {
+      tokens.insert(
+         "control-primary-background-hover".to_owned(),
+         explicit_hover,
+      );
+      tokens.insert("brand-560".to_owned(), explicit_hover);
+   }
 }
 
 fn expand_text_and_borders(
@@ -183,7 +205,12 @@ fn expand_text_and_borders(
    mode: ThemeMode,
    tokens: &mut BTreeMap<String, Color>,
 ) {
-   if let Some(normal) = pick(vars, &["--text-normal", "--text-primary", "--text-1", "--text-2"]) {
+   if let Some(normal) = pick(vars, &[
+      "--text-normal",
+      "--text-primary",
+      "--text-1",
+      "--text-2",
+   ]) {
       let strong = match mode {
          ThemeMode::Dark => normal.shift_lightness(0.06),
          ThemeMode::Light => normal.shift_lightness(-0.06),
@@ -273,6 +300,44 @@ fn expand_text_and_borders(
       }
    }
 }
+/// Accent built from `<prefix>hue/-saturation/-lightness` components
+/// (Material Discord), scaled by `--saturation-factor` when present.
+fn hsl_components(vars: &BTreeMap<String, String>, prefix: &str) -> Option<Color> {
+   let number = |name: &str| parse_number(vars.get(name)?.trim()).map(|(value, _)| value);
+   let hue = number(&format!("{prefix}hue"))?;
+   let saturation = number(&format!("{prefix}saturation"))?;
+   let lightness = number(&format!("{prefix}lightness"))?;
+   let factor = vars
+      .get("--saturation-factor")
+      .and_then(|raw| parse_number(raw.trim()))
+      .map_or(
+         1.0,
+         |(value, unit)| {
+            if unit == "%" { value / 100.0 } else { value }
+         },
+      );
+   Some(Color::from_hsla(Hsla {
+      h: (hue / 360.0).rem_euclid(1.0),
+      s: clamp01(saturation / 100.0 * factor),
+      l: clamp01(lightness / 100.0),
+      a: 1.0,
+   }))
+}
+
+/// Status colors under the names ClearVision-style themes use, onto the
+/// feedback tokens the palette cache reads.
+fn expand_status(vars: &BTreeMap<String, String>, tokens: &mut BTreeMap<String, Color>) {
+   if let Some(positive) = pick(vars, &["--success-color", "--online-color"])
+      .or_else(|| hsl_components(vars, "--success-"))
+   {
+      tokens.insert("text-feedback-positive".to_owned(), positive);
+      tokens.insert("status-positive".to_owned(), positive);
+   }
+   if let Some(danger) = pick(vars, &["--danger-color", "--dnd-color"]) {
+      tokens.insert("text-feedback-critical".to_owned(), danger);
+      tokens.insert("status-danger".to_owned(), danger);
+   }
+}
 
 /// Expands high-level aliases first, then applies every explicit `--<token>`
 /// color override on top so direct Mana tokens always take precedence.
@@ -285,6 +350,7 @@ pub fn build_token_map(
    expand_surfaces(resolved_vars, mode, &mut tokens);
    expand_accent(resolved_vars, &mut tokens);
    expand_text_and_borders(resolved_vars, mode, &mut tokens);
+   expand_status(resolved_vars, &mut tokens);
 
    for (raw_key, raw_val) in resolved_vars {
       if is_control_var(raw_key) || is_alias_only(raw_key) {

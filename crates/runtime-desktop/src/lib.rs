@@ -7,11 +7,15 @@
 mod accessories;
 mod avatar_viewer;
 mod backdrop;
+mod backdrop_image;
 mod badges;
 mod builtins;
 mod cache;
 mod call_buttons;
 mod call_idle;
+#[cfg(windows)]
+#[path = "../../inject/src/channel.rs"]
+mod channel;
 mod channel_gate;
 mod channels;
 mod client_commands;
@@ -25,35 +29,34 @@ mod counts;
 mod ctrl_enter;
 mod discord;
 mod discord_pins;
-#[cfg(any(windows, target_os = "linux"))] mod discord_prompt;
-#[cfg(any(windows, target_os = "linux"))] mod discord_update;
+#[cfg(any(windows, target_os = "linux"))]
+mod discord_prompt;
+#[cfg(any(windows, target_os = "linux"))]
+mod discord_update;
 mod discord_version;
-mod edge_scroll;
 mod double_click;
+mod edge_scroll;
 mod emoji;
-#[cfg(x86_desktop)]
-mod favorite_media;
+#[cfg(x86_desktop)] mod favorite_media;
 mod fetch;
 mod folder_icons;
 mod forward;
 mod frames;
 mod gateway_send;
 mod gif_menu;
-#[cfg(any(x86_desktop, arm64_desktop))]
-mod gif_paste;
+#[cfg(any(x86_desktop, arm64_desktop))] mod gif_paste;
 mod gif_picker;
 mod gpui;
+mod gpui_font;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod gpui_shortcuts;
-mod gpui_font;
 mod gpui_theme;
 mod headers;
 mod health;
 mod holds;
 mod icons;
 mod js;
-#[cfg(target_os = "macos")]
-mod krisp;
+#[cfg(target_os = "macos")] mod krisp;
 mod located;
 mod looks;
 pub mod mana_theme;
@@ -61,8 +64,7 @@ mod managed;
 mod markup;
 mod members;
 mod message;
-#[cfg(x86_desktop)]
-mod message_fade;
+#[cfg(x86_desktop)] mod message_fade;
 mod modal;
 mod notices;
 mod observers;
@@ -72,10 +74,8 @@ mod pending_delete;
 mod reactions;
 mod ready;
 mod recovery;
-#[cfg(any(x86_desktop, target_os = "macos"))]
-mod redraw;
-#[cfg(windows)]
-mod restart;
+#[cfg(any(x86_desktop, target_os = "macos"))] mod redraw;
+#[cfg(windows)] mod restart;
 mod roles;
 mod rows;
 mod safe_mode;
@@ -91,14 +91,10 @@ mod staff;
 mod sticker;
 mod stream;
 mod super_reactions;
-#[cfg(target_os = "linux")]
-mod titlebar;
+#[cfg(target_os = "linux")] mod titlebar;
 mod toolbar;
 mod user_link;
 mod user_panel;
-#[cfg(windows)]
-#[path = "../../inject/src/channel.rs"]
-mod channel;
 #[cfg(windows)]
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
@@ -137,8 +133,8 @@ use phoenix_runtime::{
    LookError,
    MountSlot,
    Notice,
-   PageEvent,
    PageControl,
+   PageEvent,
    PageKind,
    PageNode,
    PageSpec,
@@ -191,10 +187,10 @@ use crate::{
    composer::buttons,
    counts::Count,
    holds::Hold,
-};
-use crate::os::{
-   DesktopOs,
-   Os,
+   os::{
+      DesktopOs,
+      Os,
+   },
 };
 
 struct Desktop;
@@ -212,17 +208,21 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
    // A page's last child, when it is a primary button, is its main action:
    // drawn in the footer as Discord's dialogs do, and run by Enter. A dialog
    // has a footer of its own.
-   let main = root.children.last().filter(|_| page.dialog.is_none()).and_then(|last| {
-      match &last.kind {
-         PageKind::Button {
-            label,
-            style: ButtonStyle::Primary,
-            disabled: false,
-            ..
-         } => Some((last.key, label.clone())),
-         _ => None,
-      }
-   });
+   let main = root
+      .children
+      .last()
+      .filter(|_| page.dialog.is_none())
+      .and_then(|last| {
+         match &last.kind {
+            PageKind::Button {
+               label,
+               style: ButtonStyle::Primary,
+               disabled: false,
+               ..
+            } => Some((last.key, label.clone())),
+            _ => None,
+         }
+      });
    if let Some((key, label)) = main {
       root.children.pop();
       sections.push(modal::ModalSection::Footer(vec![modal::ModalButton {
@@ -424,7 +424,10 @@ static PREPARED: Mutex<Option<(Image<'static>, &'static GatewayRegistry)>> = Mut
 /// reading the gateway registry and HTTP vtables once started, so hooks swapped
 /// later from [`start`]'s thread never run. [`start`] picks up what this
 /// hooked.
-#[expect(clippy::too_many_lines, reason = "one line per feature, in install order")]
+#[expect(
+   clippy::too_many_lines,
+   reason = "one line per feature, in install order"
+)]
 pub fn prepare(home: &Path) -> Result<(), Error> {
    use health::{
       critical,
@@ -444,9 +447,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          feature("build_expiry", || remove_build_expiry(&image, &ix));
       },
       Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
+      None => {
+         log::warn!("launcher.conf exists but cannot be read, leaving build expiry as shipped")
+      },
    }
    settings::install(&image, &ix);
    critical(
@@ -507,7 +510,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
    feature("composer", || composer::install(&ix));
-   feature("composer_buttons", || composer::buttons::install(&image, &ix));
+   feature("composer_buttons", || {
+      composer::buttons::install(&image, &ix)
+   });
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
    if X86_CODE {
@@ -536,11 +541,13 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_fade", || message_fade::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
-   feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
+   feature("call_idle_afk", || {
+      call_idle::install_guild_afk(&image, &ix)
+   });
    feature("sound_volume", || sound_volume::install(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
-   feature("gpui_theme", || gpui_theme::install(&image, &ix));
+   feature("gpui_theme", || gpui_theme::install(&image, &ix, home));
    feature("window_frames", || frames::install(&ix));
    feature("os_redraw", || Os::install(&image, &ix));
    #[cfg(target_os = "macos")]
@@ -601,9 +608,9 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
          remove_build_expiry(&image, &ix);
       },
       Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
+      None => {
+         log::warn!("launcher.conf exists but cannot be read, leaving build expiry as shipped")
+      },
    }
    #[cfg(windows)]
    restart::install(&image);
@@ -614,6 +621,7 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    safe_mode::begin(&home);
    mana_theme::load_persisted(&home);
+   looks::sync_active_theme_font();
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));
    let prepared = PREPARED
@@ -690,8 +698,15 @@ fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
 /// Makes `client_access::enforced` answer false, so no check drops message
 /// alerts for a gated account, notifications and their sounds included.
 fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   use phoenix_sigs::locate::{RETURN_FALSE, X86_RETURN_FALSE};
-   let answer: &[u8] = if X86_CODE { &X86_RETURN_FALSE } else { &RETURN_FALSE };
+   use phoenix_sigs::locate::{
+      RETURN_FALSE,
+      X86_RETURN_FALSE,
+   };
+   let answer: &[u8] = if X86_CODE {
+      &X86_RETURN_FALSE
+   } else {
+      &RETURN_FALSE
+   };
    let enforced = located::get("locate::access_enforced", || {
       phoenix_sigs::locate::access_enforced(ix).map(|func| func.start)
    });
@@ -765,7 +780,10 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    // The function's own "not expiring" tail, which reads nothing relative to
    // where it runs.
    let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
-      log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", found.tail);
+      log::warn!(
+         "build expiry: the tail at {:#x} is not mapped, leaving it",
+         found.tail
+      );
       return;
    };
    // SAFETY: Discord's own code, written from `DllMain` or the constructor
@@ -908,16 +926,18 @@ impl Platform for Desktop {
             }
          },
          Some(MountSlot::ServerList) => server_list::set(server_list::Button { id, label }),
-         Some(MountSlot::GifPicker) => gif_picker::set_button(
-            buttons::Button {
-               id,
-               label,
-               tint,
-               background,
-               icon: button.icon.as_ref().and_then(icons::path),
-            },
-            button.menu.clone(),
-         ),
+         Some(MountSlot::GifPicker) => {
+            gif_picker::set_button(
+               buttons::Button {
+                  id,
+                  label,
+                  tint,
+                  background,
+                  icon: button.icon.as_ref().and_then(icons::path),
+               },
+               button.menu.clone(),
+            )
+         },
          None => {},
       }
    }
@@ -1120,8 +1140,8 @@ impl Platform for Desktop {
          channel_id: String,
       }
 
-      let Some(database) = phoenix_runtime::state()
-         .and_then(|state| store::database(&state.files_dir()).ok())
+      let Some(database) =
+         phoenix_runtime::state().and_then(|state| store::database(&state.files_dir()).ok())
       else {
          return Here::default();
       };
@@ -1626,7 +1646,10 @@ impl Platform for Desktop {
          )
       };
       let mut info = vec![
-         ("System", format!("{} ({})", Os::system(), std::env::consts::ARCH)),
+         (
+            "System",
+            format!("{} ({})", Os::system(), std::env::consts::ARCH),
+         ),
          (
             "Discord",
             discord_version::installed().unwrap_or_else(|| "unknown".to_owned()),

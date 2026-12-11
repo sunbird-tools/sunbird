@@ -30,7 +30,7 @@ static SHOWN: Mutex<BTreeSet<Reason>> = Mutex::new(BTreeSet::new());
 /// Whether a native library draws behind the window, so translucent
 /// surfaces have something opaque under them.
 pub fn drawn() -> bool {
-   native::backdrop() == Backdrop::Drawn
+   native::backdrop() == Backdrop::Drawn || crate::backdrop_image::active()
 }
 
 /// After a native library said whether it draws, or the user answered its
@@ -84,7 +84,7 @@ impl Reason {
 /// Why no shader draws under the theme showing, when one should and a
 /// reason is known. `None` while one draws or is still starting.
 fn reason() -> Option<Reason> {
-   if !crate::mana_theme::background_shader() || drawn() {
+   if !crate::mana_theme::background_shader() || native::backdrop() == Backdrop::Drawn {
       return None;
    }
    let plugin = phoenix_runtime::plugins()

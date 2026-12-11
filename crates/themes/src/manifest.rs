@@ -73,8 +73,13 @@ impl From<ThemeManifest> for ThemeSpec {
       for param in manifest.params {
          params::push(&mut checked, param);
       }
+      let root = normalize_map(manifest.tokens);
+      let dark = normalize_map(manifest.dark_tokens);
+      let light = normalize_map(manifest.light_tokens);
+      let font_primary = crate::spec::font_family_of(&[&root, &dark, &light]);
+      let background_image = crate::spec::image_url_of(&[&root, &dark, &light]);
       Self {
-         meta:         ThemeMeta {
+         meta: ThemeMeta {
             name:        manifest.name,
             description: manifest.description,
             author:      manifest.author,
@@ -83,12 +88,15 @@ impl From<ThemeManifest> for ThemeSpec {
             mode:        manifest.mode,
             params:      checked,
          },
-         root:         normalize_map(manifest.tokens),
-         dark:         normalize_map(manifest.dark_tokens),
-         light:        normalize_map(manifest.light_tokens),
+         root,
+         dark,
+         light,
          radius_scale: manifest.radius_scale.filter(|v| (0.0..=2.5).contains(v)),
-         has_shader:   manifest.shaders.contains_key("background"),
-         picked:       params::Picked::new(),
+         has_shader: manifest.shaders.contains_key("background"),
+         picked: params::Picked::new(),
+         diagnostics: crate::spec::ThemeDiagnostics::default(),
+         font_primary,
+         background_image,
       }
    }
 }

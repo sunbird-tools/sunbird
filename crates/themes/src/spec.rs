@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 use crate::{
    aliases::build_token_map,
    color::{
@@ -18,29 +20,111 @@ use crate::{
    params::Picked,
 };
 
+/// What parsing a theme kept and dropped, for display and tests.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ThemeDiagnostics {
+   /// Custom properties kept, summed over root/dark/light scopes.
+   pub vars_parsed:   usize,
+   /// Rules dropped because their selectors target components.
+   pub dropped_rules: usize,
+   /// Custom properties declared in dropped rules.
+   pub dropped_vars:  usize,
+   /// Kept variables whose value is an image `url(...)`.
+   pub image_vars:    Vec<String>,
+   /// Kept variables that name fonts (`--font*`).
+   pub font_vars:     Vec<String>,
+}
+
+impl ThemeDiagnostics {
+   /// One-line parsed/dropped/font/image summary for lists, empty when the
+   /// theme parsed nothing and dropped nothing.
+   #[must_use]
+   pub fn summary(&self) -> String {
+      let mut parts = Vec::new();
+      if self.vars_parsed > 0 {
+         parts.push(format!("{} vars", self.vars_parsed));
+      }
+      if self.dropped_rules > 0 {
+         parts.push(format!(
+            "{} dropped rules ({} vars)",
+            self.dropped_rules, self.dropped_vars
+         ));
+      }
+      if !self.font_vars.is_empty() {
+         parts.push(format!("font: {}", self.font_vars.join(", ")));
+      }
+      if !self.image_vars.is_empty() {
+         parts.push(format!("image: {}", self.image_vars.join(", ")));
+      }
+      parts.join(" · ")
+   }
+}
+
+fn diagnostics_of(
+   scopes: [&BTreeMap<String, String>; 3],
+   dropped_rules: usize,
+   dropped_vars: usize,
+) -> ThemeDiagnostics {
+   let mut image_vars = Vec::new();
+   let mut font_vars = Vec::new();
+   let mut vars_parsed = 0;
+   for scope in scopes {
+      vars_parsed += scope.len();
+      for (name, value) in scope {
+         if value.trim_start().to_ascii_lowercase().starts_with("url(") {
+            image_vars.push(name.clone());
+         }
+         if name.starts_with("--font") {
+            font_vars.push(name.clone());
+         }
+      }
+   }
+   image_vars.sort();
+   image_vars.dedup();
+   font_vars.sort();
+   font_vars.dedup();
+   ThemeDiagnostics {
+      vars_parsed,
+      dropped_rules,
+      dropped_vars,
+      image_vars,
+      font_vars,
+   }
+}
+
 /// Platform-agnostic theme specification before resolving against Discord's
 /// current dark/light mode.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeSpec {
-   pub meta:         ThemeMeta,
-   pub root:         BTreeMap<String, String>,
-   pub dark:         BTreeMap<String, String>,
-   pub light:        BTreeMap<String, String>,
-   pub radius_scale: Option<f32>,
+   pub meta:             ThemeMeta,
+   pub root:             BTreeMap<String, String>,
+   pub dark:             BTreeMap<String, String>,
+   pub light:            BTreeMap<String, String>,
+   pub radius_scale:     Option<f32>,
    /// Whether it declares a `@shader background`, which shader-background
    /// draws behind its surfaces.
-   pub has_shader:   bool,
+   pub has_shader:       bool,
    /// What was picked for its `@param`s, which [`ThemeSpec::resolve`] gives
    /// its CSS as `--param-<name>`.
-   pub picked:       Picked,
+   pub picked:           Picked,
+   /// What parsing kept and dropped, for display and tests.
+   pub diagnostics:      ThemeDiagnostics,
+   /// First family of its font variables, when it sets one.
+   pub font_primary:     Option<String>,
+   /// Its background image URL, when it sets one.
+   pub background_image: Option<String>,
 }
 
 /// Fully resolved token table and controls for a concrete [`ThemeMode`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedPalette {
-   pub mode:         ThemeMode,
-   pub tokens:       BTreeMap<String, Color>,
-   pub radius_scale: Option<f32>,
+   pub mode:             ThemeMode,
+   pub tokens:           BTreeMap<String, Color>,
+   pub radius_scale:     Option<f32>,
+   /// First family of the theme's font variables, when it sets one.
+   pub font_primary:     Option<String>,
+   /// Its background image URL, when it sets one.
+   pub background_image: Option<String>,
 }
 
 impl ResolvedPalette {
@@ -80,6 +164,8 @@ impl ResolvedPalette {
          mode: self.mode,
          tokens,
          radius_scale: self.radius_scale,
+         font_primary: self.font_primary.clone(),
+         background_image: self.background_image.clone(),
       }
    }
 }
@@ -98,12 +184,78 @@ fn extract_radius_scale(vars: &BTreeMap<String, String>) -> Option<f32> {
    parse_float(vars.get("--radius-scale").map(String::as_str), 0.0..=2.5)
 }
 
+/// First family of the first font variable any scope sets: the primary
+/// font names themes use, then display, then ecosystem names from
+/// `Midnight`, `Material`, and `ClearVision`.
+pub(crate) fn font_family_of(scopes: &[&BTreeMap<String, String>]) -> Option<String> {
+   const FONT_VARS: [&str; 5] = [
+      "--font-primary",
+      "--font",
+      "--app-font",
+      "--main-font",
+      "--font-display",
+   ];
+   for scope in scopes {
+      for name in FONT_VARS {
+         let Some(raw) = scope.get(name) else {
+            continue;
+         };
+         let first = raw
+            .split(',')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+         if !first.is_empty() {
+            return Some(first.to_owned());
+         }
+      }
+   }
+   None
+}
+
+/// First literal `url(...)` any scope sets for a background image variable.
+pub(crate) fn image_url_of(scopes: &[&BTreeMap<String, String>]) -> Option<String> {
+   const IMAGE_VARS: [&str; 3] = ["--background-image", "--home-image", "--app-bg"];
+   for scope in scopes {
+      for name in IMAGE_VARS {
+         let Some(raw) = scope.get(name) else {
+            continue;
+         };
+         if let Some(url) = extract_url(raw) {
+            return Some(url);
+         }
+      }
+   }
+   None
+}
+
+fn extract_url(raw: &str) -> Option<String> {
+   let lower = raw.to_ascii_lowercase();
+   let start = lower.find("url(")? + 4;
+   let rest = raw[start..].trim_start();
+   let end = rest.find(')')?;
+   let url = rest[..end]
+      .trim()
+      .trim_matches(|c| c == '"' || c == '\'')
+      .trim();
+   (!url.is_empty()).then(|| url.to_owned())
+}
+
 impl ThemeSpec {
    /// Parses a `.theme.css` stylesheet.
    #[must_use]
    pub fn parse_css(css: &str) -> Self {
       let parsed = parse_css(css);
       let radius_scale = extract_radius_scale(&parsed.root);
+      let diagnostics = diagnostics_of(
+         [&parsed.root, &parsed.dark, &parsed.light],
+         parsed.dropped_rules,
+         parsed.dropped_vars,
+      );
+      let font_primary = font_family_of(&[&parsed.root, &parsed.dark, &parsed.light]);
+      let background_image = image_url_of(&[&parsed.root, &parsed.dark, &parsed.light]);
       Self {
          meta: parsed.meta,
          root: parsed.root,
@@ -112,6 +264,9 @@ impl ThemeSpec {
          radius_scale,
          has_shader: crate::css::has_background_shader(css),
          picked: Picked::new(),
+         diagnostics,
+         font_primary,
+         background_image,
       }
    }
 
@@ -158,26 +313,25 @@ impl ThemeSpec {
       if overlay.meta.mode.is_some() {
          out.meta.mode = overlay.meta.mode;
       }
-      out.root.extend(
-         overlay
-            .root
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-      );
-      out.dark.extend(
-         overlay
-            .dark
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-      );
-      out.light.extend(
-         overlay
-            .light
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-      );
+      out.root
+         .extend(overlay.root.iter().map(|(k, v)| (k.clone(), v.clone())));
+      out.dark
+         .extend(overlay.dark.iter().map(|(k, v)| (k.clone(), v.clone())));
+      out.light
+         .extend(overlay.light.iter().map(|(k, v)| (k.clone(), v.clone())));
       if overlay.radius_scale.is_some() {
          out.radius_scale = overlay.radius_scale;
+      }
+      out.diagnostics = diagnostics_of(
+         [&out.root, &out.dark, &out.light],
+         self.diagnostics.dropped_rules + overlay.diagnostics.dropped_rules,
+         self.diagnostics.dropped_vars + overlay.diagnostics.dropped_vars,
+      );
+      if overlay.font_primary.is_some() {
+         out.font_primary.clone_from(&overlay.font_primary);
+      }
+      if overlay.background_image.is_some() {
+         out.background_image.clone_from(&overlay.background_image);
       }
       out.has_shader |= overlay.has_shader;
       out
@@ -205,6 +359,8 @@ impl ThemeSpec {
          mode,
          tokens,
          radius_scale,
+         font_primary: font_family_of(&[&resolved_vars]),
+         background_image: image_url_of(&[&resolved_vars]),
       }
    }
 

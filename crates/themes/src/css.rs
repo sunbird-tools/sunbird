@@ -49,10 +49,14 @@ pub struct ThemeMeta {
 /// `:root` vs `.theme-dark` vs `.theme-light` selector blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedCss {
-   pub meta:  ThemeMeta,
-   pub root:  BTreeMap<String, String>,
-   pub dark:  BTreeMap<String, String>,
-   pub light: BTreeMap<String, String>,
+   pub meta:          ThemeMeta,
+   pub root:          BTreeMap<String, String>,
+   pub dark:          BTreeMap<String, String>,
+   pub light:         BTreeMap<String, String>,
+   /// Rules dropped because their selectors target components.
+   pub dropped_rules: usize,
+   /// Custom properties declared in dropped rules.
+   pub dropped_vars:  usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +85,98 @@ fn is_global_token(token: &str) -> bool {
    )
 }
 
+/// Removes `:not(...)` wrappers and `[...]` attribute selectors
+/// (`BetterDiscord` palette blocks like `:not(div[...]).theme-dark` carry their
+/// scope in the trailing theme token), plus a leading element name when more
+/// follows, so the classifier can judge what remains. Component classes survive
+/// the stripping and still fail classification there.
+fn strip_selector_wrappers(selector: &str) -> String {
+   let chars: Vec<char> = selector.chars().collect();
+   let mut out = String::with_capacity(selector.len());
+   let mut i = 0;
+   let mut quote: Option<char> = None;
+   while i < chars.len() {
+      let c = chars[i];
+      if let Some(q) = quote {
+         if c == q {
+            quote = None;
+         }
+         i += 1;
+         continue;
+      }
+      match c {
+         '"' | '\'' => {
+            quote = Some(c);
+            i += 1;
+         },
+         '[' => {
+            i += 1;
+            let mut inner_quote: Option<char> = None;
+            while i < chars.len() {
+               let inner = chars[i];
+               if let Some(q) = inner_quote {
+                  if inner == q {
+                     inner_quote = None;
+                  }
+               } else if inner == '"' || inner == '\'' {
+                  inner_quote = Some(inner);
+               } else if inner == ']' {
+                  break;
+               }
+               i += 1;
+            }
+            i += 1;
+         },
+         ':' if i + 4 < chars.len()
+            && chars[i + 1].eq_ignore_ascii_case(&'n')
+            && chars[i + 2].eq_ignore_ascii_case(&'o')
+            && chars[i + 3].eq_ignore_ascii_case(&'t')
+            && chars[i + 4] == '(' =>
+         {
+            let mut depth = 0usize;
+            let mut inner_quote: Option<char> = None;
+            while i < chars.len() {
+               let inner = chars[i];
+               if let Some(q) = inner_quote {
+                  if inner == q {
+                     inner_quote = None;
+                  }
+               } else {
+                  match inner {
+                     '"' | '\'' => inner_quote = Some(inner),
+                     '(' => depth += 1,
+                     ')' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                           i += 1;
+                           break;
+                        }
+                     },
+                     _ => {},
+                  }
+               }
+               i += 1;
+            }
+         },
+         _ => {
+            out.push(c);
+            i += 1;
+         },
+      }
+   }
+   let trimmed = out.trim_start();
+   let elem_end = trimmed.find(['.', '#', ':']).unwrap_or(trimmed.len());
+   let head = &trimmed[..elem_end];
+   if !head.is_empty()
+      && elem_end < trimmed.len()
+      && head.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+   {
+      trimmed[elem_end..].trim().to_owned()
+   } else {
+      trimmed.to_owned()
+   }
+}
+
 /// Splits a compound selector (like `:root.theme-dark` or `html.theme-light`)
 /// into its constituent simple tokens and classifies its scope, or returns
 /// `None` if it targets a component (such as `.sidebar` or `.chat`).
@@ -89,8 +185,24 @@ fn classify_single_selector(selector: &str) -> Option<Scope> {
    if trimmed.is_empty() {
       return None;
    }
+   // Palette-block wrappers (`:not(div[...]).theme-dark`): judge the
+   // stripped form; component classes in it still fail classification. The
+   // retry is limited to selectors carrying `:not(` or rooted at an element
+   // or root token, so `.theme-dark[class*="sidebar"]` cannot launder a
+   // component attribute into a global palette rule.
+   if trimmed.contains('[') || trimmed.to_ascii_lowercase().contains(":not(") {
+      let rootish = trimmed.starts_with(|c: char| c.is_ascii_alphabetic() || c == ':' || c == '*');
+      let stripped = strip_selector_wrappers(trimmed);
+      if stripped != trimmed
+         && (rootish || trimmed.to_ascii_lowercase().contains(":not("))
+         && let Some(scope) = classify_single_selector(&stripped)
+      {
+         return Some(scope);
+      }
+   }
    // Reject combinators (`>`, `+`, `~`, or descendant whitespace) unless every
-   // segment is itself a global root/theme wrapper (e.g. `html body.theme-dark`).
+   // segment is itself a global root/theme wrapper (e.g. `html
+   // body.theme-dark`).
    let mut has_dark = false;
    let mut has_light = false;
    let mut any_token = false;
@@ -352,6 +464,13 @@ pub fn parse_css(css: &str) -> ParsedCss {
 
    parsed
 }
+/// Counts one dropped rule and the custom properties it declared.
+fn count_dropped(parsed: &mut ParsedCss, body: &str) {
+   parsed.dropped_rules += 1;
+   let mut dropped = BTreeMap::new();
+   parse_declarations(body, &mut dropped);
+   parsed.dropped_vars += dropped.len();
+}
 
 fn parse_blocks(
    clean: &str,
@@ -425,26 +544,25 @@ fn parse_blocks(
       let body = &clean[body_start..body_end];
       found_block = true;
 
-      // Honor `@media (prefers-color-scheme: dark|light)` up to `MAX_MEDIA_DEPTH`
-      // without re-stripping comments, and skip other at-rules.
+      // Honor `@media (prefers-color-scheme: dark|light)` up to
+      // `MAX_MEDIA_DEPTH` without re-stripping comments, and skip other
+      // at-rules.
       if selector.starts_with('@') {
-         if depth < MAX_MEDIA_DEPTH
-            && body.contains('{')
-            && let Some(media_scope) = classify_media(selector)
-         {
-            let combined = match (forced_scope, media_scope) {
-               (None, s) => Some(s),
-               (Some(prev), s) if prev == s => Some(s),
-               _ => None,
-            };
-            if let Some(next_scope) = combined {
-               parse_blocks(body, depth + 1, Some(next_scope), parsed);
-            }
+         if !apply_media_block(selector, body, depth, forced_scope, parsed) {
+            parsed.dropped_rules += 1;
+            // A rejected block at-rule still declares variables (for example
+            // `@supports { :root { --accent: ... } }`): count them so the
+            // diagnostics name what was lost, without admitting them.
+            let mut nested = ParsedCss::default();
+            parse_blocks(body, depth + 1, forced_scope, &mut nested);
+            parsed.dropped_vars +=
+               nested.root.len() + nested.dark.len() + nested.light.len() + nested.dropped_vars;
          }
          continue;
       }
 
       let Some(sel_scope) = classify_selector(selector) else {
+         count_dropped(parsed, body);
          continue;
       };
       let effective = match (forced_scope, sel_scope) {
@@ -454,6 +572,7 @@ fn parse_blocks(
          _ => None,
       };
       let Some(scope) = effective else {
+         count_dropped(parsed, body);
          continue;
       };
       let target = match scope {
@@ -464,6 +583,33 @@ fn parse_blocks(
       parse_declarations(body, target);
    }
    found_block
+}
+
+/// Applies one `@media (prefers-color-scheme: ...)` block under `forced_scope`.
+/// Returns whether it was a media block whose scope combined.
+fn apply_media_block(
+   selector: &str,
+   body: &str,
+   depth: usize,
+   forced_scope: Option<Scope>,
+   parsed: &mut ParsedCss,
+) -> bool {
+   if depth >= MAX_MEDIA_DEPTH || !body.contains('{') {
+      return false;
+   }
+   let Some(media_scope) = classify_media(selector) else {
+      return false;
+   };
+   let combined = match (forced_scope, media_scope) {
+      (None, s) => Some(s),
+      (Some(prev), s) if prev == s => Some(s),
+      _ => None,
+   };
+   let Some(next_scope) = combined else {
+      return false;
+   };
+   parse_blocks(body, depth + 1, Some(next_scope), parsed);
+   true
 }
 
 const MAX_VAR_DEPTH: usize = 16;

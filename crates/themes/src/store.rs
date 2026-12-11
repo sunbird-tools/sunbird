@@ -18,7 +18,10 @@ use serde::{
 use crate::{
    css::ThemeMeta,
    params::Picked,
-   spec::ThemeSpec,
+   spec::{
+      ThemeDiagnostics,
+      ThemeSpec,
+   },
 };
 
 /// Persisted theme configuration in `<sunbird-home>/themes.json`.
@@ -45,8 +48,9 @@ impl ThemeConfig {
 /// One installed `.theme.css` or `.theme.json` file discovered in `themes/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledTheme {
-   pub file: String,
-   pub meta: ThemeMeta,
+   pub file:        String,
+   pub meta:        ThemeMeta,
+   pub diagnostics: ThemeDiagnostics,
 }
 
 fn strip_theme_ext(file: &str) -> Option<&str> {
@@ -79,10 +83,8 @@ pub fn read_contained_theme(dir: &Path, file: &str) -> Result<String, String> {
    if !valid_theme_file(file) {
       return Err(format!("invalid theme file {file}"));
    }
-   let canonical_dir =
-      fs::canonicalize(dir).map_err(|err| format!("reading themes dir: {err}"))?;
-   let canonical_file =
-      fs::canonicalize(dir.join(file)).map_err(|_| format!("no theme {file}"))?;
+   let canonical_dir = fs::canonicalize(dir).map_err(|err| format!("reading themes dir: {err}"))?;
+   let canonical_file = fs::canonicalize(dir.join(file)).map_err(|_| format!("no theme {file}"))?;
    if !canonical_file.starts_with(&canonical_dir) || !canonical_file.is_file() {
       return Err(format!("no theme {file}"));
    }
@@ -110,14 +112,20 @@ pub fn list_themes(dir: &Path) -> Vec<InstalledTheme> {
             return None;
          }
          let stem = strip_theme_ext(&file)?.to_owned();
-         let mut meta = fs::read_to_string(&canonical_file)
+         let parsed = fs::read_to_string(&canonical_file)
             .ok()
-            .and_then(|raw| ThemeSpec::parse_file(&file, &raw).ok())
-            .map_or_default(|spec| spec.meta);
+            .and_then(|raw| ThemeSpec::parse_file(&file, &raw).ok());
+         let mut meta = parsed
+            .as_ref()
+            .map_or_else(ThemeMeta::default, |spec| spec.meta.clone());
          if meta.name.is_empty() {
             meta.name = stem;
          }
-         Some(InstalledTheme { file, meta })
+         Some(InstalledTheme {
+            file,
+            meta,
+            diagnostics: parsed.map_or_else(ThemeDiagnostics::default, |spec| spec.diagnostics),
+         })
       })
       .collect();
    out.sort_by(|a, b| a.file.cmp(&b.file));
@@ -149,7 +157,8 @@ pub fn save_config(path: &Path, config: &ThemeConfig) -> io::Result<()> {
       .map_or(0, |d| d.as_nanos());
    let tmp_name = format!(
       ".{}.{}.{stamp}.tmp",
-      path.file_name()
+      path
+         .file_name()
          .and_then(|n| n.to_str())
          .unwrap_or("themes.json"),
       std::process::id(),
@@ -176,16 +185,13 @@ pub fn save_config(path: &Path, config: &ThemeConfig) -> io::Result<()> {
 /// top if non-empty. Returns `None` when neither produces any active overrides.
 #[must_use]
 pub fn load_active_spec(themes_dir: &Path, config: &ThemeConfig) -> Option<ThemeSpec> {
-   let base = config
-      .active
-      .as_deref()
-      .and_then(|file| {
-         let raw = read_contained_theme(themes_dir, file).ok()?;
-         let spec = ThemeSpec::parse_file(file, &raw).ok()?;
-         Some(spec.with_picked(config.picked(file)))
-      });
-   let quick = (!config.quick_css.trim().is_empty())
-      .then(|| ThemeSpec::parse_css(&config.quick_css));
+   let base = config.active.as_deref().and_then(|file| {
+      let raw = read_contained_theme(themes_dir, file).ok()?;
+      let spec = ThemeSpec::parse_file(file, &raw).ok()?;
+      Some(spec.with_picked(config.picked(file)))
+   });
+   let quick =
+      (!config.quick_css.trim().is_empty()).then(|| ThemeSpec::parse_css(&config.quick_css));
    let combined = match (base, quick) {
       (Some(base), Some(quick)) => base.merge(&quick),
       (Some(base), None) => base,
@@ -226,14 +232,14 @@ mod tests {
 
    #[test]
    fn parses_css_colors_and_wcag_contrast() {
-      assert_eq!(parse_css_color("#f0a"), Some(Color::rgb(0xff, 0x00, 0xaa)));
+      assert_eq!(parse_css_color("#f0a"), Some(Color::rgb(0xFF, 0x00, 0xAA)));
       assert_eq!(
          parse_css_color("#f0a8"),
-         Some(Color::rgba(0xff, 0x00, 0xaa, 0x88))
+         Some(Color::rgba(0xFF, 0x00, 0xAA, 0x88))
       );
       assert_eq!(
          parse_css_color("#1e1e2e"),
-         Some(Color::rgb(0x1e, 0x1e, 0x2e))
+         Some(Color::rgb(0x1E, 0x1E, 0x2E))
       );
       assert_eq!(
          parse_css_color("rgb(30 30 46 / 50%)"),
@@ -244,6 +250,64 @@ mod tests {
          Some(Color::rgba(122, 162, 247, 128))
       );
       assert_eq!(parse_css_color("transparent"), Some(Color::TRANSPARENT));
+      // BetterDiscord channel triplets (Dark Matter --accent: 37, 172, 232).
+      assert_eq!(
+         parse_css_color("37, 172, 232"),
+         Some(Color::rgb(37, 172, 232))
+      );
+      assert_eq!(parse_css_color("0,0,0"), Some(Color::rgb(0, 0, 0)));
+      assert_eq!(parse_css_color("300, 400, 0"), None);
+      assert_eq!(parse_css_color("37, 172"), None);
+      assert_eq!(parse_css_color("32px"), None);
+      assert_eq!(parse_css_color("inset 0 -1px 0 0 rgba(0, 0, 0, 0.3)"), None);
+      assert_eq!(parse_css_color("url('https://example.com/bg.png')"), None);
+      // oklch (Midnight accent scale).
+      assert_eq!(parse_css_color("oklch(1 0 0)"), Some(Color::WHITE));
+      assert_eq!(parse_css_color("oklch(0 0 0)"), Some(Color::rgb(0, 0, 0)));
+      assert_eq!(
+         parse_css_color("oklch(0.5 0 0)"),
+         Some(Color::rgb(99, 99, 99))
+      );
+      assert_eq!(
+         parse_css_color("oklch(70% 0.15 240)"),
+         Some(Color::rgb(38, 169, 241))
+      );
+      assert_eq!(
+         parse_css_color("oklch(0.5 0 0 / 50%)"),
+         Some(Color::rgba(99, 99, 99, 128))
+      );
+      assert_eq!(parse_css_color("oklch(0.5 0)"), None);
+      // CSS whitespace (tab, newline) separates oklch arguments too.
+      assert_eq!(
+         parse_css_color("oklch(70%\n0.15\t240)"),
+         parse_css_color("oklch(70% 0.15 240)")
+      );
+      // color-mix in hsl (Midnight derived accents).
+      assert_eq!(
+         parse_css_color("color-mix(in hsl, #ff0000 50%, #0000ff)"),
+         Some(Color::rgba(255, 0, 255, 255))
+      );
+      assert_eq!(
+         parse_css_color("color-mix(in hsl, #ff0000 25%, #0000ff)"),
+         Some(Color::rgba(128, 0, 255, 255))
+      );
+      assert_eq!(
+         parse_css_color("color-mix(in srgb, #ff0000, #0000ff)"),
+         None
+      );
+      // Prelude spacing is whitespace, not the exact string "in hsl".
+      assert_eq!(
+         parse_css_color("color-mix(in  hsl, #ff0000 50%, #0000ff)"),
+         Some(Color::rgba(255, 0, 255, 255))
+      );
+      assert_eq!(
+         parse_css_color("color-mix(in\thsl, #ff0000 50%, #0000ff)"),
+         parse_css_color("color-mix(in hsl, #ff0000 50%, #0000ff)")
+      );
+      assert_eq!(
+         parse_css_color("color-mix(in hsl longer, #ff0000, #0000ff)"),
+         None
+      );
       let hsl = parse_css_color("hsl(240deg, 100%, 50%)").expect("hsl");
       assert_eq!(hsl, Color::rgb(0, 0, 255));
       assert_eq!(Color::rgb(20, 20, 30).readable_foreground(), Color::WHITE);
@@ -251,6 +315,141 @@ mod tests {
          Color::rgb(245, 240, 120).readable_foreground(),
          Color::DARK_INK
       );
+   }
+
+   #[test]
+   fn translates_palette_blocks_and_counts_drops() {
+      let css = r#"
+         :not(div[class*="userProfile"][class*="unThemed"]).theme-dark {
+            --background-primary: #161921;
+            --accent: 37, 172, 232;
+         }
+         .sidebar-xyz { --background-primary: #ffffff; }
+         :root {
+            --background-image: url('https://example.com/bg.png');
+            --font-primary: 'Karla';
+         }
+      "#;
+      let spec = ThemeSpec::parse_css(css);
+      assert_eq!(spec.diagnostics.vars_parsed, 4);
+      assert_eq!(spec.diagnostics.dropped_rules, 1);
+      assert_eq!(spec.diagnostics.dropped_vars, 1);
+      assert_eq!(spec.diagnostics.image_vars, ["--background-image"]);
+      assert_eq!(spec.diagnostics.font_vars, ["--font-primary"]);
+      let resolved = spec.resolve(ThemeMode::Dark);
+      assert_eq!(
+         resolved.tokens["background-primary"],
+         Color::rgb(0x16, 0x19, 0x21)
+      );
+      assert_eq!(resolved.tokens["brand-500"], Color::rgb(37, 172, 232));
+   }
+
+   #[test]
+   fn maps_ecosystem_var_names() {
+      let clearvision = ThemeSpec::parse_css(
+         ":root { --main-color: #2780e6; --hover-color: #1e63b3; --success-color: #43b581; }",
+      )
+      .resolve(ThemeMode::Dark);
+      assert_eq!(
+         clearvision.tokens["brand-500"],
+         Color::rgb(0x27, 0x80, 0xE6)
+      );
+      assert_eq!(
+         clearvision.tokens["control-primary-background-hover"],
+         Color::rgb(0x1E, 0x63, 0xB3)
+      );
+      assert_eq!(
+         clearvision.tokens["text-feedback-positive"],
+         Color::rgb(0x43, 0xB5, 0x81)
+      );
+      let material = ThemeSpec::parse_css(
+         ":root { --accent-hue: 224; --accent-saturation: 71%; --accent-lightness: 61%; }",
+      )
+      .resolve(ThemeMode::Dark);
+      assert_eq!(material.tokens["brand-500"], Color::rgb(85, 123, 226));
+   }
+
+   #[test]
+   fn color_mix_hue_tie_premultiply_weights_and_depth() {
+      // Exact 180-degree difference keeps its sign: red -> cyan midpoint 90.
+      assert_eq!(
+         parse_css_color("color-mix(in hsl, #ff0000, #00ffff)"),
+         Some(Color::rgb(127, 255, 0))
+      );
+      // Transparent operand must not darken or desaturate red.
+      assert_eq!(
+         parse_css_color("color-mix(in hsl, #ff0000, transparent)"),
+         Some(Color::rgba(255, 0, 0, 128))
+      );
+      // Literal weights above 100% are invalid.
+      assert_eq!(parse_css_color("color-mix(in hsl, red 120%, blue)"), None);
+      assert!(parse_css_color("color-mix(in hsl, red 80%, blue 80%)").is_some());
+      // Nesting past the budget is rejected instead of recursing unbounded.
+      let mut nested = "red".to_owned();
+      for _ in 0..12 {
+         nested = format!("color-mix(in hsl, {nested} 50%, blue)");
+      }
+      assert_eq!(parse_css_color(&nested), None);
+      // A failed weighted operand is not retried as a whole.
+      let mut failed = "notacolor".to_owned();
+      for _ in 0..6 {
+         failed = format!("color-mix(in hsl, {failed} 50%, red)");
+      }
+      assert_eq!(parse_css_color(&failed), None);
+   }
+
+   #[test]
+   fn component_attribute_cannot_become_palette() {
+      let css = r#"
+         .theme-dark[class*="sidebar"] { --background-primary: #ffffff; }
+         @supports (display: grid) { :root { --accent: #fff; } }
+         :root { --background-primary: #161921; }
+      "#;
+      let spec = ThemeSpec::parse_css(css);
+      assert_eq!(spec.diagnostics.dropped_rules, 2);
+      assert_eq!(spec.diagnostics.dropped_vars, 2);
+      let resolved = spec.resolve(ThemeMode::Dark);
+      assert_eq!(
+         resolved.tokens["background-base-low"],
+         Color::rgb(0x16, 0x19, 0x21)
+      );
+   }
+
+   #[test]
+   fn carries_first_font_family() {
+      let spec = ThemeSpec::parse_css(":root { --font-primary: 'Karla', sans-serif; }");
+      assert_eq!(spec.font_primary.as_deref(), Some("Karla"));
+      assert_eq!(
+         spec.resolve(ThemeMode::Dark).font_primary.as_deref(),
+         Some("Karla")
+      );
+      let display = ThemeSpec::parse_css(":root { --font-display: Figtree, sans-serif; }");
+      assert_eq!(display.font_primary.as_deref(), Some("Figtree"));
+      let none = ThemeSpec::parse_css(":root { --accent: #fff; }");
+      assert_eq!(none.resolve(ThemeMode::Dark).font_primary, None);
+   }
+
+   #[test]
+   fn carries_background_image_url() {
+      let spec =
+         ThemeSpec::parse_css(":root { --background-image: url('https://example.com/bg.png'); }");
+      assert_eq!(
+         spec.background_image.as_deref(),
+         Some("https://example.com/bg.png")
+      );
+      assert_eq!(
+         spec.resolve(ThemeMode::Dark).background_image.as_deref(),
+         Some("https://example.com/bg.png")
+      );
+      let chained = ThemeSpec::parse_css(
+         ":root { --bg: url(https://example.com/a.png); --background-image: var(--bg); }",
+      );
+      assert_eq!(
+         chained.resolve(ThemeMode::Dark).background_image.as_deref(),
+         Some("https://example.com/a.png")
+      );
+      let none = ThemeSpec::parse_css(":root { --accent: #fff; }");
+      assert_eq!(none.resolve(ThemeMode::Dark).background_image, None);
    }
 
    #[test]
@@ -294,23 +493,23 @@ mod tests {
       );
       assert_eq!(
          dark.tokens.get("background-brand"),
-         Some(&Color::rgb(0xcb, 0xa6, 0xf7))
+         Some(&Color::rgb(0xCB, 0xA6, 0xF7))
       );
       // Light mode uses `.theme-light` + fallback `var()`.
       let light = spec.resolve(ThemeMode::Light);
       assert_eq!(light.mode, ThemeMode::Light);
       assert_eq!(
          light.tokens.get("background-base-low"),
-         Some(&Color::rgb(0xef, 0xf1, 0xf5))
+         Some(&Color::rgb(0xEF, 0xF1, 0xF5))
       );
       assert_eq!(
          light.tokens.get("background-brand"),
-         Some(&Color::rgb(0x88, 0x39, 0xef))
+         Some(&Color::rgb(0x88, 0x39, 0xEF))
       );
       // Light mode derives darker secondary than primary; dark mode derives
       // darker secondary than primary too, while elevated moves opposite.
       let dark_elev = dark.tokens["background-surface-high"].to_hsla().l;
-      let dark_prim = Color::rgb(0x1e, 0x1e, 0x2e).to_hsla().l;
+      let dark_prim = Color::rgb(0x1E, 0x1E, 0x2E).to_hsla().l;
       assert!(dark_elev > dark_prim);
       let light_elev = light.tokens["background-surface-high"].to_hsla().l;
       let light_prim = light.tokens["background-base-low"].to_hsla().l;
@@ -340,7 +539,7 @@ mod tests {
       );
       assert_eq!(
          resolved.tokens.get("text-brand"),
-         Some(&Color::rgb(0xff, 0x79, 0xc6))
+         Some(&Color::rgb(0xFF, 0x79, 0xC6))
       );
    }
 
@@ -382,11 +581,11 @@ mod tests {
       let palette = spec.resolve(ThemeMode::Dark);
       assert_eq!(
          palette.tokens.get("background-base-low"),
-         Some(&Color::rgb(0x28, 0x2a, 0x36))
+         Some(&Color::rgb(0x28, 0x2A, 0x36))
       );
       assert_eq!(
          palette.tokens.get("background-brand"),
-         Some(&Color::rgb(0xbd, 0x93, 0xf9))
+         Some(&Color::rgb(0xBD, 0x93, 0xF9))
       );
 
       cfg.active = None;
@@ -443,7 +642,8 @@ mod tests {
    fn handles_light_hierarchy_css_edge_cases_and_fanout_budget() {
       use std::fmt::Write as _;
 
-      // Light mode: secondary and tertiary must darken, never wash out to white.
+      // Light mode: secondary and tertiary must darken, never wash out to
+      // white.
       let light_only = ThemeSpec::parse_css(":root { --bg-primary: #eff1f5; --accent: red; }");
       let light = light_only.resolve(ThemeMode::Light);
       let l_primary = light.tokens["background-base-low"].to_hsla().l;
@@ -456,7 +656,8 @@ mod tests {
          Some(&Color::rgb(255, 0, 0))
       );
 
-      // Selector lists, media queries, component exclusion, VAR(), quoted !important.
+      // Selector lists, media queries, component exclusion, VAR(), quoted
+      // !important.
       let css = r#"
          :root, .theme-light {
             --base: white;
@@ -484,7 +685,8 @@ mod tests {
       let light2 = spec.resolve(ThemeMode::Light);
       assert_eq!(light2.tokens["background-brand"], Color::rgb(0, 0, 255));
 
-      // Exponential 4-way fan-out chain of depth 10 must finish instantaneously.
+      // Exponential 4-way fan-out chain of depth 10 must finish
+      // instantaneously.
       let mut fanout = String::from(":root {\n--v0: #112233;\n");
       for i in 1..=10 {
          let prev = i - 1;
@@ -503,8 +705,8 @@ mod tests {
       );
 
       // Optional manifest name + case-insensitive theme filenames.
-      let nameless = ThemeSpec::parse_json(r##"{"tokens":{"bg-primary":"#101010"}}"##)
-         .expect("nameless json");
+      let nameless =
+         ThemeSpec::parse_json(r##"{"tokens":{"bg-primary":"#101010"}}"##).expect("nameless json");
       assert_eq!(nameless.meta.name, "");
       assert!(valid_theme_file("UPPER.THEME.CSS"));
       assert!(valid_theme_file("UPPER.THEME.JSON"));

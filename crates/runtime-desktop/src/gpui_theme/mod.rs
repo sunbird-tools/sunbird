@@ -23,8 +23,9 @@ pub fn draw_hooked() -> bool {
 }
 
 /// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>, home: &Path) {
    radius::install(image, ix);
+   crate::backdrop_image::install(image, home);
 }
 
 #[must_use]
@@ -50,6 +51,8 @@ pub struct ThemeFile {
    pub author:      Option<String>,
    /// Whether it gives settings with `@param` tags.
    pub settings:    bool,
+   /// What parsing kept and dropped.
+   pub diagnostics: phoenix_themes::ThemeDiagnostics,
 }
 
 /// `*.theme.css` and `*.theme.json` files in `dir`, named by their metadata.
@@ -64,6 +67,7 @@ pub fn list(dir: &Path) -> Vec<ThemeFile> {
             description: entry.meta.description,
             author:      entry.meta.author,
             settings:    !entry.meta.params.is_empty(),
+            diagnostics: entry.diagnostics,
          }
       })
       .collect()

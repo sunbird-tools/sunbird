@@ -1,0 +1,80 @@
+/**
+ * @name Dark Matter
+ * @author Tropical#8908, Hammock#3110
+ * @version 3.0.0
+ * @description A cold, dark & frosty theme.
+ * @source https://github.com/DiscordStyles/DarkMatter/
+ * @mode dark
+ *
+ * Ported from BetterDiscord for Sunbird/Phoenix (Mana tokens). Upstream
+ * Dark Matter is MIT licensed, Copyright (c) 2021 DiscordStyles; this
+ * header keeps its attribution. Translation notes:
+ * - @import lines removed (Sunbird never fetches them): the base.css
+ *   variables are inlined below; BlurpleRecolor's effect is the accent
+ *   family; usrbg has no host surface.
+ * - The palette block selector is upstream verbatim; the parser
+ *   normalizes :not(...).theme-dark palette blocks to a scope it
+ *   accepts. Profile popouts are not exempted, tokens are global.
+ * - Background/home artwork (url vars below) has no image surface;
+ *   the solid tokens cover where it sat.
+ */
+:root {
+	--font-primary: 'Karla', sans-serif;
+	--font-display: var(--font-primary) !important;
+	--avatar-size: 32px;
+	--background-image: url('https://i.imgur.com/7SbtKvw.png');
+	--home-image: url('https://i.imgur.com/233d55Y.gif');
+	--background-solid: #161921;
+	--background-solid-dark: #101218;
+	--background-solid-darker: #0c0e12;
+	--accent: 37, 172, 232;
+	--accent-alt: 29, 101, 134;
+	--md-black: 0, 0, 0;
+	--dm-white: 255, 255, 255;
+	--accentcolor: var(--accent);
+	--vaccentcolor-hover: rgb(var(--accent));
+	--vaccentcolor-active: rgb(var(--accent));
+}
+
+:not(div[class*="userProfile"][class*="unThemed"]).theme-dark,
+:not(div[class*="userProfile"]).theme-light,
+div[class*="userProfile"][class*="unThemed"].theme-light {
+	--background-primary: var(--background-solid);
+	--background-mobile-primary: var(--background-primary);
+	--background-secondary: var(--background-solid);
+	--background-mobile-secondary: var(--background-secondary);
+	--background-secondary-alt: var(--background-solid);
+	--background-tertiary: var(--background-solid);
+	--background-floating: var(--background-solid);
+	--background-secondary: var(--background-solid);
+	--background-accent: var(--background-solid);
+	--background-message-hover: rgba(var(--md-black), 0.4);
+	--channeltextarea-background: transparent;
+	--activity-card-background: rgba(var(--dm-white), 0.05);
+	--deprecated-store-bg: transparent;
+	--background-modifier-hover: rgba(var(--md-black), 0.3);
+	--background-modifier-active: rgba(var(--md-black), 0.3);
+	--background-modifier-selected: rgba(var(--md-black), 0.6);
+	--elevation-low: inset 0 -1px 0 0 rgba(var(--md-black), 0.3);
+	--channels-default: rgba(var(--dm-white), 0.3);
+	--deprecated-quickswitcher-input-background: var(--background-solid);
+	--header-primary: rgba(var(--dm-white), 1);
+	--header-secondary: rgba(var(--dm-white), 0.6);
+	--text-normal: rgba(var(--dm-white), 0.6);
+	--text-muted: #8a8e94;
+	--interactive-muted: rgba(var(--dm-white), 0.15);
+	--interactive-normal: rgba(var(--dm-white), 0.5);
+	--interactive-hover: rgba(var(--dm-white), 0.75);
+	--interactive-active: rgba(var(--dm-white), 1);
+	--deprecated-card-bg: rgba(var(--dm-white), 0.05);
+	--text-link: rgba(var(--accent), 1);
+	--focus-primary: rgba(var(--accent), 1);
+	--modal-background: var(--background-solid);
+	--modal-footer-background: var(--background-solid-darker);
+}
+
+#app-mount {
+    background-color: transparent;
+	--background-tertiary: transparent;
+	--background-secondary: transparent;
+}

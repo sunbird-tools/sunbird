@@ -47,11 +47,56 @@ pub fn apply_file(owner: Owner, file: &str) -> Result<(), String> {
       return Err("themes are not supported on this build".to_owned());
    }
    mana_theme::apply_file(&themes_dir(), file)?;
+   let font_owner = owner.clone();
    *THEME.lock().unwrap_or_else(PoisonError::into_inner) = Some(Theme {
       owner,
       file: Some(file.to_owned()),
    });
+   sync_theme_font(&font_owner);
    Ok(())
+}
+
+/// The owner a theme restored at startup (no plugin applied it yet) fonts
+/// are recorded under, until the theme plugin applies it as its own.
+const fn restored_owner() -> Owner {
+   Owner::Settings
+}
+
+/// Re-syncs the showing file theme's font for `owner`: its first font
+/// family when installed, else clears a font `owner` set earlier. Fonts
+/// another owner set are left alone.
+fn sync_theme_font(owner: &Owner) {
+   let installed = mana_theme::active_font().filter(|font| {
+      gpui_font::families()
+         .iter()
+         .any(|family| family.eq_ignore_ascii_case(font))
+   });
+   if let Some(font) = installed {
+      set_fonts(owner.clone(), &font, "");
+   } else {
+      let fonts_are_ours = FONTS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()
+         == Some(owner);
+      if fonts_are_ours {
+         clear_fonts();
+      }
+   }
+}
+
+/// Re-syncs the showing file theme's font under whoever owns the showing
+/// theme (the restored owner when no plugin applied it). Ephemeral
+/// `set_css` themes keep fonts out of this path.
+pub fn sync_active_theme_font() {
+   let owner = {
+      let theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
+      match theme.as_ref() {
+         Some(theme) if theme.file.is_some() => theme.owner.clone(),
+         _ => restored_owner(),
+      }
+   };
+   sync_theme_font(&owner);
 }
 
 /// Shows `css` until something replaces it. Returns whether it themes anything.
@@ -62,8 +107,14 @@ pub fn set_css(owner: Owner, css: &str) -> bool {
 }
 
 pub fn clear_theme() {
-   *THEME.lock().unwrap_or_else(PoisonError::into_inner) = None;
+   let previous = THEME.lock().unwrap_or_else(PoisonError::into_inner).take();
    gpui_theme::clear();
+   // A cleared file theme takes its font with it; what gpui_theme restored
+   // (the saved theme) re-syncs under the restored owner.
+   match previous {
+      Some(theme) if theme.file.is_some() => sync_theme_font(&theme.owner),
+      _ => sync_active_theme_font(),
+   }
 }
 
 /// The file showing, whether a plugin applied it or Discord started with it.
@@ -103,7 +154,11 @@ pub fn release(owner: &Owner) {
    if theme {
       clear_theme();
    }
-   let fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner).as_ref() == Some(owner);
+   let fonts = FONTS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      == Some(owner);
    if fonts {
       clear_fonts();
    }
