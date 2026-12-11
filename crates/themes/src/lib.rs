@@ -8,9 +8,12 @@ pub mod color;
 pub mod css;
 pub mod import;
 pub mod manifest;
+pub mod mobile;
 pub mod params;
 pub mod spec;
 pub mod store;
+pub mod theme;
+pub mod vendetta;
 
 pub use color::{
    Color,
@@ -41,3 +44,8 @@ pub use store::{
    save_config,
    valid_theme_file,
 };
+pub use theme::{
+   Theme,
+   load_active_layers,
+};
+pub use vendetta::VendettaTheme;
