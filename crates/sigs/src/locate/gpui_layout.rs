@@ -62,6 +62,13 @@ pub struct StyleOffsets {
    #[serde(default)]
    pub strikethrough:   Option<TextLine>,
    pub flex_shrink:     usize,
+   /// `flex_direction`, which a build that does not print it leaves
+   /// [`None`].
+   #[serde(default)]
+   pub flex_direction:  Option<usize>,
+   /// `flex_grow`, optional like [`Self::flex_direction`].
+   #[serde(default)]
+   pub flex_grow:       Option<usize>,
    pub opacity:         usize,
    pub background:      usize,
    pub border_color:    usize,
@@ -751,6 +758,8 @@ fn style_from_fields(fields: &HashMap<String, usize>, bytes: usize) -> Found<Sty
       underline: None,
       strikethrough: None,
       flex_shrink: get("flex_shrink")?,
+      flex_direction: fields.get("flex_direction").copied(),
+      flex_grow: fields.get("flex_grow").copied(),
       opacity: get("opacity")?,
       background: get("background")?,
       border_color: get("border_color")?,
@@ -788,6 +797,8 @@ fn style_from_fields(fields: &HashMap<String, usize>, bytes: usize) -> Found<Sty
       (style.white_space, 1),
       (style.font_style.unwrap_or_default(), 1),
       (style.flex_shrink, 8),
+      (style.flex_direction.unwrap_or_default(), 1),
+      (style.flex_grow.unwrap_or_default(), 8),
       (style.opacity, 8),
       (style.background, 0x48),
       (style.border_color, 20),

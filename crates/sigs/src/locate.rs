@@ -110,6 +110,8 @@ pub mod tokio;
 pub mod wheel;
 
 #[cfg(desktop_locators)]
+pub mod div_layout;
+#[cfg(desktop_locators)]
 pub mod gpui;
 #[cfg(desktop_locators)]
 pub mod gpui_layout;
@@ -591,6 +593,23 @@ pub const LOCATORS: &[Locator] = &[
             },
             missing => Err(format!("text styles missing from {missing:x?}")),
          }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "div layout hook",
+      families: DESKTOP,
+      run:      |ix| {
+         // The locator reads x86-64 instructions, so an ARM64 desktop image
+         // has nothing to check here; a miss on x86-64 stays fatal.
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         let found = div_layout::div_layout(ix)?;
+         // Finding the entry is not enough: its opening must be one the hook
+         // can displace.
+         hookable(ix, found.stateful)?;
+         Ok(format!("{found:x?}"))
       },
    },
    #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
@@ -2893,5 +2912,39 @@ mod tests {
       assert_eq!(text(Frame::Stack, Register::RCX), "lea rcx,[rsp+8]");
       assert_eq!(text(Frame::Stack, Register::RDX), "lea rdx,[rsp+8]");
       assert_eq!(text(Frame::Stack, Register::R9), "lea r9,[rsp+8]");
+   }
+
+   #[test]
+   fn div_layout_row_is_not_applicable_off_x86_64() {
+      use phoenix_hook::image::{
+         DataHits,
+         Format,
+         Image,
+      };
+
+      use super::LOCATORS;
+      use crate::index::{
+         Index,
+         Isa,
+      };
+
+      let image = Image {
+         path:            String::new(),
+         format:          Format::Elf,
+         build_id:        None,
+         segments:        Vec::new(),
+         eh_frame_hdr:    None,
+         arm_exidx:       None,
+         pdata:           None,
+         pointer_width:   8,
+         function_starts: None,
+         data_hits:       DataHits::default(),
+      };
+      let ix = Index::new(&image, Isa::Aarch64);
+      let row = LOCATORS
+         .iter()
+         .find(|locator| locator.name == "div layout hook")
+         .expect("the div layout row");
+      assert_eq!((row.run)(&ix), Ok("x86-64 only".to_owned()));
    }
 }

@@ -12,6 +12,13 @@ use crate::{
       ThemeMeta,
       ThemeMode,
    },
+   layout::{
+      ElementSelector,
+      LayoutRule,
+      enforce_rule_budget,
+      push_warning,
+      validate_style,
+   },
    params::{
       self,
       Param,
@@ -50,6 +57,9 @@ pub struct ThemeManifest {
    /// Its settings, as `@param` tags give them in a `.theme.css`.
    #[serde(default, skip_serializing_if = "Vec::is_empty")]
    pub params:       Vec<Param>,
+   /// Element layout rules, same shape the runtime applies from `.theme.css`.
+   #[serde(default)]
+   pub layout:       Vec<LayoutRule>,
 }
 
 fn normalize_map(input: BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -73,8 +83,41 @@ impl From<ThemeManifest> for ThemeSpec {
       for param in manifest.params {
          params::push(&mut checked, param);
       }
+      // JSON rules come in already typed, so each value is checked against the
+      // property it would be written to with the CSS parser's constraints; a
+      // value GPUI cannot encode is dropped with a warning instead of reaching
+      // `StyleRefinement`.
+      let mut layout = manifest.layout;
+      let mut layout_warnings = Vec::new();
+      // `LayoutLookup` matches an empty prefix against every id, and CSS
+      // rejects the same selectors, so they never reach the index.
+      layout.retain(|rule| {
+         match &rule.selector {
+            ElementSelector::Exact(id) if id.is_empty() => {
+               push_warning(
+                  &mut layout_warnings,
+                  format!("layout: ignored selector '{}': empty id", rule.selector),
+               );
+               false
+            },
+            ElementSelector::Prefix(prefix) if prefix.is_empty() => {
+               push_warning(
+                  &mut layout_warnings,
+                  format!("layout: ignored selector '{}': empty prefix", rule.selector),
+               );
+               false
+            },
+            _ => true,
+         }
+      });
+      enforce_rule_budget(&mut layout, &mut layout_warnings);
+      for rule in &mut layout {
+         for warning in validate_style(&mut rule.style, &rule.selector) {
+            push_warning(&mut layout_warnings, warning);
+         }
+      }
       Self {
-         meta:         ThemeMeta {
+         meta: ThemeMeta {
             name:        manifest.name,
             description: manifest.description,
             author:      manifest.author,
@@ -83,12 +126,17 @@ impl From<ThemeManifest> for ThemeSpec {
             mode:        manifest.mode,
             params:      checked,
          },
-         root:         normalize_map(manifest.tokens),
-         dark:         normalize_map(manifest.dark_tokens),
-         light:        normalize_map(manifest.light_tokens),
+         root: normalize_map(manifest.tokens),
+         dark: normalize_map(manifest.dark_tokens),
+         light: normalize_map(manifest.light_tokens),
          radius_scale: manifest.radius_scale.filter(|v| (0.0..=2.5).contains(v)),
-         has_shader:   manifest.shaders.contains_key("background"),
-         picked:       params::Picked::new(),
+         layout,
+         layout_warnings,
+         // Typed rules carry literal colours, so there is nothing to parse
+         // again when a merge changes the tokens.
+         layout_sources: Vec::new(),
+         has_shader: manifest.shaders.contains_key("background"),
+         picked: params::Picked::new(),
       }
    }
 }

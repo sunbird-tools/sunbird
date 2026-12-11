@@ -46,6 +46,7 @@ use phoenix_themes::{
    ThemeConfig,
    ThemeMode,
    ThemeSpec,
+   layout::LayoutLookup,
    load_active_spec,
    load_config,
    read_contained_theme,
@@ -190,25 +191,35 @@ impl AlignedBuf {
 /// CSS or expand `var()` chains under the state lock.
 #[derive(PartialEq)]
 struct CachedSpec {
-   dark:   ResolvedPalette,
-   light:  ResolvedPalette,
+   dark:       ResolvedPalette,
+   light:      ResolvedPalette,
    /// Whether the theme has a `@shader background` to show through its
    /// surfaces.
-   shader: bool,
+   shader:     bool,
    /// Whether its colors read its `@param`s, so picking one resolves them
    /// again.
-   params: bool,
+   params:     bool,
+   /// The theme's element layout rules, indexed for per-element lookup.
+   layout:     LayoutLookup,
+   /// Identifies the rules, so a flush can tell a layout edit apart.
+   layout_key: u64,
 }
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
+      for warning in &spec.layout_warnings {
+         log::warn!("mana theme: {warning}");
+      }
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
-      (dark.is_active() || light.is_active()).then_some(Self {
+      let layout = spec.layout_lookup();
+      (dark.is_active() || light.is_active() || !layout.is_empty()).then_some(Self {
          dark,
          light,
          shader: spec.has_shader,
          params: spec.reads_params(),
+         layout,
+         layout_key: layout_key(spec),
       })
    }
 
@@ -263,6 +274,24 @@ struct ThemeState {
    /// Last `--radius-scale` bit pattern flushed on the UI thread, so
    /// radius-only edits still trigger a GPUI window refresh.
    flushed_radius_bits: u32,
+   /// The layout rules last flushed, so layout-only edits refresh too.
+   flushed_layout_key:  Option<u64>,
+   /// Advanced each time [`publish_layout`] takes a snapshot, so a snapshot a
+   /// newer one overtook outside the lock is dropped.
+   layout_generation:   u64,
+}
+
+/// A hash of the theme's layout rules.
+fn layout_key(spec: &ThemeSpec) -> u64 {
+   use std::hash::{
+      Hash,
+      Hasher,
+   };
+   let mut hasher = std::collections::hash_map::DefaultHasher::new();
+   serde_json::to_string(&spec.layout)
+      .unwrap_or_default()
+      .hash(&mut hasher);
+   hasher.finish()
 }
 
 impl Default for ThemeState {
@@ -280,6 +309,8 @@ impl Default for ThemeState {
          color_ring:          Vec::new(),
          ring_next:           0,
          flushed_radius_bits: f32::NAN.to_bits(),
+         flushed_layout_key:  None,
+         layout_generation:   0,
       }
    }
 }
@@ -1336,6 +1367,7 @@ pub unsafe fn flush_pending(app: *mut c_void) {
 }
 
 fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
+   publish_layout();
    let built = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let Some(base) = &state.base else {
@@ -1346,9 +1378,14 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
       let radius_bits = sync_radius_scale(radius);
       let radius_changed = radius_bits != state.flushed_radius_bits;
+      let layout_key = state.active_spec.as_ref().map(|cached| cached.layout_key);
+      // Discord reuses most views' elements between frames, so new layout
+      // rules only reach a view that renders again, as a theme install makes
+      // it.
+      let layout_changed = layout_key != state.flushed_layout_key;
       // Avoid replacing an unmodified theme on a no-op clear or a theme whose
       // custom variables matched zero Mana tokens and did not change radius.
-      if hits == 0 && !state.patched_installed && !radius_changed {
+      if hits == 0 && !state.patched_installed && !radius_changed && !layout_changed {
          refresh_palette_cache(hooks, &colors);
          state.flushed_radius_bits = radius_bits;
          state.active_colors = Some(colors);
@@ -1356,8 +1393,8 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          return;
       }
       let base_raw = base.raw.clone();
-      if radius_changed {
-         // A redraw request does not show new radii. `force_redraw` and GPUI's
+      if radius_changed || layout_changed {
+         // A redraw request does not show new radii or layout. `force_redraw` and GPUI's
          // `App::refresh_windows` both repaint nothing until some primitive
          // changes. A table one bit off in every color repaints this frame
          // like a color edit, and the next flush installs the real one.
@@ -1367,6 +1404,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          }
          let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged);
          state.flushed_radius_bits = radius_bits;
+         state.flushed_layout_key = layout_key;
          state.patched_installed = true;
          drop(state);
          PENDING_APPLY.store(true, Ordering::Release);
@@ -1431,6 +1469,9 @@ unsafe extern "C" fn set_global_detour(app: *mut c_void, incoming: *mut u8) {
    let mut consumed = false;
    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       handle_set_global(hooks, app, incoming, &mut consumed);
+      // Discord switches between dark and light here, which moves every
+      // mode-scoped rule, and no flush follows to publish the new mode.
+      publish_layout();
    }));
    if result.is_err() {
       log::error!("mana theme: panic inside set_global_detour");
@@ -1657,6 +1698,28 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       // SAFETY: forwarding Discord's unmodified `incoming`.
       unsafe { (hooks.orig_set_global)(app, incoming) };
    }
+}
+
+/// Hands the active layout rules to [`crate::element_style`] with the mode
+/// Discord's own theme is in.
+///
+/// The snapshot is taken under `STATE` and published after it, so the hook
+/// install never runs inside the theme lock.
+pub fn publish_layout() {
+   let (generation, lookup, mode) = {
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      state.layout_generation += 1;
+      let mode = state
+         .base
+         .as_ref()
+         .map_or(state.active_mode, |base| base.base_mode);
+      let lookup = state
+         .active_spec
+         .as_ref()
+         .map(|cached| cached.layout.clone());
+      (state.layout_generation, lookup, mode)
+   };
+   crate::element_style::publish(generation, lookup.as_ref(), mode);
 }
 
 /// Copies the `SemanticColors` table out of `incoming`'s `SemanticColorsRef`.

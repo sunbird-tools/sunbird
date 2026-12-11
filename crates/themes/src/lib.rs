@@ -7,6 +7,7 @@ pub mod aliases;
 pub mod color;
 pub mod css;
 pub mod import;
+pub mod layout;
 pub mod manifest;
 pub mod params;
 pub mod spec;
@@ -20,6 +21,24 @@ pub use color::{
 pub use css::{
    ThemeMeta,
    ThemeMode,
+};
+pub use layout::{
+   AlignItems,
+   ColorValue,
+   Corners,
+   Display,
+   ElementSelector,
+   FlexDirection,
+   FlexWrap,
+   GapSize,
+   JustifyContent,
+   LayoutLookup,
+   LayoutRule,
+   LayoutStyle,
+   Length,
+   Overflow,
+   Position,
+   Sides,
 };
 pub use manifest::ThemeManifest;
 pub use params::{
