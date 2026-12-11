@@ -78,12 +78,14 @@ use crate::{
    State,
    discord,
    gateway,
+   voice_gateway,
    io_error,
    js::{
       hooks::{
          Hook,
          add_gateway_api,
          gateway_object,
+         voice_gateway_object,
       },
       http::{
          discord_object,
@@ -316,6 +318,7 @@ pub struct Registry<'js> {
    /// `phoenix.discord.onResponse` interceptors, by id.
    response_hooks:     RefCell<HashMap<u64, (String, Function<'js>)>>,
    gateway_send_hooks: RefCell<HashMap<u64, (String, Function<'js>)>>,
+   voice_send_hooks:   RefCell<HashMap<u64, (String, Function<'js>)>>,
    /// What each loaded plugin may reach, for the checks platform code makes by
    /// plugin name.
    granted:            RefCell<HashMap<String, Arc<Permissions>>>,
@@ -628,6 +631,11 @@ impl Engine {
             .borrow_mut()
             .retain(|_, (plugin, _)| plugin != name);
          gateway::forget_send_hooks(name);
+         registry
+            .voice_send_hooks
+            .borrow_mut()
+            .retain(|_, (plugin, _)| plugin != name);
+         voice_gateway::forget_hooks(name);
          registry
             .interceptors
             .borrow_mut()
@@ -972,6 +980,7 @@ fn registry<'js>(
       request_hooks: RefCell::default(),
       response_hooks: RefCell::default(),
       gateway_send_hooks: RefCell::default(),
+      voice_send_hooks: RefCell::default(),
       granted: RefCell::default(),
       seen: RefCell::default(),
       interceptors: RefCell::default(),
@@ -1008,6 +1017,10 @@ fn api<'js>(
       .insert(plugin.to_owned(), Arc::clone(permissions));
    let api = Object::new(ctx.clone())?;
    api.set("gateway", gateway_object(ctx, plugin, permissions)?)?;
+   api.set(
+      "voiceGateway",
+      voice_gateway_object(ctx, plugin, permissions)?,
+   )?;
 
    add_gateway_api(ctx, plugin, &api, permissions)?;
 
