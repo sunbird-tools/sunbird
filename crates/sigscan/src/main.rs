@@ -16,6 +16,7 @@
 //! - `dis <addr> [count]`: the bounds of the function holding `addr`, and
 //!   `count` instructions from `addr` to that function's end.
 //! - `colors`: a mobile library's color tables for `scripts/mobile-colors.py`.
+//!   Its last line says whether the slot list Sunbird ships fits them.
 //!
 //! Addresses are hex at the file's preferred base. One below the base is an
 //! RVA. Every address printed carries its RVA too, for a live process's base.
@@ -56,11 +57,13 @@ use phoenix_sigs::{
       LOCATORS,
       mobile_theme::{
          self,
+         ColorTables,
          SLOT,
       },
    },
    registry::GatewayRegistry,
 };
+use phoenix_themes::mobile::SlotMap;
 
 const USAGE: &str = "usage: sigscan <library.so | Discord.exe | Discord | PhoenixFatClient | \
                      main.jsbundle> [check | events | commands | strings <text> | refs <addr> \
@@ -635,6 +638,12 @@ fn check(
    {
       report(locator.name, (locator.run)(ix));
    }
+   if family == Family::Mobile {
+      report(
+         "color slot list",
+         mobile_theme::color_tables(ix).and_then(|found| fits(ix, &found)),
+      );
+   }
    if missed > 0 {
       return Err(misstep::Report::msg(format!(
          "{missed} locators missed this build"
@@ -670,10 +679,34 @@ fn commands(ix: &Index<'_>) -> misstep::Result<()> {
    Ok(())
 }
 
+/// Whether the slot list Sunbird ships fits `found`, judged by the check the
+/// runtime makes before it themes anything.
+fn fits(ix: &Index<'_>, found: &ColorTables) -> Found<String> {
+   let stock = found
+      .stock(ix.image)
+      .ok_or("a color table is outside the image")?;
+   SlotMap::validate(
+      found.size / SLOT,
+      &found.names,
+      stock.each_ref().map(Vec::as_slice),
+   )
+   .map(|map| {
+      format!(
+         "{} slots fit, {} recolored",
+         map.len(),
+         map.recolored().len()
+      )
+   })
+   .map_err(|err| err.to_string())
+}
+
 /// Prints `slots <count>`, `name <name> <slot>` for every slot the binary
 /// names, and `slot <base> <slot> <r> <g> <b> <a>` for every slot of each base
 /// table. Channels are their `f32` bits in hex, so the reader rounds them
 /// itself.
+///
+/// Last comes `fits yes <detail>` or `fits no <why>`, the verdict of `check`'s
+/// `color slot list` row.
 fn colors(ix: &Index<'_>) -> misstep::Result<()> {
    let found = mobile_theme::color_tables(ix).map_err(misstep::Report::msg)?;
    println!("slots {}", found.size / SLOT);
@@ -688,6 +721,10 @@ fn colors(ix: &Index<'_>) -> misstep::Result<()> {
          let [r, g, b, a] = rgba.map(f32::to_bits);
          println!("slot {base} {slot} {r:08x} {g:08x} {b:08x} {a:08x}");
       }
+   }
+   match fits(ix, &found) {
+      Ok(detail) => println!("fits yes {detail}"),
+      Err(why) => println!("fits no {why}"),
    }
    Ok(())
 }

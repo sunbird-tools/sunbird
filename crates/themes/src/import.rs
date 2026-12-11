@@ -11,8 +11,9 @@ use std::{
 };
 
 use crate::{
-   spec::ThemeSpec,
    store::valid_theme_file,
+   theme::Theme,
+   vendetta::is_vendetta,
 };
 
 /// The largest theme accepted. Real themes are a few kilobytes of variables.
@@ -32,6 +33,8 @@ pub enum ImportError {
    Invalid { reason: String },
    #[error("the theme sets no colors Sunbird can apply")]
    NoTokens,
+   #[error("this is a Vendetta or Bunny mobile theme, which only applies on phones")]
+   MobileOnly,
    #[error("saving {file}: {source}")]
    Save {
       file:   String,
@@ -51,9 +54,17 @@ pub enum ImportError {
 /// A theme that parsed and themes something, ready to save as `file`.
 #[derive(Debug)]
 pub struct Imported {
-   pub file: String,
-   pub text: String,
-   pub spec: ThemeSpec,
+   pub file:  String,
+   pub text:  String,
+   pub theme: Theme,
+}
+
+/// The client a theme is imported on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+   Desktop,
+   /// Also takes Vendetta and Bunny spec-2 themes, saved as `.theme.json`.
+   Mobile,
 }
 
 /// The file name a link or a picked path ends in, without its query or
@@ -94,16 +105,16 @@ fn is_json(name: &str) -> bool {
 /// as `name`, falling back to the theme's own `@name` and then to `theme`.
 #[must_use]
 pub fn theme_file_name(name: &str, meta_name: &str) -> String {
+   file_name(name, meta_name, is_json(name))
+}
+
+fn file_name(name: &str, meta_name: &str, json: bool) -> String {
    let lower = name.to_ascii_lowercase();
    let stem_len = [".theme.css", ".theme.json", ".css", ".json"]
       .iter()
       .find(|ext| lower.ends_with(*ext))
       .map_or(name.len(), |ext| name.len() - ext.len());
-   let ext = if is_json(name) {
-      "theme.json"
-   } else {
-      "theme.css"
-   };
+   let ext = if json { "theme.json" } else { "theme.css" };
    let stem = [&name[..stem_len], meta_name]
       .into_iter()
       .map(slug)
@@ -112,29 +123,39 @@ pub fn theme_file_name(name: &str, meta_name: &str) -> String {
    format!("{stem}.{ext}")
 }
 
-/// Parses `bytes` imported as `name` (a file name or link) and names it, or
-/// says why it is not a theme.
+/// Parses `bytes` imported on desktop as `name` (a file name or link) and
+/// names it, or says why it is not a theme.
 pub fn prepare(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+   prepare_for(Target::Desktop, name, bytes)
+}
+
+/// [`prepare`] for `target`. A spec-2 theme is recognized by content, since
+/// Sunbird manifests end in `.json` too.
+pub fn prepare_for(target: Target, name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
    if bytes.len() > MAX_THEME_BYTES {
       return Err(ImportError::TooLarge);
    }
    let text = std::str::from_utf8(bytes).map_err(|_| ImportError::NotUtf8)?;
    let name = source_name(name);
+   // Its colors name mobile tokens and palette entries desktop lacks.
+   if target == Target::Desktop && is_vendetta(text) {
+      return Err(ImportError::MobileOnly);
+   }
    let kind = if is_json(name) {
       "import.theme.json"
    } else {
       "import.theme.css"
    };
-   let spec =
-      ThemeSpec::parse_file(kind, text).map_err(|reason| ImportError::Invalid { reason })?;
-   if !spec.is_active() {
+   let theme = Theme::parse(kind, text).map_err(|reason| ImportError::Invalid { reason })?;
+   if !theme.is_active() {
       return Err(ImportError::NoTokens);
    }
-   let file = theme_file_name(name, &spec.meta.name);
+   let json = is_json(name) || matches!(theme, Theme::Vendetta(_));
+   let file = file_name(name, &theme.meta().name, json);
    Ok(Imported {
       file,
       text: text.to_owned(),
-      spec,
+      theme,
    })
 }
 
@@ -236,9 +257,12 @@ mod tests {
       let theme = prepare("https://example.com/raw/dracula.css", DRACULA.as_bytes())
          .expect("dracula parses");
       assert_eq!(theme.file, "dracula.theme.css");
-      assert_eq!(theme.spec.meta.name, "Dracula");
-      assert_eq!(theme.spec.meta.author.as_deref(), Some("zeno"));
-      assert_eq!(theme.spec.meta.description.as_deref(), Some("Dark purple"));
+      assert_eq!(theme.theme.meta().name, "Dracula");
+      assert_eq!(theme.theme.meta().author.as_deref(), Some("zeno"));
+      assert_eq!(
+         theme.theme.meta().description.as_deref(),
+         Some("Dark purple")
+      );
 
       let unnamed = prepare("https://example.com/raw", DRACULA.as_bytes()).expect("unnamed");
       assert_eq!(unnamed.file, "raw.theme.css");
