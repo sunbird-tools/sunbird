@@ -191,6 +191,16 @@ pub fn sound_volume(percent: u8) -> String {
    format!("sound-volume-{percent}")
 }
 
+/// The `tweaks.take` name that sets Discord's go-idle timeout on Windows.
+///
+/// Discord goes idle after `minutes` without input, or never for 0. It goes
+/// idle after 10 minutes on its own and this only puts that off, so 1 to 9 are
+/// refused. The longest any plugin holds wins, with 0 longest.
+#[must_use]
+pub fn idle_timeout(minutes: u16) -> String {
+   format!("idle-timeout-{minutes}")
+}
+
 names! {
    /// API endpoints the host matches by name, for `discord.endpoint.named`.
    Api {

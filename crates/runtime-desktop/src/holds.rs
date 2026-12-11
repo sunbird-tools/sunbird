@@ -24,6 +24,7 @@ use crate::{
       Count,
    },
    forward,
+   idle_timeout,
    reactions,
    roles,
    sidebar,
@@ -51,6 +52,7 @@ pub enum Hold {
    SuperReactions,
    QuickReactions(u8),
    SoundVolume(u8),
+   IdleTimeout(u16),
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -85,6 +87,7 @@ impl Hold {
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
+         Self::IdleTimeout(_) => "idle timeout",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -159,6 +162,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifPaste => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
+      Hold::IdleTimeout(_) => idle_timeout::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::AvatarViewer => avatar_viewer::ready(),
@@ -239,6 +243,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenRow(_)
          | Hold::NoF1
          | Hold::SoundVolume(_)
+         | Hold::IdleTimeout(_)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -267,6 +272,9 @@ fn apply(held: &[Held]) {
    }));
    sound_volume::set(held.iter().filter_map(|entry| {
       if let Hold::SoundVolume(percent) = entry.hold { Some(percent) } else { None }
+   }));
+   idle_timeout::set(held.iter().filter_map(|entry| {
+      if let Hold::IdleTimeout(minutes) = entry.hold { Some(minutes) } else { None }
    }));
    avatar_viewer::unlock(held.iter().any(|entry| entry.hold == Hold::AvatarViewer));
    #[cfg(x86_desktop)]
