@@ -99,6 +99,13 @@ enum Press {
    /// Installs or uninstalls a plugin the site lists, by its index in
    /// [`phoenix_runtime::update::catalog`].
    Listed(usize),
+   /// The same for a plugin one of [`phoenix_runtime::repos::list`] lists, by
+   /// the repository's index there and the plugin's in its index.
+   RepoListed(usize, usize),
+   /// Removes a repository, by its index in [`phoenix_runtime::repos::list`].
+   RemoveRepo(usize),
+   /// Fetches every repository's plugin list again.
+   RefetchRepos,
    Toggle(usize),
    Reload(usize),
    Uninstall(usize),
@@ -172,6 +179,8 @@ enum Field {
    ThemeUrl,
    /// A number or color `@param`, indexed like [`Press::ThemeParam`].
    ThemeParam(usize, usize),
+   /// A plugin repository to add.
+   Repository,
    /// A text or number setting, indexed like [`Press::Setting`].
    Setting(usize, usize),
    /// A plugin's code, by its index in [`phoenix_runtime::plugins`].
@@ -255,6 +264,8 @@ struct Settings {
    theme_status:   Option<(String, i64)>,
    /// Site plugins downloading now, whose rows offer no button meanwhile.
    installing:     Vec<String>,
+   /// Whether a repository is being added now. Only one is at a time.
+   adding_repo:    bool,
 }
 
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
@@ -276,6 +287,7 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
       install_status: None,
       theme_status:   None,
       installing:     Vec::new(),
+      adding_repo:    false,
    })
 });
 
@@ -331,7 +343,11 @@ pub fn start() {
                   .collect::<Vec<_>>();
                state.drafts.retain(|field, _| {
                   match *field {
-                     Field::Eval | Field::Install | Field::ThemeUrl | Field::ThemeParam(..) => true,
+                     Field::Eval
+                     | Field::Install
+                     | Field::Repository
+                     | Field::ThemeUrl
+                     | Field::ThemeParam(..) => true,
                      Field::Setting(index, _) | Field::Code(index) => {
                         old.get(index)
                            .is_some_and(|name| names.get(index).is_some_and(|new| new == name))

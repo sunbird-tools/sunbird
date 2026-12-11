@@ -7,6 +7,11 @@ use phoenix_runtime::{
    Control,
    PluginInfo,
    installer::Installed,
+   repos::{
+      self,
+      Fetch,
+      Repo,
+   },
    update::Catalog,
 };
 use phoenix_themes::{
@@ -83,6 +88,7 @@ fn submit(field: Field) {
       },
       Field::ThemeUrl if !input.is_empty() => theme_status(crate::themes::looks::download(input)),
       Field::ThemeParam(theme, at) => pick_param(theme, at, |param, _| typed(param, input)),
+      Field::Repository if !input.is_empty() => add_repo(draft.clone()),
       Field::Setting(index, at) => {
          let Some(plugin) = plugin(index) else {
             return;
@@ -111,10 +117,11 @@ fn submit(field: Field) {
          };
          phoenix_runtime::set_setting(&plugin.name, &setting.key, value);
       },
-      Field::Eval | Field::Install | Field::ThemeUrl | Field::Code(_) => {},
+      Field::Eval | Field::Install | Field::ThemeUrl | Field::Repository | Field::Code(_) => {},
    }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per press")]
 fn press(pressed: Press) {
    match pressed {
       Press::PickFile => crate::picker::pick(crate::settings::picked),
@@ -187,6 +194,9 @@ fn press(pressed: Press) {
          }
       },
       Press::Listed(index) => listed(index),
+      Press::RepoListed(repo, index) => repo_listed(repo, index),
+      Press::RemoveRepo(index) => remove_repo(index),
+      Press::RefetchRepos => repos::fetch_all(true),
       Press::CheckUpdates => check_updates(),
       Press::ApplyUpdate => {
          phoenix_runtime::update::apply();
@@ -203,7 +213,10 @@ fn press(pressed: Press) {
          phoenix_runtime::set_remote_shell_enabled(!phoenix_runtime::remote_shell_enabled());
       },
       Press::ToggleChannel => toggle_channel(),
-      Press::OpenInstall => phoenix_runtime::update::fetch_catalog(),
+      Press::OpenInstall => {
+         phoenix_runtime::update::fetch_catalog();
+         repos::fetch_all(false);
+      },
       Press::StartDiscordUpdate => {
          #[cfg(target_os = "android")]
          crate::discord_update::start();
@@ -346,36 +359,145 @@ fn listed(index: usize) {
    match present {
       None => {
          let name = plugin.name.clone();
-         {
-            let mut state = settings();
-            if state.installing.contains(&name) {
-               return;
-            }
-            state.installing.push(name.clone());
-         }
-         // Off the worker, so the page shows the download while it runs and
-         // a second tap finds it underway.
-         std::thread::spawn(move || {
-            installed(phoenix_runtime::update::install_listed(&name), &name);
-            settings().installing.retain(|other| *other != name);
-            if let Some(worker) = WORKER.get() {
-               let _ = worker.send(Job::Refresh);
-            }
+         download(plugin.name.clone(), move || {
+            phoenix_runtime::update::install_listed(&name)
          });
       },
-      Some(info) if info.installed => {
-         settings().install_status = Some(match phoenix_runtime::uninstall(&info.name) {
-            Ok(outcome) => {
-               (
-                  format!("{}.", uninstalled(&info.name, outcome)),
-                  Color::String.argb(),
-               )
-            },
-            Err(err) => (format!("Uninstall failed: {err}"), Color::Error.argb()),
-         });
-      },
+      Some(info) if info.installed => uninstall_listed(&info.name),
       Some(_) => {},
    }
+}
+
+/// The same for a plugin a repository lists. Only a copy that came from that
+/// repository is its to uninstall.
+fn repo_listed(repo: usize, index: usize) {
+   let Some(Repo {
+      url,
+      state: Fetch::Loaded(listed),
+   }) = repos::list().into_iter().nth(repo)
+   else {
+      return;
+   };
+   let Some(plugin) = listed.into_iter().nth(index) else {
+      return;
+   };
+   let present = settings()
+      .plugins
+      .iter()
+      .find(|other| other.name == plugin.name)
+      .cloned();
+   match (present, plugin.download) {
+      (None, Some(from)) => {
+         let name = plugin.name.clone();
+         download(plugin.name, move || repos::install(&url, &name, &from));
+      },
+      (Some(info), _) if info.installed && repos::sources().get(&info.name) == Some(&url) => {
+         uninstall_listed(&info.name);
+      },
+      _ => {},
+   }
+}
+
+fn remove_repo(index: usize) {
+   let Some(repo) = repos::list().into_iter().nth(index) else {
+      return;
+   };
+   let status = match repos::remove(&repo.url) {
+      Ok(()) => {
+         (
+            format!("Removed repository {}.", repo.label()),
+            Color::String.argb(),
+         )
+      },
+      Err(err) => {
+         log::error!("removing repository {}: {err}", repo.url);
+         (
+            format!("Could not remove the repository: {err}"),
+            Color::Error.argb(),
+         )
+      },
+   };
+   settings().install_status = Some(status);
+}
+
+/// Adds the repository typed as `draft` off the worker, since adding one
+/// downloads its plugin list. A failed add puts the text back as the field's
+/// draft, so submitting it again tries again. One submitted while another is
+/// still being added stays the field's draft, to submit once that one is done.
+fn add_repo(draft: String) {
+   {
+      let mut state = settings();
+      if state.adding_repo {
+         state.drafts.insert(Field::Repository, draft);
+         return;
+      }
+      state.adding_repo = true;
+      state.install_status = Some(("Adding the repository...".to_owned(), Color::Muted.argb()));
+   }
+   std::thread::spawn(move || {
+      let input = draft.trim();
+      let added = repos::add(input);
+      if let Err(err) = &added {
+         log::error!("adding repository {input}: {err}");
+      }
+      let mut state = settings();
+      state.adding_repo = false;
+      state.install_status = Some(match added {
+         Ok(url) => {
+            (
+               format!("Added repository {}.", repos::label(&url)),
+               Color::String.argb(),
+            )
+         },
+         Err(err) => {
+            let status = (
+               format!("Could not add the repository: {err}"),
+               Color::Error.argb(),
+            );
+            state.drafts.entry(Field::Repository).or_insert(draft);
+            status
+         },
+      });
+      drop(state);
+      if let Some(worker) = WORKER.get() {
+         let _ = worker.send(Job::Refresh);
+      }
+   });
+}
+
+/// Runs `install` for plugin `name` off the worker, so the page shows the
+/// download while it runs and a second tap finds it underway.
+fn download(
+   name: String,
+   install: impl FnOnce() -> Result<Installed, phoenix_runtime::Error> + Send + 'static,
+) {
+   {
+      let mut state = settings();
+      if state.installing.contains(&name) {
+         return;
+      }
+      state.installing.push(name.clone());
+   }
+   std::thread::spawn(move || {
+      installed(install(), &name);
+      settings().installing.retain(|other| *other != name);
+      if let Some(worker) = WORKER.get() {
+         let _ = worker.send(Job::Refresh);
+      }
+   });
+}
+
+fn uninstall_listed(name: &str) {
+   let status = match phoenix_runtime::uninstall(name) {
+      Ok(outcome) => {
+         (
+            format!("{}.", uninstalled(name, outcome)),
+            Color::String.argb(),
+         )
+      },
+      Err(err) => (format!("Uninstall failed: {err}"), Color::Error.argb()),
+   };
+   settings().install_status = Some(status);
 }
 
 fn uninstalled(name: &str, outcome: phoenix_runtime::Uninstalled) -> String {
