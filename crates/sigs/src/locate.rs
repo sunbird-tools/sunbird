@@ -4,6 +4,8 @@
 #[cfg(desktop_locators)]
 pub mod autocomplete;
 #[cfg(desktop_locators)]
+pub mod badge;
+#[cfg(desktop_locators)]
 pub mod call_idle;
 #[cfg(desktop_locators)]
 pub mod build_expiry;
@@ -1582,6 +1584,17 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          let found = counts::pending_counts(ix)?;
          hookable(ix, counts::home_badge(ix, &found)?.func)
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "unread badge",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         badge::unread_badge(ix).map(|patch| format!("{patch:x?}"))
       },
    },
    #[cfg(desktop_locators)]
