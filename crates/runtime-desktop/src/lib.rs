@@ -109,6 +109,8 @@ mod channel;
 #[cfg(windows)]
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod voice_gateway;
 mod views;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
@@ -588,6 +590,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       );
       feature("gateway_send", || gateway_send::install(&image, &ix));
       feature("dispatch_observers", || observers::install(&image, &ix));
+      #[cfg(all(windows, target_arch = "x86_64"))]
+      feature("voice_gateway", || voice_gateway::install(&image));
       feature("optimistic_delete", || {
          accessories::install_optimistic_delete(&image, &ix);
       });

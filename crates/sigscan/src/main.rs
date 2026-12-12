@@ -93,6 +93,7 @@ use phoenix_sigs::{
       },
    },
    registry::GatewayRegistry,
+   voice_gateway::DesktopVoiceGateway,
 };
 use phoenix_themes::mobile::SlotMap;
 use pound::Parse;
@@ -576,6 +577,12 @@ fn check(
                locate::gateway::dispatch_observers(ix)
                   .map(|obs| format!("register {}, lock {:#x}", at(obs.register), obs.lock))
             });
+            if abi == x86::Abi::Win64 {
+               checks.report("voice gateway", || {
+                  DesktopVoiceGateway::locate(image)
+                     .map(|vg| format!("send {}, recv {}", at(vg.send_fn), at(vg.recv_fn)))
+               });
+            }
             checks.report("host allocator", || {
                match http
                   .as_ref()
