@@ -98,6 +98,9 @@ pub struct Discord {
    favorites: Vec<String>,
    /// The friends who are online.
    online:    Vec<u64>,
+   /// The account's friends and friend requests, as `/users/@me/relationships`
+   /// lists them: the user, the relationship's type and when it started.
+   related:   Vec<(u64, u8, String)>,
    /// Others do not see what the account plays.
    hidden:    bool,
    /// The language Discord is set to, American English when empty.
@@ -412,6 +415,47 @@ impl Discord {
    /// Makes `user` a friend who is online.
    pub fn befriend(&mut self, user: u64) {
       self.online.push(user);
+   }
+
+   /// Gives the account a relationship of `kind` with `user` that started at
+   /// `since`, replacing any it had.
+   pub fn relate(&mut self, user: u64, kind: u8, since: &str) {
+      self.related.retain(|(known, ..)| *known != user);
+      self.related.push((user, kind, since.to_owned()));
+   }
+
+   /// What `GET /users/@me/relationships` answers.
+   pub fn relationships_reply(&self) -> Vec<u8> {
+      #[derive(Serialize)]
+      struct Related<'discord> {
+         id:    String,
+         #[serde(rename = "type")]
+         kind:  u8,
+         since: &'discord str,
+         user:  RelatedUser,
+      }
+      #[derive(Serialize)]
+      struct RelatedUser {
+         id:       String,
+         username: String,
+      }
+
+      let list = self
+         .related
+         .iter()
+         .map(|(user, kind, since)| {
+            Related {
+               id: user.to_string(),
+               kind: *kind,
+               since,
+               user: RelatedUser {
+                  id:       user.to_string(),
+                  username: username(*user),
+               },
+            }
+         })
+         .collect::<Vec<_>>();
+      serde_json::to_vec(&list).expect("relationships are JSON")
    }
 
    pub const fn shows_game(&self) -> bool {

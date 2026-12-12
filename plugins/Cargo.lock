@@ -179,6 +179,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "friends-since"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "game-activity-toggle"
 version = "1.0.0"
 dependencies = [

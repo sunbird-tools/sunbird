@@ -123,6 +123,8 @@ pub enum Api {
    Profile {
       user: u64,
    },
+   /// A read of the account's friends and friend requests.
+   Relationships,
    /// One with no name here yet.
    Other {
       method: Method,
@@ -212,11 +214,11 @@ impl Api {
       if method == Method::Get && path.starts_with("/users/@me/guilds?with_counts=true") {
          return Some(Self::ServerCounts);
       }
-      if (method, &parts[..]) == (Method::Get, &["auth", "sessions"]) {
-         return Some(Self::Sessions);
-      }
-      if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
-         return Some(Self::FavoriteGifs);
+      match (method, &parts[..]) {
+         (Method::Get, ["auth", "sessions"]) => return Some(Self::Sessions),
+         (Method::Get, ["users", "@me", "settings-proto", "2"]) => return Some(Self::FavoriteGifs),
+         (Method::Get, ["users", "@me", "relationships"]) => return Some(Self::Relationships),
+         _ => {},
       }
       if let (Method::Get, ["users", user, rest]) = (method, &parts[..])
          && rest.split('?').next() == Some("profile")
@@ -1473,6 +1475,24 @@ impl User {
    /// Makes them a friend of the account who is online.
    pub fn befriend(self) {
       RECORDER.discord(|discord| discord.befriend(self.0));
+   }
+
+   /// Makes them a friend of the account since `since`, an RFC 3339 time like
+   /// Discord's `2021-03-12T18:20:00.000000+00:00`.
+   pub fn friend_since(self, since: &str) {
+      RECORDER.discord(|discord| discord.relate(self.0, 1, since));
+   }
+
+   /// Has a friend request between them and the account pending since `since`,
+   /// one they sent when `incoming`, else one the account sent.
+   pub fn requested_on(self, since: &str, incoming: bool) {
+      let kind = if incoming { 3 } else { 4 };
+      RECORDER.discord(|discord| discord.relate(self.0, kind, since));
+   }
+
+   /// Makes the account block them since `since`.
+   pub fn blocked_since(self, since: &str) {
+      RECORDER.discord(|discord| discord.relate(self.0, 2, since));
    }
 }
 

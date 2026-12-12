@@ -19,6 +19,7 @@ mod disable_call_idle;
 mod emoji_spam;
 mod fix_embeds;
 mod font_changer;
+mod friends_since;
 mod game_activity_toggle;
 mod gif_names;
 mod gif_shuffle;
