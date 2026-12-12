@@ -219,6 +219,24 @@ pub struct Shared {
    stored:      Arc<Mutex<imports::Stored>>,
 }
 
+impl Shared {
+   /// Hands this plugin's secret settings to the logger to scrub, since its
+   /// own log lines and errors pass through the same console as JS plugins'.
+   fn redact_secrets(&self) {
+      let chosen = lock(&self.chosen).clone();
+      let secrets = lock(&self.specs)
+         .iter()
+         .filter_map(|spec| {
+            match imports::setting_of(spec, chosen.get(&spec.key)).control {
+               crate::Control::Secret(value) => Some(value),
+               _ => None,
+            }
+         })
+         .collect::<Vec<_>>();
+      crate::console::redact(crate::console::Owner::Wasm(self.name.clone()), secrets);
+   }
+}
+
 /// The handler interfaces a plugin exports. Only `lifecycle` is required,
 /// the rest come with the grants whose worlds export them.
 pub struct Exports {
@@ -1094,6 +1112,7 @@ impl Host {
       let plugin = lock(&self.plugins).remove(name);
       if let Some(plugin) = plugin {
          plugin.stop(Lifecycle::Off);
+         crate::console::redact(crate::console::Owner::Wasm(name.to_owned()), []);
       }
    }
 
@@ -1102,6 +1121,7 @@ impl Host {
          return;
       };
       lock(&plugin.shared.chosen).insert(key.to_owned(), value.clone());
+      plugin.shared.redact_secrets();
       let key = key.to_owned();
       let Some(session) = plugin.session() else {
          return;

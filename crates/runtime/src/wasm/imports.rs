@@ -487,6 +487,7 @@ impl settings::Host for Guest {
 
    fn define(&mut self, specs: Vec<settings::Spec>) {
       *lock(&self.plugin.specs) = specs;
+      self.plugin.redact_secrets();
       self.sync_holds();
       crate::refresh_settings();
    }
