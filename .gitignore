@@ -44,6 +44,7 @@
 !crates/inject/testdata/*.bin
 !crates/runtime/phoenix.d.ts
 !crates/ui-desktop/src/dashboard.html
+!crates/ui-desktop/src/tools.sunbird.Sunbird.png
 !crates/themes/src/mobile/*.in
 !crates/themes/tests/
 !crates/themes/tests/*.rs
