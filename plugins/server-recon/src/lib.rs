@@ -439,19 +439,19 @@ fn text(text: String) -> Rendered {
    }
 }
 
-struct SecretNotes;
+struct ServerRecon;
 
 #[sunbird_sdk::plugin(
    tags: Hook,
    settings: Options,
    grants: [rewrite, messages],
-   description: "A simple plugin demonstrating hooks and settings",
+   description: "ServerRecon - Extract server metadata for auditing",
    version: "0.3.0",
    author: "amaanq",
    enabled: false,
    unlisted: true,
 )]
-impl Plugin for SecretNotes {
+impl Plugin for ServerRecon {
    async fn init() -> Result<(), String> {
       let all = Filter {
          channel: None,
