@@ -20,6 +20,7 @@ members  = [
   "favorite-anything",
   "fix-embeds",
   "font-changer",
+  "friends-since",
   "game-activity-toggle",
   "gif-names",
   "gif-paste",
