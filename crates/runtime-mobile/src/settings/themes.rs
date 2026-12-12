@@ -1,6 +1,7 @@
 //! The Themes page, listing themes like plugins, each theme's own page, and
 //! what theming can and cannot do on this build.
 
+use phoenix_runtime::i18n;
 use phoenix_themes::{
    Param,
    ParamKind,
@@ -46,7 +47,12 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
    let active = looks::active_file();
    let mut sections = health_notices(&themes::health());
    let rows = if listed.is_empty() {
-      vec![button_row("No themes yet", ICON_THEMES, None, false)]
+      vec![button_row(
+         i18n::t("No themes yet"),
+         ICON_THEMES,
+         None,
+         false,
+      )]
    } else {
       listed
          .iter()
@@ -55,7 +61,12 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
             let subtitle = theme
                .description
                .clone()
-               .or_else(|| theme.author.as_ref().map(|author| format!("By {author}")));
+               .or_else(|| {
+                  theme
+                     .author
+                     .as_ref()
+                     .map(|author| i18n::args("By {}", &[author]))
+               });
             switch_row(
                Some(ICON_THEMES),
                &theme.name,
@@ -67,8 +78,8 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
          })
          .collect()
    };
-   sections.push(section("Themes", rows));
-   sections.push(section("Import from a link", vec![text_field(
+   sections.push(section(i18n::t("Themes"), rows));
+   sections.push(section(i18n::t("Import from a link"), vec![text_field(
       Field::ThemeUrl,
       Some(ICON_LINK),
       "https://.../name.theme.css",
@@ -76,7 +87,7 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
       InputKind::Text,
    )]));
    sections.push(section("", vec![button_row(
-      "Import a file",
+      i18n::t("Import a file"),
       ICON_FILE,
       Some(Press::PickTheme),
       false,
@@ -94,7 +105,7 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
 /// Theme `index`'s page: its switch, `@param` settings, delete and info.
 pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
    let Some(theme) = looks::list().into_iter().nth(index) else {
-      return ("Theme".to_owned(), Vec::new());
+      return (i18n::t("Theme").to_owned(), Vec::new());
    };
    let health = themes::health();
    let active = looks::active_file().as_deref() == Some(theme.file.as_str());
@@ -105,7 +116,7 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
    };
    let mut switch = vec![switch_row(
       Some(ICON_THEMES),
-      "Enabled",
+      i18n::t("Enabled"),
       None,
       active,
       Press::ToggleTheme(index),
@@ -117,11 +128,15 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
       && active
    {
       let value = if dark == light {
-         format!("{dark} of {slots}")
+         i18n::args("{} of {}", &[&dark.to_string(), &slots.to_string()])
       } else {
-         format!("{dark} dark, {light} light of {slots}")
+         i18n::args("{} dark, {} light of {}", &[
+            &dark.to_string(),
+            &light.to_string(),
+            &slots.to_string(),
+         ])
       };
-      switch.push(value_row("Colors set", &value));
+      switch.push(value_row(i18n::t("Colors set"), &value));
    }
    sections.push(section("", switch));
    sections.extend(param_sections(
@@ -130,17 +145,17 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
       &looks::picked(&theme.file),
    ));
    sections.push(section("", vec![danger(button_row(
-      "Delete",
+      i18n::t("Delete"),
       ICON_DELETE,
       Some(Press::DeleteTheme(index)),
       false,
    ))]));
-   let mut info = vec![value_row("Name", &theme.name)];
+   let mut info = vec![value_row(i18n::t("Name"), &theme.name)];
    if let Some(author) = &theme.author {
-      info.push(value_row("Author", author));
+      info.push(value_row(i18n::t("Author"), author));
    }
-   info.push(value_row("File", &theme.file));
-   sections.push(section("Info", info));
+   info.push(value_row(i18n::t("File"), &theme.file));
+   sections.push(section(i18n::t("Info"), info));
    (theme.name, sections)
 }
 
@@ -154,8 +169,11 @@ fn health_notices(health: &Health) -> Vec<Tree> {
             .next()
             .map_or_default(|first| first.to_uppercase().chain(chars).collect::<String>());
          vec![notice_section(
-            "Theming is off",
-            &format!("{why}. Discord keeps its own colors, and everything else works as before."),
+            i18n::t("Theming is off"),
+            &i18n::args(
+               "{}. Discord keeps its own colors, and everything else works as before.",
+               &[&why],
+            ),
             true,
          )]
       },
@@ -164,10 +182,12 @@ fn health_notices(health: &Health) -> Vec<Tree> {
          ..
       } => {
          vec![notice_section(
-            "Restart to finish",
-            "Discord did not redraw for this change, likely because its own theme is set instead \
-             of following the system. New screens show it now, and all of Discord after a \
-             restart, which leaving Sunbird's settings offers.",
+            i18n::t("Restart to finish"),
+            i18n::t(
+               "Discord did not redraw for this change, likely because its own theme is set \
+                instead of following the system. New screens show it now, and all of Discord \
+                after a restart, which leaving Sunbird's settings offers.",
+            ),
             false,
          )]
       },
@@ -186,13 +206,16 @@ fn theme_notices(health: &Health) -> Vec<Tree> {
    let mut sections = Vec::new();
    if let Some(base) = base {
       let (written, kind) = match base {
-         Base::Light => (light, "light theme"),
-         Base::Dark | Base::Midnight | Base::Darker => (dark, "dark themes"),
+         Base::Light => (light, i18n::t("light theme")),
+         Base::Dark | Base::Midnight | Base::Darker => (dark, i18n::t("dark themes")),
       };
       if written == 0 {
          sections.push(notice_section(
-            "Discord's own colors",
-            &format!("This theme has no colors for Discord's {kind}, so Discord shows its own."),
+            i18n::t("Discord's own colors"),
+            &i18n::args(
+               "This theme has no colors for Discord's {}, so Discord shows its own.",
+               &[kind],
+            ),
             false,
          ));
       }
@@ -263,7 +286,7 @@ fn param_sections(theme: usize, params: &[Param], picked: &Picked) -> Vec<Tree> 
       }
    }
    if !switches.is_empty() {
-      rest.insert(0, section("Settings", switches));
+      rest.insert(0, section(i18n::t("Settings"), switches));
    }
    rest
 }

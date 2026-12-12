@@ -145,6 +145,10 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
    if haptics_disabled() && crate::host::is_module(head, crate::host::Module::Haptics) {
       return Action::Drop;
    }
+   if crate::language::wants(head) {
+      crate::language::observe(&frame());
+      return Action::Pass;
+   }
    if crate::settings::theme::wants(head) {
       let frame = frame();
       return match crate::themes::set_theme(&frame) {

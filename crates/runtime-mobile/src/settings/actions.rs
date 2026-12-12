@@ -6,7 +6,11 @@ use phoenix_runtime::{
    Chosen,
    Control,
    PluginInfo,
-   installer::Installed,
+   i18n,
+   installer::{
+      Installed,
+      Replaced,
+   },
    update::Catalog,
 };
 use phoenix_themes::{
@@ -21,7 +25,6 @@ use crate::settings::{
    Job,
    LOG_QUEUED,
    Press,
-   TITLE,
    WORKER,
    settings,
    theme::Color,
@@ -47,7 +50,7 @@ pub fn act(job: &Job) {
          let result = match picked {
             Ok(Some((file, bytes))) => crate::themes::looks::import(file, bytes),
             Ok(None) => return,
-            Err(err) => Err(format!("The file picker failed: {err}")),
+            Err(err) => Err(i18n::args("The file picker failed: {}", &[err])),
          };
          theme_status(result);
       },
@@ -61,7 +64,7 @@ pub fn act(job: &Job) {
             Err(err) => {
                log::error!("file picker: {err}");
                settings().install_status = Some((
-                  format!("The file picker failed: {err}"),
+                  i18n::args("The file picker failed: {}", &[err]),
                   Color::Error.argb(),
                ));
             },
@@ -196,9 +199,8 @@ fn press(pressed: Press) {
             log::error!("opening {}: {err}", phoenix_runtime::update::SITE);
          }
       },
-      Press::ToggleStaff => {
-         phoenix_runtime::set_staff_enabled(!phoenix_runtime::staff_enabled());
-      },
+      Press::SetLanguage(language) => set_language(language),
+      Press::ToggleStaff => phoenix_runtime::set_staff_enabled(!phoenix_runtime::staff_enabled()),
       Press::ToggleRemoteShell => {
          phoenix_runtime::set_remote_shell_enabled(!phoenix_runtime::remote_shell_enabled());
       },
@@ -216,6 +218,16 @@ fn press(pressed: Press) {
       | Press::OpenDiscordUpdate
       | Press::Measure
       | Press::Back => {},
+   }
+}
+
+/// Saves the language pick, and starts following Discord again when the pick
+/// is Follow.
+fn set_language(language: Option<phoenix_runtime::language::Language>) {
+   phoenix_runtime::language::set_choice(language);
+   if language.is_none() {
+      crate::language::detect_now();
+      crate::language::watch();
    }
 }
 
@@ -317,7 +329,10 @@ fn toggle_channel() {
       Ok(()) => update::check_now(),
       Err(err) => {
          log::error!("switching to {}: {err}", next.name());
-         let _ = crate::picker::toast(&format!("Couldn't switch channels: {err}"));
+         let _ = crate::picker::toast(&i18n::args(
+            "Couldn't switch channels: {}",
+            &[&err],
+         ));
       },
    }
 }
@@ -371,7 +386,10 @@ fn listed(index: usize) {
                   Color::String.argb(),
                )
             },
-            Err(err) => (format!("Uninstall failed: {err}"), Color::Error.argb()),
+            Err(err) => (
+               i18n::args("Uninstall failed: {}", &[&err.to_string()]),
+               Color::Error.argb(),
+            ),
          });
       },
       Some(_) => {},
@@ -380,8 +398,10 @@ fn listed(index: usize) {
 
 fn uninstalled(name: &str, outcome: phoenix_runtime::Uninstalled) -> String {
    match outcome {
-      phoenix_runtime::Uninstalled::Removed => format!("Uninstalled {name}"),
-      phoenix_runtime::Uninstalled::RestoredBundled => format!("Restored the bundled {name}"),
+      phoenix_runtime::Uninstalled::Removed => i18n::args("Uninstalled {}", &[name]),
+      phoenix_runtime::Uninstalled::RestoredBundled => {
+         i18n::args("Restored the bundled {}", &[name])
+      },
    }
 }
 
@@ -390,14 +410,35 @@ fn installed(result: Result<Installed, phoenix_runtime::Error>, from: &str) {
    let status = match result {
       Ok(installed) => {
          log::info!("{installed} from {from}");
+         let name = &installed.name;
+         let done = match &installed.replaced {
+            Replaced::Nothing => i18n::args("Installed {}", &[name]),
+            Replaced::Bundled => i18n::args("Installed {} over the bundled one", &[name]),
+            Replaced::Installed {
+               from: Some(from),
+               to: Some(to),
+            } if from != to => i18n::args(
+               "Updated {} {} \u{2192} {}",
+               &[name, from, to],
+            ),
+            Replaced::Installed {
+               from: Some(version),
+               to: Some(_),
+               ..
+            } => i18n::args("Reinstalled {} {}", &[name, version]),
+            Replaced::Installed { .. } => i18n::args("Updated {}", &[name]),
+         };
          (
-            format!("{installed}. It is on the {TITLE} page now."),
+            i18n::args("{}. It is on the Sunbird page now.", &[&done]),
             Color::String.argb(),
          )
       },
       Err(err) => {
          log::error!("install failed: {err}");
-         (format!("Install failed: {err}"), Color::Error.argb())
+         (
+            i18n::args("Install failed: {}", &[&err.to_string()]),
+            Color::Error.argb(),
+         )
       },
    };
    settings().install_status = Some(status);

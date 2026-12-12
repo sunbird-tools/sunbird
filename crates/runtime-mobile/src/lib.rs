@@ -18,6 +18,7 @@ mod host;
 #[cfg(target_os = "android")] mod install;
 mod js;
 #[cfg(target_os = "android")] mod jvm;
+mod language;
 #[cfg(target_os = "android")] mod loader;
 #[cfg(any(target_os = "android", target_os = "ios"))] mod located;
 mod patches;
@@ -77,6 +78,7 @@ use phoenix_runtime::{
       Request,
       Response,
    },
+   i18n,
    permissions::{
       Permission,
       Permissions,
@@ -222,6 +224,12 @@ impl Platform for Mobile {
       });
       #[cfg(target_os = "android")]
       phoenix_runtime::initial_plugins::start_downloads();
+      // Before the first draw, so settings open in the phone's language when
+      // the user follows Discord.
+      if phoenix_runtime::language::follows_discord() {
+         language::detect_now();
+         language::watch();
+      }
       settings::start();
       patches::start();
       patches::commands::add_command(patches::commands::Command {
@@ -439,23 +447,23 @@ impl Platform for Mobile {
             };
             let body = update.loader.as_ref().map_or_else(
                || {
-                  format!(
+                  i18n::args(
                      "Updated plugins: {}, tap to update now",
-                     update.plugins.join(", ")
+                     &[&update.plugins.join(", ")],
                   )
                },
                |version| {
                   if self.loader_updates().in_app() {
-                     format!("Build {version}, tap to update in-app")
+                     i18n::args("Build {}, tap to update in-app", &[version])
                   } else if cfg!(target_os = "ios") {
-                     format!("Build {version}, patch a new IPA on the site")
+                     i18n::args("Build {}, patch a new IPA on the site", &[version])
                   } else {
-                     format!("Build {version}, {}", self.loader_update_hint())
+                     i18n::args("Build {}, {}", &[version, self.loader_update_hint()])
                   }
                },
             );
             banners::show_banner(
-               "Sunbird update available".to_owned(),
+               i18n::t("Sunbird update available").to_owned(),
                Some(body),
                Some("res://ic_mana_puzzle_piece_retry".to_owned()),
                Some(ACCENT),
@@ -465,8 +473,8 @@ impl Platform for Mobile {
          },
          Notice::PluginsUpdated(names) => {
             banners::show_banner(
-               "Plugins updated".to_owned(),
-               Some(format!("Reloaded: {}", names.join(", "))),
+               i18n::t("Plugins updated").to_owned(),
+               Some(i18n::args("Reloaded: {}", &[&names.join(", ")])),
                Some("res://ic_mana_checkmark_large".to_owned()),
                Some(ACCENT),
                4500,
@@ -487,12 +495,12 @@ impl Platform for Mobile {
 
    #[cfg(target_os = "android")]
    fn loader_update_hint(&self) -> &'static str {
-      loader::REPATCH
+      i18n::t(loader::REPATCH)
    }
 
    #[cfg(target_os = "ios")]
    fn loader_update_hint(&self) -> &'static str {
-      "patch a new IPA on sunbird.tools and install it over this one"
+      i18n::t("patch a new IPA on sunbird.tools and install it over this one")
    }
 
    #[cfg(target_os = "android")]

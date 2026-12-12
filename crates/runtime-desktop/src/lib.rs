@@ -119,6 +119,10 @@ use std::{
       LazyLock,
       Mutex,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
    },
    time::Duration,
 };
@@ -1358,6 +1362,9 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      if phoenix_runtime::language::follows_discord() {
+         std::thread::spawn(detect_language);
+      }
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),
@@ -1739,6 +1746,97 @@ impl Platform for Desktop {
    }
 }
 
+/// How often following asks Discord for its locale, so a change in Discord's
+/// own settings reaches Sunbird without a restart.
+const LANGUAGE_PROBE: Duration = Duration::from_secs(10);
+/// The newest watcher; starting one retires the rest, so a quick Follow,
+/// English, Follow leaves exactly one thread.
+static LANGUAGE_WATCH: AtomicU32 = AtomicU32::new(0);
+/// Serializes a watcher's check that it is still the newest with the publish
+/// that follows, so a retired watcher cannot overwrite a newer one's locale.
+static LANGUAGE_PUBLISH: Mutex<()> = Mutex::new(());
+
+/// Keeps the UI in Discord's language while the user follows it: retries
+/// until a client answers (the first start runs before sign-in) and re-reads
+/// the locale so a change in Discord's settings applies. An explicit pick is
+/// authoritative, and re-selecting Follow starts a new watcher.
+fn detect_language() {
+   let watch = LANGUAGE_WATCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+   let mut seen = None;
+   let mut noted = false;
+   loop {
+      if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+         || phoenix_runtime::language::choice().is_some()
+      {
+         return;
+      }
+      match client_commands::run(r#"{"type":"get_locale"}"#) {
+         Ok(reply) => match locale_of(&reply) {
+            Some(locale) => {
+               let language = phoenix_runtime::language::Language::from_locale(&locale);
+               let publish = LANGUAGE_PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+               if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+                  || phoenix_runtime::language::choice().is_some()
+               {
+                  return;
+               }
+               if seen != Some(language) {
+                  log::info!(
+                     "sunbird language: Discord is set to {locale}, Sunbird draws in {language:?}"
+                  );
+                  seen = Some(language);
+               }
+               noted = false;
+               let changed = phoenix_runtime::language::set_detected(language);
+               drop(publish);
+               if changed {
+                  settings::refresh();
+               }
+            },
+            None => {
+               if !noted {
+                  log::info!("sunbird language: Discord's locale did not parse");
+                  noted = true;
+               }
+            },
+         },
+         Err(err) => {
+            if !noted {
+               log::info!("sunbird language: waiting for a Discord client: {err:?}");
+               noted = true;
+            }
+         },
+      }
+      // Sleep in slices so a pick or a newer watcher stops this one promptly.
+      for _ in 0..LANGUAGE_PROBE.as_millis() / 250 {
+         if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+            || phoenix_runtime::language::choice().is_some()
+         {
+            return;
+         }
+         std::thread::sleep(Duration::from_millis(250));
+      }
+   }
+}
+
+/// Reads the locale out of the client's `get_locale` reply, which nests it
+/// under `ok` beside the time format.
+fn locale_of(reply: &str) -> Option<String> {
+   #[derive(serde::Deserialize)]
+   struct Reply {
+      ok: Locale,
+   }
+
+   #[derive(serde::Deserialize)]
+   struct Locale {
+      locale: String,
+   }
+
+   serde_json::from_str::<Reply>(reply)
+      .ok()
+      .map(|reply| reply.ok.locale)
+}
+
 /// Forgets what was drawn at `decoration` for `id`, or for every item.
 fn redecorate(decoration: Decoration, id: Option<u64>) {
    match decoration {
@@ -2065,5 +2163,23 @@ fn command_route(body: &[u8]) -> remote::Reply {
          )
       },
       Err(err) => remote::err("409 Conflict", &format!("{err:?}")),
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::locale_of;
+
+   #[test]
+   fn reads_the_locale_the_client_nests_under_ok() {
+      assert_eq!(
+         locale_of(r#"{"ok":{"locale":"es-ES","time_format":{"hour_cycle":"h23"}}}"#).as_deref(),
+         Some("es-ES")
+      );
+      assert_eq!(
+         locale_of(r#"{"ok":{"locale":"en-US"}}"#).as_deref(),
+         Some("en-US")
+      );
+      assert_eq!(locale_of(r#"{"locale":"es-ES"}"#), None);
    }
 }

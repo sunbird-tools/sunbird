@@ -1,5 +1,6 @@
 //! The console page and the colored log lines it shows.
 
+use phoenix_runtime::i18n;
 use phoenix_ui_mobile::{
    Prop,
    prop,
@@ -37,7 +38,7 @@ pub fn log_lines() -> Vec<Tree> {
    let lines = phoenix_runtime::console::lines();
    if lines.is_empty() {
       return vec![log_line(&[(
-         "Nothing logged yet".to_owned(),
+         i18n::t("Nothing logged yet").to_owned(),
          Color::Muted.argb(),
       )])];
    }
@@ -111,7 +112,7 @@ pub fn console_sections() -> Vec<Tree> {
    let input_row = text_field(
       Field::Eval,
       Some(ICON_CONSOLE),
-      "Evaluate JavaScript",
+      i18n::t("Evaluate JavaScript"),
       "",
       InputKind::Text,
    );
@@ -132,6 +133,6 @@ pub fn console_sections() -> Vec<Tree> {
    log_box.slot = Some(Slot::Log);
    vec![
       section("", vec![input_row]),
-      section("Log, newest first", vec![log_box]),
+      section(i18n::t("Log, newest first"), vec![log_box]),
    ]
 }

@@ -45,6 +45,7 @@ use std::{
 
 use phoenix_runtime::{
    fetch,
+   i18n,
    update::Channel,
 };
 use sha2::{
@@ -276,7 +277,7 @@ pub fn install_selected_manifest() {
       }
    };
    let Some(entry) = entry else {
-      phoenix_ui_desktop::toast("No manifest build is selected.");
+      phoenix_ui_desktop::toast(i18n::t("No manifest build is selected."));
       return;
    };
    install_manifest(entry);
@@ -466,7 +467,7 @@ pub fn download_distro(distro: Distro) -> bool {
 /// in place. Blocks, so it runs on the update's thread.
 pub fn stage_for_loader(step: &dyn Fn(String)) -> Result<(), String> {
    while busy() {
-      step("Waiting for the Discord download...".to_owned());
+      step(i18n::t("Waiting for the Discord download...").to_owned());
       thread::sleep(Duration::from_millis(500));
    }
    let Some(State::Available(distro)) = check_here() else {
@@ -474,10 +475,12 @@ pub fn stage_for_loader(step: &dyn Fn(String)) -> Result<(), String> {
       // either.
       return Ok(());
    };
-   step(format!(
-      "Downloading Discord {} ({:.0} MB)...",
-      distro.version,
-      mb(distro.size)
+   step(i18n::args(
+      "Downloading Discord {} ({} MB)...",
+      &[
+         &distro.version,
+         &format!("{:.0}", mb(distro.size)),
+      ],
    ));
    if !claim(&distro) {
       return Err("a Discord download started meanwhile, try again once it's done".to_owned());
@@ -644,7 +647,10 @@ pub fn parse_custom_manifest(
 ) -> Result<ManifestEntry, String> {
    let trimmed = input.trim();
    if trimmed.is_empty() {
-      return Err("Enter '<channel> <version>', e.g. 'canary 2.0.100809'.".to_owned());
+      return Err(i18n::t(
+         "Enter '<channel> <version>', e.g. 'canary 2.0.100809'.",
+      )
+      .to_owned());
    }
    let (raw_channel, raw_version) = if let Some((ch, ver)) = trimmed
       .split_once(|c: char| c.is_whitespace() || c == '/' || c == ':')
@@ -659,14 +665,16 @@ pub fn parse_custom_manifest(
       Some("ptb") => "ptb",
       Some("stable") => "stable",
       Some(other) => {
-         return Err(format!(
-            "Unknown channel '{other}'. Use canary, development, ptb, or stable."
+         return Err(i18n::args(
+            "Unknown channel '{}'. Use canary, development, ptb, or stable.",
+            &[other],
          ));
       },
    };
    if raw_version.is_empty() || parts(raw_version).is_none_or(|nums| nums.is_empty()) {
-      return Err(format!(
-         "Invalid version '{raw_version}'. Use a dotted version like 2.0.100809 or 2.0.1."
+      return Err(i18n::args(
+         "Invalid version '{}'. Use a dotted version like 2.0.100809 or 2.0.1.",
+         &[raw_version],
       ));
    }
    let url = distro_url(channel, raw_version);
@@ -697,7 +705,7 @@ pub fn install_manifest(entry: ManifestEntry) {
          State::Checking | State::Downloading { .. } | State::Unpacking(_)
       ) {
          drop(state);
-         phoenix_ui_desktop::toast("A Discord download is already in progress.");
+         phoenix_ui_desktop::toast(i18n::t("A Discord download is already in progress."));
          return;
       }
       *state = State::Checking;
@@ -822,7 +830,10 @@ pub fn restart() {
    // An older launcher would start Discord without installing it.
    crate::recovery::refresh_launcher();
    if let Err(err) = crate::recovery::restart() {
-      phoenix_ui_desktop::toast(&format!("Couldn't restart Discord: {err}"));
+      phoenix_ui_desktop::toast(&i18n::args(
+         "Couldn't restart Discord: {}",
+         &[&err],
+      ));
    }
 }
 
@@ -1032,19 +1043,23 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
    match state {
       State::Unchecked | State::Checking => {
          (
-            "Checking for the Discord build Sunbird supports...".to_owned(),
+            i18n::t("Checking for the Discord build Sunbird supports...").to_owned(),
             None,
          )
       },
-      State::Current if summary.is_empty() => (format!("Discord {installed} is up to date."), None),
+      State::Current if summary.is_empty() => (
+         i18n::args("Discord {} is up to date.", &[&installed]),
+         None,
+      ),
       State::Current => (summary, None),
       #[cfg(target_os = "linux")]
       State::Unmanaged => {
          (
-            format!(
-               "{summary} Sunbird updates Discord when it was installed with `curl -fsSL \
+            i18n::args(
+               "{} Sunbird updates Discord when it was installed with `curl -fsSL \
                 https://assets.sunbird.tools/plugins/install-discord.sh | sh`. An AppImage \
-                can't be updated in place."
+                can't be updated in place.",
+               &[&summary],
             )
             .trim_start()
             .to_owned(),
@@ -1054,21 +1069,25 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       #[cfg(windows)]
       State::ChannelInstall => {
          (
-            format!(
-               "{summary} Discord's own updater picks this install's builds, so Sunbird can't \
-                keep it on one it has tested."
+            i18n::args(
+               "{} Discord's own updater picks this install's builds, so Sunbird can't keep it \
+                on one it has tested.",
+               &[&summary],
             )
-               .trim_start()
-               .to_owned(),
+            .trim_start()
+            .to_owned(),
             None,
          )
       },
       State::Available(distro) => {
          (
-            format!(
-               "{summary} Discord {} is a {:.0} MB download.",
-               distro.version,
-               mb(distro.size)
+            i18n::args(
+               "{} Discord {} is a {} MB download.",
+               &[
+                  &summary,
+                  &distro.version,
+                  &format!("{:.0}", mb(distro.size)),
+               ],
             )
             .trim_start()
             .to_owned(),
@@ -1084,29 +1103,37 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
          #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
          let fraction = (mb(*done) / mb(distro.size).max(f64::EPSILON)) as f32;
          (
-            format!(
-               "Downloading {}: {:.1} of {:.1} MB ({:.1} MB/s)",
-               distro.label,
-               mb(*done),
-               mb(distro.size),
-               mb(*done) / secs
+            i18n::args(
+               "Downloading {}: {} of {} MB ({} MB/s)",
+               &[
+                  &distro.label,
+                  &format!("{:.1}", mb(*done)),
+                  &format!("{:.1}", mb(distro.size)),
+                  &format!("{:.1}", mb(*done) / secs),
+               ],
             ),
             Some(fraction),
          )
       },
       State::Unpacking(distro) => {
          (
-            format!("Checked. Unpacking {}...", distro.label),
+            i18n::args("Checked. Unpacking {}...", &[&distro.label]),
             Some(1.0),
          )
       },
       State::Ready(label) => {
          (
-            format!("{label} is downloaded. Restart Discord to install it."),
+            i18n::args(
+               "{} is downloaded. Restart Discord to install it.",
+               &[label.as_str()],
+            ),
             None,
          )
       },
-      State::Failed(err) => (format!("Discord update failed: {err}"), None),
+      State::Failed(err) => (
+         i18n::args("Discord update failed: {}", &[err.as_str()]),
+         None,
+      ),
    }
 }
 

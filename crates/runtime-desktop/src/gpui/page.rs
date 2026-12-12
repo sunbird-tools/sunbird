@@ -8,6 +8,7 @@ use std::{
 
 use phoenix_runtime::{
    PluginInfo,
+   i18n,
    update,
 };
 
@@ -72,7 +73,7 @@ pub(super) fn render(
          catalog::render_tab(b, column, &installed, ui, search)
       },
       Tab::Themes => themes::render_tab(b, column),
-      Tab::General => general::render_tab(b, column),
+      Tab::General => general::render_tab(b, column, ui),
       Tab::Updater => b.push_div(column, general::updater_card(b)),
    };
 
@@ -86,9 +87,12 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let total = all.len();
    let enabled = all.iter().filter(|plugin| plugin.state.is_on()).count();
    let counts = if total == 0 {
-      format!("v{RELEASE} · No plugins installed yet")
+      i18n::args("v{} · No plugins installed yet", &[RELEASE])
    } else {
-      format!("v{RELEASE} · {enabled} of {total} plugins on")
+      i18n::args(
+         "v{} · {} of {} plugins on",
+         &[RELEASE, &enabled.to_string(), &total.to_string()],
+      )
    };
 
    let mut hero = b.card(10.0, 18.0, 12.0, 0.24);
@@ -112,7 +116,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    actions = b.push_button(
       actions,
       "sunbird-header-reload",
-      "Reload All",
+      i18n::t("Reload All"),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::ReloadAll,
@@ -133,15 +137,22 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let mut shown = false;
    let failed = crate::health::snapshot().feature_failures().len();
    if failed > 0 {
-      let plural = if failed == 1 { "patch" } else { "patches" };
-      let label = format!("{failed} {plural} off on this Discord build");
+      let plural = if failed == 1 {
+         i18n::t("patch")
+      } else {
+         i18n::t("patches")
+      };
+      let label = i18n::args(
+         "{} {} off on this Discord build",
+         &[&failed.to_string(), plural],
+      );
       if let Some(chip) = b.chip(&label, b.theme.danger, 0.16) {
          chips = b.push_div(chips, chip);
          shown = true;
       }
    }
    if crate::safe_mode::reason().is_some()
-      && let Some(chip) = b.chip("Safe mode: plugins off", b.theme.danger, 0.16)
+      && let Some(chip) = b.chip(i18n::t("Safe mode: plugins off"), b.theme.danger, 0.16)
    {
       chips = b.push_div(chips, chip);
       shown = true;
@@ -149,9 +160,9 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    if let Some(found) = update::found()
       && let Some(chip) = b.chip(
          if crate::update_is_staged(&found) {
-            "Restart to apply"
+            i18n::t("Restart to apply")
          } else {
-            "Update available"
+            i18n::t("Update available")
          },
          b.theme.positive,
          0.16,
