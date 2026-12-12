@@ -802,7 +802,14 @@ fn allowed_url(url: &str) -> bool {
    let Some((host, path)) = rest.split_once('/') else {
       return false;
    };
-   host.ends_with(".dl2.discordapp.net") && path.starts_with("distro/phoenix/")
+   // `?`, `#`, `@` or `\` would end the host before the suffix for the HTTP
+   // client, so `https://evil.example?.dl2.discordapp.net/distro/phoenix/`
+   // would reach evil.example.
+   host.ends_with(".dl2.discordapp.net")
+      && host
+         .bytes()
+         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+      && path.starts_with("distro/phoenix/")
 }
 
 pub fn cancel() {
@@ -1187,5 +1194,19 @@ mod tests {
          "https://example.com/distro/phoenix/canary/win/x64/2.0.100809/full.distro"
       ));
       assert!(!allowed_url("https://canary.dl2.discordapp.net/other/file"));
+      for host in [
+         "evil.example?",
+         "evil.example#",
+         "evil.example/x?",
+         "user@evil.example?",
+         "evil.example\\",
+      ] {
+         assert!(
+            !allowed_url(&format!(
+               "https://{host}.dl2.discordapp.net/distro/phoenix/canary/win/x64/2.0.100809/full.distro"
+            )),
+            "{host}",
+         );
+      }
    }
 }
