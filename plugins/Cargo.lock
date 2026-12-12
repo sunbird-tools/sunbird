@@ -152,6 +152,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "export-messages"
+version = "1.2.8"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "favorite-anything"
 version = "0.4.2"
 dependencies = [

@@ -17,6 +17,7 @@ mod dearrow;
 mod desktop_themes;
 mod disable_call_idle;
 mod emoji_spam;
+mod export_messages;
 mod fix_embeds;
 mod font_changer;
 mod game_activity_toggle;

@@ -17,6 +17,7 @@ members  = [
   "double-click-voice-channel",
   "emoji-spam",
   "example",
+  "export-messages",
   "favorite-anything",
   "fix-embeds",
   "font-changer",
