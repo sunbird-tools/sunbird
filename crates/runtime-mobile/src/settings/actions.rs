@@ -41,7 +41,8 @@ pub fn act(job: &Job) {
       | Job::NavigateTo(_)
       | Job::Draft(..)
       | Job::Refresh
-      | Job::ThemeChanged => {},
+      | Job::ThemeChanged
+      | Job::EntryChanged => {},
       Job::Submit(field) => submit(field),
       Job::PickedTheme(ref picked) => {
          let result = match picked {
