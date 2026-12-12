@@ -81,6 +81,9 @@ struct State {
    fetched_at:    u64,
    /// Whether a fetch is running, so draws meanwhile start none.
    fetching:      bool,
+   /// Counts account switches, so a fetch the account before started cannot
+   /// fill the list once another account is in front.
+   account:       u64,
    section:       Option<Decorator>,
    _menu:         Option<Action>,
 }
@@ -249,13 +252,12 @@ async fn fetch() -> Result<HashMap<u64, Relationship>, String> {
 }
 
 /// The relationship with `user` as last fetched. Starts a fetch, through
-/// `deferred`, when the list is missing or stale and lacks `user`, since a new
-/// friend is not in a list fetched before they were one.
+/// `deferred`, when the list is older than [`FRESH_MS`], so a new friend, a
+/// block or an accepted request shows on the next look after that.
 fn lookup(tag: Hook, user: u64) -> Option<Relationship> {
    let (known, stale) = STATE.with_borrow_mut(|state| {
       let known = state.relationships.get(&user).copied();
-      let stale =
-         known.is_none() && !state.fetching && now().saturating_sub(state.fetched_at) > FRESH_MS;
+      let stale = !state.fetching && now().saturating_sub(state.fetched_at) > FRESH_MS;
       state.fetching |= stale;
       (known, stale)
    });
@@ -263,6 +265,28 @@ fn lookup(tag: Hook, user: u64) -> Option<Relationship> {
       defer(tag.into(), user);
    }
    known
+}
+
+/// Fetches the list for the account in front and keeps it, unless another
+/// account came to the front meanwhile, whose own fetch then wins.
+async fn refresh() {
+   let account = STATE.with_borrow(|state| state.account);
+   let fetched = fetch().await;
+   STATE.with_borrow_mut(|state| {
+      if state.account != account {
+         return;
+      }
+      match fetched {
+         Ok(relationships) => state.relationships = relationships,
+         Err(err) => write(Level::Warn, &format!("friends-since: {err}")),
+      }
+      // A failed fetch waits as long as a fresh list before the next try.
+      state.fetched_at = now();
+      state.fetching = false;
+      if let Some(section) = &state.section {
+         section.invalidate(None);
+      }
+   });
 }
 
 struct FriendsSince;
@@ -316,21 +340,22 @@ impl Plugin for FriendsSince {
    }
 
    async fn deferred(_tag: Hook, _id: u64) {
-      let fetched = fetch().await;
-      if let Err(err) = &fetched {
-         write(Level::Warn, &format!("friends-since: {err}"));
-      }
+      refresh().await;
+   }
+
+   async fn account_switched(_user: u64) {
+      // The account before's friends say nothing about this one: forget them,
+      // stop drawing them, and read this account's own.
       STATE.with_borrow_mut(|state| {
-         if let Ok(relationships) = fetched {
-            state.relationships = relationships;
-         }
-         // A failed fetch waits as long as a fresh list before the next try.
-         state.fetched_at = now();
-         state.fetching = false;
+         state.account += 1;
+         state.relationships.clear();
+         state.fetched_at = 0;
+         state.fetching = true;
          if let Some(section) = &state.section {
             section.invalidate(None);
          }
       });
+      refresh().await;
    }
 
    fn menu_action_visible(tag: Hook, target: MenuTarget, id: u64) -> bool {

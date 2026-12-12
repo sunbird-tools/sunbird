@@ -406,7 +406,6 @@ impl Platform for Recorder {
          Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
          Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
          Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
-         Api::Relationships => Some(self.with(|state| state.discord.relationships_reply())),
          _ => None,
       };
       if let Some(body) = read {
@@ -417,7 +416,12 @@ impl Platform for Recorder {
          });
       }
 
-      let answer = request.answer();
+      // Relationships answer from the account's state, but like any other
+      // request only with the status a test scripted for it, and recorded.
+      let answer = match request {
+         Api::Relationships => self.with(|state| state.discord.relationships_reply()),
+         _ => request.answer(),
+      };
       let status = self.with(|state| {
          let status = state
             .replies
