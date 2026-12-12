@@ -93,6 +93,7 @@ impl Hold {
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
+         Self::MediaLoop(_) => "media looping",
          Self::NoF1 => "F1 key",
          Self::Spotify(_) => "Spotify",
          Self::WheelLineHeight => "scroll wheel",
