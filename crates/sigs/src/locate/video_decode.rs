@@ -85,20 +85,30 @@ pub fn dxva_h265_branch(ix: &Index<'_>) -> Found<CodePatch> {
 }
 
 /// The `jne` that skips `supports_codec`'s H.265 check, rewritten to always take
-/// its false path. `None` when `addr` does not open with `cmp reg, 1`.
+/// its false path. `None` when the function holds no `cmp reg, 1` before a
+/// `jne`.
+///
+/// 100825 opens the function with a prologue (`push rsi; push rdi; sub rsp,
+/// 28h`) before the compare, so the compare is searched for in the first
+/// instructions rather than required at the entry.
 fn h265_false_branch(ix: &Index<'_>, addr: usize) -> Option<CodePatch> {
-   let bytes = ix.image.read(addr, 16)?;
-   let cmp_len = 3;
-   let compare = bytes.get(..cmp_len)?;
-   let compares_one = matches!(compare, [op, modrm, 1] if (op == &0x80 || op == &0x83) && (modrm >> 3) & 7 == 7);
-   if !compares_one {
-      return None;
+   let bytes = ix.image.read(addr, 24)?;
+   const CMP_LEN: usize = 3;
+   for at in 0..=bytes.len().checked_sub(CMP_LEN + 2)? {
+      let compare = &bytes[at..at + CMP_LEN];
+      let compares_one = matches!(
+         compare,
+         [op, modrm, 1] if (op == &0x80 || op == &0x83) && (modrm >> 3) & 7 == 7
+      );
+      if !compares_one {
+         continue;
+      }
+      let site = addr + at + CMP_LEN;
+      match &bytes[at + CMP_LEN..] {
+         [0x75, ..] => return CodePatch::at(ix, site, &[0xEB]).ok(),
+         [0x0F, 0x85, ..] => return CodePatch::at(ix, site, &[0x90, 0xE9]).ok(),
+         _ => {},
+      }
    }
-   let branch = &bytes[cmp_len..];
-   let site = addr + cmp_len;
-   match branch {
-      [0x75, ..] => CodePatch::at(ix, site, &[0xEB]).ok(),
-      [0x0F, 0x85, ..] => CodePatch::at(ix, site, &[0x90, 0xE9]).ok(),
-      _ => None,
-   }
+   None
 }

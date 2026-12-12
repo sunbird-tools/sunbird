@@ -115,6 +115,20 @@ fn trim_values(caps: &mut Value, decode: bool, encode: bool) -> usize {
          }
       }
    }
+   if decode
+      && let Some(answers) = caps.pointer_mut("/answers").and_then(Value::as_array_mut)
+   {
+      let before = answers.len();
+      answers.retain(|answer| {
+         let capability = &answer["capability"];
+         let decode = capability["direction"].as_str() == Some("decode");
+         let hevc = capability["codec"]
+            .as_str()
+            .is_some_and(|codec| codec.eq_ignore_ascii_case("hevc"));
+         !(decode && hevc)
+      });
+      dropped += before - answers.len();
+   }
    if encode
       && let Some(found) = caps.pointer_mut("/encoders/found").and_then(Value::as_array_mut)
    {
@@ -161,6 +175,10 @@ mod tests {
    fn caps() -> Value {
       serde_json::json!({
          "decoders": [{ "value": { "decoders": [{ "codecs": ["H265", "H264"] }] } }],
+         "answers": [
+            { "capability": { "direction": "decode", "codec": "hevc" } },
+            { "capability": { "direction": "decode", "codec": "h264" } }
+         ],
          "encoders": { "found": [["amd-dx11", "H264"], ["wmf-cpu", "H264"]] }
       })
    }
@@ -168,11 +186,12 @@ mod tests {
    #[test]
    fn drops_h265_decoders_and_hardware_encoders() {
       let mut value = caps();
-      assert_eq!(trim_values(&mut value, true, true), 2);
+      assert_eq!(trim_values(&mut value, true, true), 3);
       assert_eq!(
          value["decoders"][0]["value"]["decoders"][0]["codecs"],
          serde_json::json!(["H264"])
       );
+      assert_eq!(value["answers"].as_array().unwrap().len(), 1);
       assert_eq!(
          value["encoders"]["found"],
          serde_json::json!([["wmf-cpu", "H264"]])
@@ -189,7 +208,7 @@ mod tests {
    #[test]
    fn decode_only_keeps_encoders() {
       let mut value = caps();
-      assert_eq!(trim_values(&mut value, true, false), 1);
+      assert_eq!(trim_values(&mut value, true, false), 2);
       assert_eq!(value["encoders"]["found"].as_array().unwrap().len(), 2);
    }
 
