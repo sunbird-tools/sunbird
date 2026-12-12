@@ -7,7 +7,7 @@
 //! hitbox's bounds. Read on x86-64 and Linux arm64, which tests its borrows
 //! with a load and a branch and moves several fields in SIMD registers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use phoenix_hook::{
    arm64::Insn,
@@ -296,40 +296,120 @@ fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize
 
 /// [`biased_writes`] in instruction order, each with the index in `steps` of
 /// the instruction that made it.
+///
+/// `steps` opens on the step that defines `base`, and the walk follows the
+/// function's branches from there. A write counts where the register it goes
+/// through holds the field's address on any path into it, so a sibling path
+/// that leaves that register null or clobbered neither adds one nor takes one
+/// away.
 fn located_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize, usize)> {
-   let mut bias = HashMap::from([(base, 0_isize)]);
-   let mut spills = HashMap::<(Reg, isize), isize>::new();
-   let mut writes = Vec::new();
-   let mut half = None;
-   for (index, step) in steps.iter().enumerate() {
-      let here = accesses(ix, step)
-         .into_iter()
-         .filter_map(|access| {
-            let at = bias.get(&access.base)?;
-            access.write.then_some((at + access.offset, access.size, index))
-         })
-         .collect::<Vec<(isize, usize, usize)>>();
-      // macOS copies 16 bytes as two 8-byte stores in a row, and arm64 as one
-      // `stp d0, d1`.
-      match (half, &here[..]) {
-         (_, &[(low, 8, from), (high, 8, _)]) if high == low + 8 => {
-            writes.push((low, 16, from));
-            half = None;
-         },
-         (Some(low), &[(high, 8, from)]) if high == low + 8 => {
-            writes.pop();
-            writes.push((low, 16, from));
-            half = None;
-         },
-         (_, &[(at, 8, from)]) => {
-            writes.push((at, 8, from));
-            half = Some(at);
-         },
-         _ => {
-            writes.extend(here);
-            half = None;
-         },
+   let (ranges, edges) = blocks(steps);
+   let mut found = BTreeSet::<(isize, usize, usize)>::new();
+   let mut entry = vec![State::default(); ranges.len()];
+   entry[0]
+      .bias
+      .insert(base, BTreeSet::from([0_isize]));
+   let mut queue = VecDeque::from([0_usize]);
+   // A loop whose body adds to an address reaches a new offset every turn, so
+   // the walk is capped as well as the offsets a register may read as.
+   let mut budget = ranges.len() * MOST_BIASES + 32;
+   while let Some(block) = queue.pop_front() {
+      let Some(left) = budget.checked_sub(1) else { break };
+      budget = left;
+      let mut state = entry[block].clone();
+      let mut half: Option<(isize, usize)> = None;
+      for index in ranges[block].clone() {
+         let step = &steps[index];
+         let here = accesses(ix, step)
+            .into_iter()
+            .filter(|access| access.write)
+            .flat_map(|access| {
+               state
+                  .bias
+                  .get(&access.base)
+                  .into_iter()
+                  .flatten()
+                  .map(|at| (at + access.offset, access.size, index))
+                  .collect::<Vec<(isize, usize, usize)>>()
+            })
+            .collect::<Vec<(isize, usize, usize)>>();
+         // macOS copies 16 bytes as two 8-byte stores in a row, and arm64 as
+         // one `stp d0, d1`.
+         match (half, &here[..]) {
+            (_, &[(low, 8, from), (high, 8, _)]) if high == low + 8 => {
+               found.insert((low, 16, from));
+               half = None;
+            },
+            (Some((low, from)), &[(high, 8, here)]) if high == low + 8 => {
+               found.remove(&(low, 8, from));
+               found.insert((low, 16, here));
+               half = None;
+            },
+            (_, &[(at, 8, from)]) => {
+               found.insert((at, 8, from));
+               half = Some((at, from));
+            },
+            _ => {
+               found.extend(here);
+               half = None;
+            },
+         }
+         state.carry(ix, step, index == 0);
       }
+      for &next in &edges[block] {
+         if entry[next].merge(&state) {
+            queue.push_back(next);
+         }
+      }
+   }
+   let mut writes = found.into_iter().collect::<Vec<(isize, usize, usize)>>();
+   writes.sort_unstable_by_key(|&(_, _, index)| index);
+   writes
+}
+
+/// How many offsets one register may read as at once: a loop that adds to an
+/// address collects one more on every visit, so the walk gives it up instead.
+const MOST_BIASES: usize = 8;
+
+/// What a block was entered holding: the offsets from `base` that each
+/// register and each spilled stack slot may carry there.
+#[derive(Clone, Default)]
+struct State {
+   bias:   HashMap<Reg, BTreeSet<isize>>,
+   spills: HashMap<(Reg, isize), BTreeSet<isize>>,
+}
+
+impl State {
+   /// Takes `other` as one more way into this block, and whether that added
+   /// anything this block was not entered with before.
+   fn merge(&mut self, other: &Self) -> bool {
+      let mut grew = false;
+      for (reg, ats) in &other.bias {
+         let seen = self.bias.entry(*reg).or_default();
+         for &at in ats {
+            grew |= seen.insert(at);
+         }
+         if seen.len() > MOST_BIASES {
+            self.bias.remove(reg);
+         }
+      }
+      for (slot, ats) in &other.spills {
+         let seen = self.spills.entry(*slot).or_default();
+         for &at in ats {
+            grew |= seen.insert(at);
+         }
+         if seen.len() > MOST_BIASES {
+            self.spills.remove(slot);
+         }
+      }
+      self.bias.retain(|_, ats| !ats.is_empty());
+      self.spills.retain(|_, ats| !ats.is_empty());
+      grew
+   }
+
+   /// Reads `step` as the ISA does: what it carries on, what it spills, and
+   /// what it leaves holding something this walk cannot source.
+   fn carry(&mut self, ix: &Index<'_>, step: &Step, defines_base: bool) {
       // Read before the write below clears the destination, so a step that
       // carries a value on still sets it, an address built on itself
       // (`add x9, x9, #16`) included.
@@ -338,14 +418,22 @@ fn located_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usiz
             reg,
             base: from,
             offset,
-         } => bias.get(&from).map(|&at| (reg, at + offset)),
-         Op::Move { dst, src } => bias.get(&src).map(|&at| (dst, at)),
+         } => {
+            self.bias
+               .get(&from)
+               .map(|ats| (reg, ats.iter().map(|at| at + offset).collect()))
+         },
+         Op::Move { dst, src } => self.bias.get(&src).map(|ats| (dst, ats.clone())),
          Op::Load {
             reg,
             base: slot,
             offset,
             size: 8,
-         } => spills.get(&(slot, offset)).map(|&at| (reg, at)),
+         } => {
+            self.spills
+               .get(&(slot, offset))
+               .map(|ats| (reg, ats.clone()))
+         },
          _ => None,
       };
       if let Op::Store {
@@ -354,35 +442,126 @@ fn located_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usiz
          offset,
          size: 8,
       } = step.op
-         && slot == ix.isa.sp()
-         && let Some(&at) = bias.get(&value)
+         && (slot == ix.isa.sp() || slot == frame_base(ix.isa))
+         && let Some(ats) = self.bias.get(&value).cloned()
       {
-         spills.insert((slot, offset), at);
+         self.spills.insert((slot, offset), ats);
       }
       // arm64 pre- and post-index loads move their base.
       let indexed = step
          .writeback
          .or_else(|| indexed(ix, step))
-         .and_then(|(reg, by)| bias.get(&reg).map(|&at| (reg, at + by)));
-      // A move or an address that names a register and reads something this
-      // walk does not track loses what that register held: `mov x9, x20;
-      // mov x9, x1` would otherwise leave x9 reading as an offset from
-      // `base`, and a store through it as a write to the field there. A load
-      // does not clear its register, since the address is spilled and
-      // reloaded through slots this walk cannot always follow and 2498's
-      // `clamp_scroll_position` stops matching when a reload drops it. The
-      // walk is in address order over branches that never run together, so
-      // nothing else drops a register either, a call's clobbers included.
-      let written = match step.op {
-         Op::Offset { reg, .. } => 1 << reg,
-         Op::Move { dst, .. } => 1 << dst,
-         _ => 0_u32,
+         .and_then(|(reg, by)| {
+            self.bias
+               .get(&reg)
+               .map(|ats| (reg, ats.iter().map(|at| at + by).collect::<BTreeSet<isize>>()))
+         });
+      // Every register a step writes loses what it held unless the step says
+      // where the value came from, or a store through it would read as a
+      // write to a field it no longer points at. The step that defines `base`
+      // is the exception, since the walk is seeded with what it writes.
+      let written = if defines_base {
+         0
+      } else {
+         step.writes
+            | if matches!(step.op, Op::Call(_)) {
+               !callee_saved(ix.isa)
+            } else {
+               0
+            }
       };
-      bias.retain(|reg, _| written & 1 << *reg == 0);
-      bias.extend(carried);
-      bias.extend(indexed);
+      self.bias.retain(|reg, _| written & 1 << *reg == 0);
+      self.bias.extend(carried);
+      self.bias.extend(indexed);
+      self.bias.retain(|_, ats| !ats.is_empty() && ats.len() <= MOST_BIASES);
    }
-   writes
+}
+
+/// The steps split into basic blocks, each a range of `steps`, and for each
+/// block the blocks it reaches. A target this function does not hold, a tail
+/// call or a stub's own jump, reaches nothing.
+fn blocks(steps: &[Step]) -> (Vec<std::ops::Range<usize>>, Vec<Vec<usize>>) {
+   // A stub spliced in twice shares its addresses, so a branch into it
+   // reaches the later copy. Both hold the same few straight instructions.
+   let index_of = steps
+      .iter()
+      .enumerate()
+      .map(|(at, step)| (step.at, at))
+      .collect::<HashMap<usize, usize>>();
+   let mut leaders = BTreeSet::from([0_usize]);
+   for (at, step) in steps.iter().enumerate() {
+      match step.op {
+         Op::Branch(target) | Op::Jump(target) => {
+            if let Some(&into) = index_of.get(&target) {
+               leaders.insert(into);
+            }
+            leaders.insert(at + 1);
+         },
+         Op::Ret => {
+            leaders.insert(at + 1);
+         },
+         _ => {},
+      }
+   }
+   let starts = leaders
+      .into_iter()
+      .filter(|&at| at < steps.len())
+      .collect::<Vec<usize>>();
+   let block_of = |at: usize| starts.partition_point(|&start| start <= at) - 1;
+   let ranges = starts
+      .iter()
+      .enumerate()
+      .map(|(block, &start)| start..starts.get(block + 1).copied().unwrap_or(steps.len()))
+      .collect::<Vec<std::ops::Range<usize>>>();
+   let edges = ranges
+      .iter()
+      .map(|range| {
+         let next = (range.end < steps.len()).then(|| block_of(range.end));
+         match steps[range.end - 1].op {
+            Op::Ret => Vec::new(),
+            Op::Jump(target) => {
+               index_of.get(&target).map_or_else(Vec::new, |&into| vec![block_of(into)])
+            },
+            Op::Branch(target) => {
+               index_of
+                  .get(&target)
+                  .map(|&into| block_of(into))
+                  .into_iter()
+                  .chain(next)
+                  .collect()
+            },
+            _ => next.into_iter().collect(),
+         }
+      })
+      .collect::<Vec<Vec<usize>>>();
+   (ranges, edges)
+}
+
+/// The register a frame holds its locals through, where a spill is as good as
+/// one through `sp`.
+const fn frame_base(isa: Isa) -> Reg {
+   match isa {
+      #[cfg(desktop_locators)]
+      Isa::X86_64 { .. } => 5,
+      Isa::Aarch64 => 29,
+      Isa::Thumb2 => 7,
+   }
+}
+
+/// The registers a call leaves as it found them, as each ABI has it.
+const fn callee_saved(isa: Isa) -> u32 {
+   match isa {
+      // rbx, rsp, rbp and r12 to r15, with rsi and rdi on Windows.
+      #[cfg(desktop_locators)]
+      Isa::X86_64 { win64 } => {
+         let saved = 1 << 3 | 1 << 4 | 1 << 5 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 15;
+         if win64 { saved | 1 << 6 | 1 << 7 } else { saved }
+      },
+      // x19 to x28, the frame pointer and sp.
+      Isa::Aarch64 => 0x3FF8_0000 | 1 << 29 | 1 << 31,
+      // r4 to r11 and sp.
+      Isa::Thumb2 => 0xFF0 | 1 << 13,
+   }
 }
 
 /// The base and step of an arm64 pre- or post-indexed `ldr` or `str` of one
@@ -1036,4 +1215,38 @@ fn left_button(ix: &Index<'_>, wrappers: &[usize], pressed_button: usize) -> Fou
       _ => return Err(format!("pressed_button comparisons: {ranked:x?}")),
    };
    u8::try_from(value).map(Some).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   /// A caller-saved register kept by mistake is invisible in a build's check
+   /// wherever no address happens to live in it across a call, so the two
+   /// x86-64 ABIs are pinned here instead: they differ in rsi and rdi alone.
+   #[cfg(desktop_locators)]
+   #[test]
+   fn x86_callee_saved() {
+      let sysv = callee_saved(Isa::X86_64 { win64: false });
+      let win64 = callee_saved(Isa::X86_64 { win64: true });
+      for reg in [3, 4, 5, 12, 13, 14, 15] {
+         assert!(sysv & 1 << reg != 0, "System V keeps r{reg}");
+      }
+      for reg in [0, 1, 2, 6, 7, 8, 9, 10, 11] {
+         assert!(sysv & 1 << reg == 0, "System V hands r{reg} to the callee");
+      }
+      assert_eq!(win64 & !sysv, 1 << 6 | 1 << 7, "Win64 keeps rsi and rdi too");
+   }
+
+   #[test]
+   fn arm64_callee_saved() {
+      let saved = callee_saved(Isa::Aarch64);
+      for reg in 19..=28 {
+         assert!(saved & 1 << reg != 0, "x{reg} is the callee's to keep");
+      }
+      for reg in (0..=18).chain([30]) {
+         assert!(saved & 1 << reg == 0, "x{reg} is the caller's to lose");
+      }
+      assert!(saved & 1 << 29 != 0 && saved & 1 << 31 != 0, "the frame and sp stay");
+   }
 }
