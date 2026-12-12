@@ -128,6 +128,8 @@ enum Press {
    /// and its params: its switch, or option `option` of its select.
    ThemeParam(usize, usize, usize),
    PickTheme,
+   /// A language pick, `None` to follow the phone's.
+   SetLanguage(Option<phoenix_runtime::language::Language>),
    ToggleStaff,
    ToggleRemoteShell,
    /// Switches between the stable and prerelease update channels.
@@ -200,6 +202,10 @@ struct Page {
    slots:    Vec<(i32, Slot)>,
    /// The built sections, to update in place when a rerender keeps their shape.
    trees:    Vec<Tree>,
+   /// The page shell's title and back button, to relabel when the language
+   /// changes.
+   title:    Option<i32>,
+   back:     Option<i32>,
 }
 
 /// The open Settings screen and what phoenix added to it.

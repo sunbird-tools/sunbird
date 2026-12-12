@@ -2,6 +2,8 @@
 
 use phoenix_runtime::{
    PluginInfo,
+   i18n,
+   language::Language,
    update::Catalog,
 };
 use phoenix_ui_mobile::{
@@ -40,6 +42,7 @@ use crate::settings::{
       InputKind,
       button_row,
       section,
+      select_row,
       switch_row,
       text_field,
       value_row,
@@ -53,7 +56,12 @@ use crate::settings::{
 
 pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
    let rows = if plugins.is_empty() {
-      vec![button_row("No plugins found", ICON_PLUGIN, None, false)]
+      vec![button_row(
+         i18n::t("No plugins found"),
+         ICON_PLUGIN,
+         None,
+         false,
+      )]
    } else {
       plugins
          .iter()
@@ -61,7 +69,7 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
          .map(|(index, plugin)| {
             if !plugin.state.supported() {
                return button_row(
-                  &format!("{} (Unsupported)", plugin.name),
+                  &i18n::args("{} (Unsupported)", &[&plugin.name]),
                   ICON_PLUGIN,
                   Some(Press::OpenPlugin(index)),
                   true,
@@ -70,7 +78,7 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
             let subtitle = plugin
                .state
                .error()
-               .map(|error| format!("Failed: {error}"))
+               .map(|error| i18n::args("Failed: {}", &[error]))
                .or_else(|| plugin.header.description.clone());
             switch_row(
                Some(ICON_PLUGIN),
@@ -86,38 +94,75 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
    let enabled = plugins.iter().filter(|plugin| plugin.state.is_on()).count();
    let actions = section("", vec![
       button_row(
-         "Check for updates",
+         i18n::t("Check for updates"),
          ICON_RELOAD,
          Some(Press::CheckUpdates),
          true,
       ),
-      button_row("Install plugin", ICON_FILE, Some(Press::OpenInstall), true),
-      button_row("Themes", ICON_THEMES, Some(Press::OpenThemes), true),
-      button_row("Console", ICON_CONSOLE, Some(Press::OpenConsole), true),
+      button_row(
+         i18n::t("Install plugin"),
+         ICON_FILE,
+         Some(Press::OpenInstall),
+         true,
+      ),
+      button_row(i18n::t("Themes"), ICON_THEMES, Some(Press::OpenThemes), true),
+      button_row(
+         i18n::t("Console"),
+         ICON_CONSOLE,
+         Some(Press::OpenConsole),
+         true,
+      ),
    ]);
    std::iter::once(actions)
+      .chain([language_section()])
       .chain(updates_section())
       .chain(channel_section())
       .chain([
-         section("Plugins", rows),
+         section(i18n::t("Plugins"), rows),
          debug_section(),
-         section("About", vec![
-            value_row("Version", phoenix_runtime::update::VERSION),
-            value_row("Runtime", "rquickjs"),
-            value_row("Gateway hooks", "registry pointer swap"),
+         section(i18n::t("About"), vec![
+            value_row(i18n::t("Version"), phoenix_runtime::update::VERSION),
+            value_row(i18n::t("Runtime"), "rquickjs"),
+            value_row(i18n::t("Gateway hooks"), "registry pointer swap"),
             // iOS hooks nothing inline: it swaps the bridge's vtable slots.
             value_row(
-               "Hook library",
+               i18n::t("Hook library"),
                if cfg!(target_os = "ios") {
-                  "vtable slot swap"
+                  i18n::t("vtable slot swap")
                } else {
                   "ShadowHook"
                },
             ),
-            value_row("Enabled", &format!("{enabled} of {}", plugins.len())),
+            value_row(
+               i18n::t("Enabled"),
+               &i18n::args("{} of {}", &[&enabled.to_string(), &plugins.len().to_string()]),
+            ),
          ]),
       ])
       .collect()
+}
+
+/// The language Sunbird's own settings draw in, or the phone's.
+fn language_section() -> Tree {
+   let chosen = phoenix_runtime::language::choice();
+   let rows = vec![
+      select_row(
+         i18n::t("Follow Discord"),
+         chosen.is_none(),
+         Press::SetLanguage(None),
+      ),
+      select_row(
+         Language::English.label(),
+         chosen == Some(Language::English),
+         Press::SetLanguage(Some(Language::English)),
+      ),
+      select_row(
+         Language::Spanish.label(),
+         chosen == Some(Language::Spanish),
+         Press::SetLanguage(Some(Language::Spanish)),
+      ),
+   ];
+   section(i18n::t("Language"), rows)
 }
 
 /// One card for what can update: Sunbird and its plugins, and on Android
@@ -134,7 +179,7 @@ fn updates_section() -> Option<Tree> {
       return None;
    }
    let mut header = Tree::from_template(&templates().header);
-   header.set(Prop::TEXT, Some(text("Updates")));
+   header.set(Prop::TEXT, Some(text(i18n::t("Updates"))));
    Some(column(0.0, vec![header, card(items)]))
 }
 
@@ -157,29 +202,29 @@ fn sunbird_item() -> Option<Tree> {
       ]));
    };
    let title = update.loader.as_ref().map_or_else(
-      || "Plugin updates".to_owned(),
-      |version| format!("Sunbird {version}"),
+      || i18n::t("Plugin updates").to_owned(),
+      |version| i18n::args("Sunbird {}", &[version]),
    );
    // The IPA is signed, so iOS takes a new loader only from a reinstall.
    let reinstall = cfg!(target_os = "ios") && update.loader.is_some();
    let subtitle = if busy {
-      status.unwrap_or_else(|| "Updating...".to_owned())
+      status.unwrap_or_else(|| i18n::t("Updating...").to_owned())
    } else if reinstall {
-      "Patch a new IPA on the site and install it over this one".to_owned()
+      i18n::t("Patch a new IPA on the site and install it over this one").to_owned()
    } else {
       let plugins = summary(&update.plugins);
       match (&update.loader, plugins) {
-         (Some(_), Some(plugins)) => format!("New loader, and {plugins}"),
-         (Some(_), None) => "A new loader, installed in-app".to_owned(),
+         (Some(_), Some(plugins)) => i18n::args("New loader, and {}", &[&plugins]),
+         (Some(_), None) => i18n::t("A new loader, installed in-app").to_owned(),
          (None, plugins) => plugins.unwrap_or_default(),
       }
    };
    let trailing = if busy {
-      label("Updating", 14.0, 700, BLURPLE)
+      label(i18n::t("Updating"), 14.0, 700, BLURPLE)
    } else if reinstall {
-      pill("Site", Press::OpenSite)
+      pill(i18n::t("Site"), Press::OpenSite)
    } else {
-      pill("Update", Press::ApplyUpdate)
+      pill(i18n::t("Update"), Press::ApplyUpdate)
    };
    let mut kids = vec![heading(
       badge(GREEN, 44.0, ICON_RELOAD),
@@ -192,12 +237,12 @@ fn sunbird_item() -> Option<Tree> {
    if update.loader.is_some() && !busy && !reinstall {
       kids.push(row(8.0, vec![
          grow(label(
-            "Or get the full download from the site",
+            i18n::t("Or get the full download from the site"),
             13.0,
             400,
             Color::Muted.argb(),
          )),
-         pill("Site", Press::OpenSite),
+         pill(i18n::t("Site"), Press::OpenSite),
       ]));
    }
    if let Some(status) = phoenix_runtime::update::status().filter(|_| !busy) {
@@ -219,21 +264,23 @@ fn channel_section() -> Option<Tree> {
    }
    let chosen = update::channel();
    let subtitle = match (chosen, Channel::of_build()) {
-      (Channel::Stable, Channel::Stable) => {
+      (Channel::Stable, Channel::Stable) => i18n::t(
          "Get Sunbird builds from the prerelease branch before they reach a release. They can \
-          break, and switching back is one tap."
-      },
-      (Channel::Prerelease, Channel::Prerelease) => {
-         "On prerelease builds. Turn this off, then tap Update to go back to Stable."
-      },
+          break, and switching back is one tap.",
+      ),
+      (Channel::Prerelease, Channel::Prerelease) => i18n::t(
+         "On prerelease builds. Turn this off, then tap Update to go back to Stable.",
+      ),
       (Channel::Prerelease, Channel::Stable) => {
-         "Tap Update above to install the prerelease loader."
+         i18n::t("Tap Update above to install the prerelease loader.")
       },
-      (Channel::Stable, Channel::Prerelease) => "Tap Update above to go back to the stable loader.",
+      (Channel::Stable, Channel::Prerelease) => {
+         i18n::t("Tap Update above to go back to the stable loader.")
+      },
    };
-   Some(section("Update channel", vec![switch_row(
+   Some(section(i18n::t("Update channel"), vec![switch_row(
       None,
-      "Prerelease builds",
+      i18n::t("Prerelease builds"),
       Some(subtitle),
       chosen == Channel::Prerelease,
       Press::ToggleChannel,
@@ -245,12 +292,12 @@ fn channel_section() -> Option<Tree> {
 fn summary(plugins: &[String]) -> Option<String> {
    match plugins {
       [] => None,
-      [one] => Some(format!("{one} has an update")),
-      [first, second] => Some(format!("{first} and {second} have updates")),
+      [one] => Some(i18n::args("{} has an update", &[one])),
+      [first, second] => Some(i18n::args("{} and {} have updates", &[first, second])),
       [first, second, rest @ ..] => {
-         Some(format!(
-            "{first}, {second} and {} more have updates",
-            rest.len()
+         Some(i18n::args(
+            "{}, {} and {} more have updates",
+            &[first, second, &rest.len().to_string()],
          ))
       },
    }
@@ -265,13 +312,12 @@ fn discord_item() -> Option<Tree> {
          State::Current => return None,
          State::Available(build) => {
             (
-               format!("Discord {}", build.version_name),
-               format!(
-                  "Checked for Sunbird \u{00B7} {} MB",
-                  crate::discord_update::download_size(&build) >> 20
-               ),
+               i18n::args("Discord {}", &[&build.version_name]),
+               i18n::args("Checked for Sunbird \u{00B7} {} MB", &[
+                  &(crate::discord_update::download_size(&build) >> 20).to_string(),
+               ]),
                None,
-               "View",
+               i18n::t("View"),
             )
          },
          State::Running(build, progress) => {
@@ -280,26 +326,26 @@ fn discord_item() -> Option<Tree> {
                .get(progress.at)
                .map_or_default(|step| step.label.clone());
             (
-               format!("Discord {}", build.version_name),
+               i18n::args("Discord {}", &[&build.version_name]),
                format!("{step} \u{00B7} {}%", progress.percent()),
                Some(progress.fraction()),
-               "View",
+               i18n::t("View"),
             )
          },
          State::Failed { build, .. } => {
             (
-               format!("Discord {}", build.version_name),
-               "The update failed".to_owned(),
+               i18n::args("Discord {}", &[&build.version_name]),
+               i18n::t("The update failed").to_owned(),
                None,
-               "Retry",
+               i18n::t("Retry"),
             )
          },
          State::Handed(build) => {
             (
-               format!("Discord {}", build.version_name),
-               "Ready to install".to_owned(),
+               i18n::args("Discord {}", &[&build.version_name]),
+               i18n::t("Ready to install").to_owned(),
                None,
-               "Install",
+               i18n::t("Install"),
             )
          },
       };
@@ -322,7 +368,7 @@ fn listed_rows(plugins: &[PluginInfo], installing: &[String]) -> Vec<Tree> {
    let listed = match phoenix_runtime::update::catalog() {
       Catalog::Unfetched | Catalog::Loading => {
          return vec![button_row(
-            "Loading the plugin list...",
+            i18n::t("Loading the plugin list..."),
             ICON_PLUGIN,
             None,
             false,
@@ -330,7 +376,7 @@ fn listed_rows(plugins: &[PluginInfo], installing: &[String]) -> Vec<Tree> {
       },
       Catalog::Failed(err) => {
          let mut line = log_line(&[(
-            format!("The plugin list did not load: {err}"),
+            i18n::args("The plugin list did not load: {}", &[&err]),
             Color::Error.argb(),
          )]);
          line.set(Prop::FONT_FAMILY, None);
@@ -344,7 +390,7 @@ fn listed_rows(plugins: &[PluginInfo], installing: &[String]) -> Vec<Tree> {
       .map(|(index, plugin)| {
          let present = plugins.iter().find(|other| other.name == plugin.name);
          if !plugin.platform.supported() || present.is_some_and(|other| !other.state.supported()) {
-            return value_row(&plugin.name, "Unsupported");
+            return value_row(&plugin.name, i18n::t("Unsupported"));
          }
          let subtitle = plugin.warning.as_ref().map_or_else(
             || plugin.description.clone(),
@@ -352,16 +398,16 @@ fn listed_rows(plugins: &[PluginInfo], installing: &[String]) -> Vec<Tree> {
          );
          let trailing = match present {
             None if installing.contains(&plugin.name) => {
-               label("Installing...", 14.0, 600, Color::Muted.argb())
+               label(i18n::t("Installing..."), 14.0, 600, Color::Muted.argb())
             },
-            None => pill("Install", Press::Listed(index)),
+            None => pill(i18n::t("Install"), Press::Listed(index)),
             Some(other) if other.installed => {
-               let mut button = pill("Uninstall", Press::Listed(index));
+               let mut button = pill(i18n::t("Uninstall"), Press::Listed(index));
                button.set(prop!("background"), Some(Value::I64(RED)));
                button.set(prop!("activeBackground"), Some(Value::I64(RED & 0xCCFF_FFFF)));
                button
             },
-            Some(_) => label("Installed", 14.0, 600, Color::Muted.argb()),
+            Some(_) => label(i18n::t("Installed"), 14.0, 600, Color::Muted.argb()),
          };
          listed_row(&plugin.name, &subtitle, trailing)
       })
@@ -392,11 +438,14 @@ fn debug_section() -> Tree {
    let debug_rows = vec![
       switch_row(
          None,
-         "Staff unlock",
+         i18n::t("Staff unlock"),
          Some(if cfg!(target_os = "ios") {
-            "Unlock Discord's staff settings and developer tools; relaunch Discord to apply"
+            i18n::t(
+               "Unlock Discord's staff settings and developer tools; relaunch Discord to \
+                apply",
+            )
          } else {
-            "Grant the staff flag to unlock Discord experiments"
+            i18n::t("Grant the staff flag to unlock Discord experiments")
          }),
          phoenix_runtime::staff_enabled(),
          Press::ToggleStaff,
@@ -404,17 +453,17 @@ fn debug_section() -> Tree {
       ),
       switch_row(
          None,
-         "Remote debug shell",
-         Some(
+         i18n::t("Remote debug shell"),
+         Some(i18n::t(
             "Listen on 127.0.0.1:4242 for ADB eval, logs & plugin hot-reload (adb forward \
              tcp:4242 tcp:4242)",
-         ),
+         )),
          phoenix_runtime::remote_shell_enabled(),
          Press::ToggleRemoteShell,
          Press::ToggleRemoteShell,
       ),
    ];
-   section("Debug", debug_rows)
+   section(i18n::t("Debug"), debug_rows)
 }
 
 /// The URL field and the outcome of the last install come first: under the
@@ -425,15 +474,15 @@ pub fn install_sections(
    installing: &[String],
 ) -> Vec<Tree> {
    let mut sections = vec![
-      section("From a URL", vec![text_field(
+      section(i18n::t("From a URL"), vec![text_field(
          Field::Install,
          Some(ICON_PLUGIN),
          "https://example.com/plugin.js",
          "",
          InputKind::Text,
       )]),
-      section("From a file", vec![button_row(
-         "Choose a .js or .wasm file",
+      section(i18n::t("From a file"), vec![button_row(
+         i18n::t("Choose a .js or .wasm file"),
          ICON_FILE,
          Some(Press::PickFile),
          false,
@@ -446,6 +495,6 @@ pub fn install_sections(
       line.set(Prop::LINE_HEIGHT, Some(Value::F64(18.0)));
       sections.push(section("", vec![line]));
    }
-   sections.push(section("From Sunbird", listed_rows(plugins, installing)));
+   sections.push(section(i18n::t("From Sunbird"), listed_rows(plugins, installing)));
    sections
 }

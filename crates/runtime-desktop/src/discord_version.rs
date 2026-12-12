@@ -195,7 +195,7 @@ fn install(pin: discord_pins::Pin) {
    use crate::discord_update;
    crate::discord_prompt::follow();
    if !discord_update::download_distro(discord_update::Distro::replacing(pin)) {
-      phoenix_ui_desktop::toast("A Discord download is already running.");
+      phoenix_ui_desktop::toast(phoenix_runtime::i18n::t("A Discord download is already running."));
    }
 }
 

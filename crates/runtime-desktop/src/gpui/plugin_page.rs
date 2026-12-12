@@ -118,7 +118,7 @@ fn page(name: &str) -> Option<PageModalSpec> {
       });
    }
    sections.push(ModalSection::Text {
-      title: Some("About".to_owned()),
+      title: Some(phoenix_runtime::i18n::t("About").to_owned()),
       text:  about(&plugin),
    });
    sections.push(ModalSection::Footer(page_actions(&plugin)));
@@ -134,8 +134,8 @@ fn page(name: &str) -> Option<PageModalSpec> {
       }
    } else {
       sections.push(ModalSection::Text {
-         title: Some("Settings".to_owned()),
-         text:  "Turn the plugin on to change them.".to_owned(),
+         title: Some(phoenix_runtime::i18n::t("Settings").to_owned()),
+         text:  phoenix_runtime::i18n::t("Turn the plugin on to change them.").to_owned(),
       });
    }
    Some(PageModalSpec {
@@ -148,31 +148,42 @@ fn page(name: &str) -> Option<PageModalSpec> {
 fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    let mut about = Vec::new();
    match (&plugin.header.version, &plugin.header.author) {
-      (Some(version), Some(author)) => about.push(format!("v{version} by {author}")),
+      (Some(version), Some(author)) => {
+         about.push(phoenix_runtime::i18n::args("v{} by {}", &[version, author]));
+      },
       (Some(version), None) => about.push(format!("v{version}")),
-      (None, Some(author)) => about.push(format!("By {author}")),
+      (None, Some(author)) => about.push(phoenix_runtime::i18n::args("By {}", &[author])),
       (None, None) => {},
    }
    if plugin.permissions.is_empty() {
-      about.push("No permissions".to_owned());
+      about.push(phoenix_runtime::i18n::t("No permissions").to_owned());
    } else {
       let labels = plugin
          .permissions
          .iter()
-         .map(|permission| permission.label());
-      about.push(format!("Reaches {}", labels.collect::<Vec<_>>().join(", ")));
+         .map(|permission| permission.label())
+         .collect::<Vec<_>>()
+         .join(", ");
+      about.push(phoenix_runtime::i18n::args("Reaches {}", &[&labels]));
    }
    match DesktopCompat::of(&plugin.name, &plugin.header.platform) {
       DesktopCompat::Full => {},
-      DesktopCompat::Partial => about.push("Partial desktop support".to_owned()),
-      DesktopCompat::Unsupported => about.push("Unsupported on this platform".to_owned()),
+      DesktopCompat::Partial => {
+         about.push(phoenix_runtime::i18n::t("Partial desktop support").to_owned());
+      },
+      DesktopCompat::Unsupported => {
+         about.push(phoenix_runtime::i18n::t("Unsupported on this platform").to_owned());
+      },
    }
    let broken = crate::holds::missing(&plugin.name);
    if plugin.state.is_on() && !broken.is_empty() {
-      about.push(format!("Not working on this Discord build: {}", broken.join(", ")));
+      about.push(phoenix_runtime::i18n::args(
+         "Not working on this Discord build: {}",
+         &[&broken.join(", ")],
+      ));
    }
    if let Some(err) = plugin.state.error() {
-      about.push(format!("Error: {err}"));
+      about.push(phoenix_runtime::i18n::args("Error: {}", &[err]));
    }
    about.join("\n")
 }
@@ -183,7 +194,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    // A wasm plugin has no JS source to edit.
    if !phoenix_runtime::runs_wasm(&plugin.name) {
       let owned = plugin.name.clone();
-      actions.push(page_button("Edit Code", false, move || {
+      actions.push(page_button(phoenix_runtime::i18n::t("Edit Code"), false, move || {
          // Edit Code does not touch the GPUI window or app context.
          run(
             Action::EditPluginCode(owned.clone()),
@@ -194,7 +205,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    }
    if plugin.state.is_on() && plugin.installed {
       let owned = plugin.name.clone();
-      actions.push(page_button("Reload", false, move || {
+      actions.push(page_button(phoenix_runtime::i18n::t("Reload"), false, move || {
          phoenix_runtime::reload(&owned);
          refresh(&owned);
       }));
@@ -202,7 +213,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    if !plugin.state.is_on() && plugin.installed {
       let owned = plugin.name.clone();
       actions.push(ModalButton {
-         label:    "Remove".to_owned(),
+         label:    phoenix_runtime::i18n::t("Remove").to_owned(),
          danger:   true,
          primary:  false,
          on_press: Arc::new(move || {
@@ -303,7 +314,11 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
       // A secret is never drawn, so it is typed into the editor, which starts
       // empty.
       Control::Secret(value) => {
-         let shown = if value.is_empty() { "not set" } else { "set" };
+         let shown = if value.is_empty() {
+            phoenix_runtime::i18n::t("not set")
+         } else {
+            phoenix_runtime::i18n::t("set")
+         };
          let reopen = plugin.clone();
          let field = SettingField {
             plugin,
@@ -315,7 +330,7 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
          };
          ModalSection::Buttons {
             title:   title(Some(shown)),
-            buttons: vec![page_button("Edit", false, move || {
+            buttons: vec![page_button(phoenix_runtime::i18n::t("Edit"), false, move || {
                crate::modal::open_setting_editor(field.clone());
             })],
          }
@@ -360,10 +375,13 @@ fn select_section(
       .collect();
    let shown = match (picked, labels.as_slice()) {
       (Picked::One(chosen), []) => chosen.to_owned(),
-      (Picked::Many(_), []) => "None".to_owned(),
+      (Picked::Many(_), []) => phoenix_runtime::i18n::t("None").to_owned(),
       (_, [one]) => (*one).to_owned(),
       (_, [first, second]) => format!("{first}, {second}"),
-      (_, [first, rest @ ..]) => format!("{first} and {} more", rest.len()),
+      (_, [first, rest @ ..]) => phoenix_runtime::i18n::args(
+         "{} and {} more",
+         &[first, &rest.len().to_string()],
+      ),
    };
    let many = matches!(picked, Picked::Many(_));
    let options = options

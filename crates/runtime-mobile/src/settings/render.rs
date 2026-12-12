@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use phoenix_runtime::i18n;
 use phoenix_ui_mobile::{
    Op,
    Prop,
@@ -48,6 +49,14 @@ const PAGE_CONTENT: u32 = 0x4E4;
 const PAGE_HEADER: u32 = 0x562;
 const PAGE_BACK: u32 = 0x565;
 const PAGE_TITLE: u32 = 0x56A;
+
+/// Props that carry chrome text rather than a field's content.
+const LABEL_PROPS: [Prop; 4] = [
+   Prop::TEXT,
+   Prop::PLACEHOLDER,
+   Prop::ACCESSIBILITY_LABEL,
+   Prop::ACCESSIBILITY_ID,
+];
 
 impl Settings {
    pub fn page_index(&self) -> usize {
@@ -292,7 +301,7 @@ impl Settings {
             | Press::Choose(..)
             | Press::ToggleStaff
             | Press::ToggleRemoteShell
-            | Press::ToggleChannel
+            | Press::ToggleChannel | Press::SetLanguage(_)
             | Press::ToggleTheme(_)),
          ) => self.rerender_all(Some(press)),
          Job::Press(Press::Back) => self.close_top(),
@@ -319,10 +328,10 @@ impl Settings {
    fn render(&self, kind: PageKind) -> (String, Vec<Tree>) {
       match kind {
          PageKind::Main => (TITLE.to_owned(), main_sections(&self.plugins)),
-         PageKind::Console => ("Console".to_owned(), console_sections()),
+         PageKind::Console => (i18n::t("Console").to_owned(), console_sections()),
          PageKind::Install => {
             (
-               "Install plugin".to_owned(),
+               i18n::t("Install plugin").to_owned(),
                install_sections(
                   self.install_status.as_ref(),
                   &self.plugins,
@@ -336,17 +345,20 @@ impl Settings {
                .plugins
                .get(index)
                .map_or("plugin", |plugin| plugin.name.as_str());
-            ("Edit code".to_owned(), code_sections(index, name, source))
+            (
+               i18n::t("Edit code").to_owned(),
+               code_sections(index, name, source),
+            )
          },
          PageKind::Plugin(index) => {
             self.plugins.get(index).map_or_else(
-               || ("Plugin".to_owned(), Vec::new()),
+               || (i18n::t("Plugin").to_owned(), Vec::new()),
                |plugin| (plugin.name.clone(), plugin_sections(index, plugin)),
             )
          },
          PageKind::Themes => {
             (
-               "Themes".to_owned(),
+               i18n::t("Themes").to_owned(),
                themes::sections(self.theme_status.as_ref()),
             )
          },
@@ -356,7 +368,7 @@ impl Settings {
             let sections = super::updater::sections();
             #[cfg(not(target_os = "android"))]
             let sections = Vec::new();
-            ("Discord update".to_owned(), sections)
+            (i18n::t("Discord update").to_owned(), sections)
          },
       }
    }
@@ -382,12 +394,45 @@ impl Settings {
       });
       let mut ops = Vec::new();
       for (position, kind) in kinds.into_iter().enumerate() {
-         // Rebuilding these would drop what is being typed into them.
+         let (title, mut sections) = self.render(kind);
+         self.apply_drafts(&mut sections);
+         if let Some(page) = self
+            .screen
+            .as_mut()
+            .and_then(|screen| screen.stack.get_mut(position))
+         {
+            let title = text(&title);
+            ops.push(Op::Update {
+               id:    page.root,
+               props: vec![(Prop::PANE_TITLE, title.clone())],
+            });
+            if let Some(id) = page.title {
+               ops.push(Op::Update {
+                  id,
+                  props: vec![(Prop::TEXT, title)],
+               });
+            }
+            if let Some(id) = page.back {
+               ops.push(Op::Update {
+                  id,
+                  props: vec![(Prop::ACCESSIBILITY_LABEL, text(i18n::t("Back")))],
+               });
+            }
+         }
+         // Rebuilding these would drop what is being typed into them, so only
+         // their labels change, in place.
          if matches!(kind, PageKind::Console | PageKind::Code(_)) {
+            if let Some(page) = self
+               .screen
+               .as_mut()
+               .and_then(|screen| screen.stack.get_mut(position))
+            {
+               for (old, new) in page.trees.iter_mut().zip(&sections) {
+                  Self::patch_labels(old, new, &mut ops);
+               }
+            }
             continue;
          }
-         let (_, mut sections) = self.render(kind);
-         self.apply_drafts(&mut sections);
          // Same layout: update the changed nodes and spring the flipped switch,
          // so the other rows are not rebuilt (and do not flicker).
          let old = self
@@ -470,6 +515,40 @@ impl Settings {
       }
    }
 
+   /// Updates the label props that changed under a page whose inputs must stay
+   /// alive, leaving its values, drafts and focus untouched.
+   ///
+   /// The stored tree keeps the ids and becomes the base for the next change.
+   fn patch_labels(old: &mut Tree, new: &Tree, ops: &mut Vec<Op>) {
+      if old.kind != new.kind || old.kids.len() != new.kids.len() {
+         return;
+      }
+      let changed = new
+         .props
+         .iter()
+         .filter(|(key, value)| {
+            LABEL_PROPS.contains(key)
+               && !old
+                  .props
+                  .iter()
+                  .any(|(old_key, old_value)| old_key == key && old_value == value)
+         })
+         .cloned()
+         .collect::<Props>();
+      if !changed.is_empty() {
+         for (key, value) in &changed {
+            old.set(*key, Some(value.clone()));
+         }
+         ops.push(Op::Update {
+            id:    old.id,
+            props: changed,
+         });
+      }
+      for (old, new) in old.kids.iter_mut().zip(&new.kids) {
+         Self::patch_labels(old, new, ops);
+      }
+   }
+
    /// Restores unsubmitted text when a page with inputs is rebuilt.
    fn apply_drafts(&self, trees: &mut [Tree]) {
       fn apply(tree: &mut Tree, drafts: &HashMap<Field, String>) {
@@ -529,7 +608,7 @@ impl Settings {
          }
       }
       if let Some(back) = page.find(PAGE_BACK) {
-         back.set(Prop::ACCESSIBILITY_LABEL, Some(text("Back")));
+         back.set(Prop::ACCESSIBILITY_LABEL, Some(text(i18n::t("Back"))));
          back.press = Some(Press::Back);
       }
       if let Some(content) = page.find(PAGE_CONTENT) {
@@ -538,6 +617,8 @@ impl Settings {
 
       let mut ops = Vec::new();
       let root = self.build(&mut page, None, &mut ops);
+      let title_node = page.find(PAGE_TITLE).map(|node| node.id);
+      let back_node = page.find(PAGE_BACK).map(|node| node.id);
       let ids = page.ids();
       let slots = page.slots();
       let Some(content) = page.find(PAGE_CONTENT) else {
@@ -556,6 +637,8 @@ impl Settings {
             sections,
             slots,
             trees,
+            title: title_node,
+            back: back_node,
          });
       }
       ops.extend(self.navigator_ops());

@@ -4,6 +4,7 @@ use phoenix_runtime::{
    Control,
    PluginInfo,
    PluginState,
+   i18n,
 };
 
 use crate::settings::{
@@ -29,45 +30,53 @@ use crate::settings::{
 
 pub fn plugin_sections(index: usize, plugin: &PluginInfo) -> Vec<Tree> {
    let (subtitle, status) = match &plugin.state {
-      PluginState::Unsupported { .. } => (None, "Unsupported"),
-      PluginState::Failed(error) => (Some(format!("Failed: {error}")), "failed"),
-      PluginState::On => (None, "running"),
-      PluginState::Off => (None, "off"),
+      PluginState::Unsupported { .. } => (None, i18n::t("Unsupported")),
+      PluginState::Failed(error) => (
+         Some(i18n::args("Failed: {}", &[error])),
+         i18n::t("failed"),
+      ),
+      PluginState::On => (None, i18n::t("running")),
+      PluginState::Off => (None, i18n::t("off")),
    };
    let (rows, fields) = setting_controls(index, plugin);
    let switch = if plugin.state.supported() {
       switch_row(
          Some(ICON_PLUGIN),
-         "Enabled",
+         i18n::t("Enabled"),
          subtitle.as_deref(),
          plugin.state.is_on(),
          Press::Toggle(index),
          Press::Toggle(index),
       )
    } else {
-      value_row("Enabled", "Unsupported")
+      value_row(i18n::t("Enabled"), i18n::t("Unsupported"))
    };
    let mut sections = vec![section("", vec![switch])];
    if !rows.is_empty() {
-      sections.push(section("Settings", rows));
+      sections.push(section(i18n::t("Settings"), rows));
    }
    sections.extend(fields);
    // A wasm plugin is a compiled binary, with no source to edit.
    let mut actions = Vec::new();
    if !phoenix_runtime::runs_wasm(&plugin.name) {
       actions.push(button_row(
-         "Edit code",
+         i18n::t("Edit code"),
          ICON_CONSOLE,
          Some(Press::EditCode(index)),
          true,
       ));
    }
    if plugin.state.supported() {
-      actions.push(button_row("Reload", ICON_RELOAD, Some(Press::Reload(index)), false));
+      actions.push(button_row(
+         i18n::t("Reload"),
+         ICON_RELOAD,
+         Some(Press::Reload(index)),
+         false,
+      ));
    }
    if plugin.installed {
       actions.push(danger(button_row(
-         "Uninstall",
+         i18n::t("Uninstall"),
          ICON_UNINSTALL,
          Some(Press::Uninstall(index)),
          false,
@@ -76,27 +85,35 @@ pub fn plugin_sections(index: usize, plugin: &PluginInfo) -> Vec<Tree> {
    if !actions.is_empty() {
       sections.push(section("", actions));
    }
-   let mut info = vec![value_row("Name", &plugin.name)];
+   let mut info = vec![value_row(i18n::t("Name"), &plugin.name)];
    for (label, value) in [
-      ("Version", &plugin.header.version),
-      ("Author", &plugin.header.author),
+      (i18n::t("Version"), &plugin.header.version),
+      (i18n::t("Author"), &plugin.header.author),
    ] {
       if let Some(value) = value {
          info.push(value_row(label, value));
       }
    }
-   info.push(value_row("Status", status));
+   info.push(value_row(i18n::t("Status"), status));
    let permissions = if plugin.permissions.is_empty() {
-      vec![value_row("Reaches", "its own settings and storage only")]
+      vec![value_row(
+         i18n::t("Reaches"),
+         i18n::t("its own settings and storage only"),
+      )]
    } else {
       plugin
          .permissions
          .iter()
-         .map(|permission| value_row(permission.label(), permission.summary()))
+         .map(|permission| {
+            value_row(
+               i18n::t(permission.label()),
+               i18n::t(permission.summary()),
+            )
+         })
          .collect()
    };
-   sections.push(section("Permissions", permissions));
-   sections.push(section("Info", info));
+   sections.push(section(i18n::t("Permissions"), permissions));
+   sections.push(section(i18n::t("Info"), info));
    sections
 }
 

@@ -5,9 +5,16 @@ use std::sync::{
    OnceLock,
 };
 
-use phoenix_runtime::update::{
-   self,
-   Channel,
+use phoenix_runtime::{
+   i18n,
+   language::{
+      self,
+      Language,
+   },
+   update::{
+      self,
+      Channel,
+   },
 };
 
 use super::{
@@ -18,6 +25,7 @@ use super::{
    ChannelStep,
    RawDiv,
    RELEASE,
+   UiState,
 };
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::PoisonError;
@@ -33,12 +41,67 @@ use super::{
 
 pub(super) const SERVER_INVITE: &str = "https://discord.gg/HuJbSbZctZ";
 
-pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
-   root = heading(b, root, "Developer");
+pub(super) fn render_tab(b: &Builder, mut root: RawDiv, ui: &UiState) -> RawDiv {
+   root = heading(b, root, i18n::t("Language"));
+   root = b.push_div(root, language_card(b, ui));
+   root = heading(b, root, i18n::t("Developer"));
    root = b.push_div(root, developer_card(b));
-   root = heading(b, root, "Startup");
+   root = heading(b, root, i18n::t("Startup"));
    root = b.push_div(root, startup_card(b));
    root
+}
+
+/// The language Sunbird's own settings draw in, or Discord's.
+fn language_card(b: &Builder, ui: &UiState) -> RawDiv {
+   let chosen = language::choice();
+   let names = [
+      i18n::t("Follow Discord"),
+      Language::English.label(),
+      Language::Spanish.label(),
+   ];
+   let chosen_at = match chosen {
+      None => 0,
+      Some(Language::English) => 1,
+      Some(Language::Spanish) => 2,
+   };
+   let labels: Vec<(&str, bool)> = names
+      .iter()
+      .enumerate()
+      .map(|(at, &name)| (name, at == chosen_at))
+      .collect();
+   let (picker, menu) = b.dropdown(
+      names[chosen_at],
+      ui.language_open,
+      &labels,
+      false,
+      |div, at| {
+         let action = at.map_or(Action::ToggleLanguageMenu, |at| {
+            let language = match at {
+               0 => None,
+               1 => Some(Language::English),
+               _ => Some(Language::Spanish),
+            };
+            Action::SetLanguage(language)
+         });
+         b.clickable(div, action)
+      },
+   );
+   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   card = b.push_div(
+      card,
+      b.text_block(
+         i18n::t("Language"),
+         i18n::t(
+            "The language Sunbird's settings use. Following Discord changes with Discord's \
+             language.",
+         ),
+      ),
+   );
+   card = b.push_div(card, picker);
+   if let Some(menu) = menu {
+      card = b.push_div(card, menu);
+   }
+   card
 }
 
 /// A muted heading above a card, so a long tab reads as groups.
@@ -57,8 +120,10 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.switch_row(
          "sunbird-staff-unlock",
-         "Staff Unlock",
-         Some("Unlock Discord staff-only settings, experiments, and internal developer menus."),
+         i18n::t("Staff Unlock"),
+         Some(i18n::t(
+            "Unlock Discord staff-only settings, experiments, and internal developer menus.",
+         )),
          phoenix_runtime::staff_enabled(),
          Action::ToggleStaff,
       ),
@@ -68,11 +133,11 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.switch_row(
          "sunbird-developer-mode",
-         "Developer Mode",
-         Some(
+         i18n::t("Developer Mode"),
+         Some(i18n::t(
             "Unlock unsupported options such as installing any Windows Discord build from \
              manifests. You will not receive support while this is enabled.",
-         ),
+         )),
          crate::config::load().developer_mode,
          Action::ToggleDeveloperMode,
       ),
@@ -82,12 +147,12 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.action_row(
          "sunbird-open-devtools",
-         "Runtime Console & DevTools",
-         &format!(
+         i18n::t("Runtime Console & DevTools"),
+         &i18n::args(
             "Evaluate JavaScript in QuickJS and view live runtime logs ({}).",
-            phoenix_ui_desktop::DEVTOOLS_SHORTCUT
+            &[phoenix_ui_desktop::DEVTOOLS_SHORTCUT],
          ),
-         "Open DevTools",
+         i18n::t("Open DevTools"),
          BtnVariant::Secondary,
          BtnSize::Medium,
          Action::OpenDevTools,
@@ -96,15 +161,17 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card = b.push_div(dev_card, b.divider());
    let (desc, button, action) = if crate::safe_mode::reason().is_some() {
       (
-         "Plugins are off for this start. Restart to load them again.",
-         "Restart Normally",
+         i18n::t("Plugins are off for this start. Restart to load them again."),
+         i18n::t("Restart Normally"),
          Action::RestartSunbird,
       )
    } else {
       (
-         "Restart Discord with every plugin off for one start, to find one that crashes or \
-          freezes it. Your plugin choices are kept.",
-         "Restart Without Plugins",
+         i18n::t(
+            "Restart Discord with every plugin off for one start, to find one that crashes or \
+             freezes it. Your plugin choices are kept.",
+         ),
+         i18n::t("Restart Without Plugins"),
          Action::RestartWithoutPlugins,
       )
    };
@@ -112,7 +179,7 @@ fn developer_card(b: &Builder) -> RawDiv {
       dev_card,
       b.action_row(
          "sunbird-safe-mode",
-         "Safe Mode",
+         i18n::t("Safe Mode"),
          desc,
          button,
          BtnVariant::Secondary,
@@ -131,8 +198,10 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "sunbird-auto-start",
-         "Start Sunbird on login",
-         Some("Open Discord with Sunbird when you sign in to your computer."),
+         i18n::t("Start Sunbird on login"),
+         Some(i18n::t(
+            "Open Discord with Sunbird when you sign in to your computer.",
+         )),
          config.auto_start,
          Action::SetStartupSetting(|config, on| config.auto_start = on),
       ),
@@ -144,8 +213,10 @@ fn startup_card(b: &Builder) -> RawDiv {
          start_card,
          b.switch_row(
             "sunbird-start-minimized",
-            "Start minimized on login",
-            Some("Open Discord in the system tray when Sunbird starts at Windows sign-in."),
+            i18n::t("Start minimized on login"),
+            Some(i18n::t(
+               "Open Discord in the system tray when Sunbird starts at Windows sign-in.",
+            )),
             config.start_minimized,
             Action::SetStartupSetting(|config, on| config.start_minimized = on),
          ),
@@ -156,8 +227,10 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "sunbird-auto-update",
-         "Auto-update Sunbird on launch",
-         Some("Download the newest Sunbird loader each time the launcher starts Discord."),
+         i18n::t("Auto-update Sunbird on launch"),
+         Some(i18n::t(
+            "Download the newest Sunbird loader each time the launcher starts Discord.",
+         )),
          config.auto_update,
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
@@ -173,10 +246,11 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card = b.push_div(
          start_card,
          b.text_block(
-            "Patch Health",
-            &format!(
-               "Some features did not hook on this Discord build and are off: {names}. The rest \
-                of Sunbird works."
+            i18n::t("Patch Health"),
+            &i18n::args(
+               "Some features did not hook on this Discord build and are off: {}. The rest of \
+                Sunbird works.",
+               &[&names],
             ),
          ),
       );
@@ -193,7 +267,7 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
       card,
       b.action_row(
          "sunbird-updates",
-         "Sunbird Updates",
+         i18n::t("Sunbird Updates"),
          &desc,
          button,
          variant,
@@ -232,29 +306,29 @@ fn channel_row(b: &Builder) -> RawDiv {
    let active = update::channel();
    let gate = crate::channel_gate::gate();
    let desc = match (&gate, chosen, active) {
-      (Gate::Checking, ..) => "Checking which Discord build Prerelease needs...".to_owned(),
+      (Gate::Checking, ..) => {
+         i18n::t("Checking which Discord build Prerelease needs...").to_owned()
+      },
       (_, Channel::Stable, Channel::Stable) => {
-         "Get Sunbird builds from the prerelease branch before they reach a release. They can \
-          break: if one won't start, run Sunbird's installer or launcher with --channel stable."
-            .to_owned()
-      },
-      (_, Channel::Prerelease, Channel::Prerelease) => {
-         format!(
-            "On the prerelease channel (build {}). Turn this off to go back to Stable.",
-            update::VERSION
+         i18n::t(
+            "Get Sunbird builds from the prerelease branch before they reach a release. They can \
+             break: if one won't start, run Sunbird's installer or launcher with --channel \
+             stable.",
          )
+         .to_owned()
       },
-      _ => {
-         format!(
-            "On {} until Discord restarts, then {}.",
-            active.label(),
-            chosen.label()
-         )
-      },
+      (_, Channel::Prerelease, Channel::Prerelease) => i18n::args(
+         "On the prerelease channel (build {}). Turn this off to go back to Stable.",
+         &[update::VERSION],
+      ),
+      _ => i18n::args(
+         "On {} until Discord restarts, then {}.",
+         &[active.label(), chosen.label()],
+      ),
    };
    let switch = b.switch_row(
       "sunbird-prerelease",
-      "Prerelease Channel",
+      i18n::t("Prerelease Channel"),
       Some(&desc),
       chosen == Channel::Prerelease,
       Action::SetPrerelease,
@@ -282,12 +356,12 @@ fn channel_row(b: &Builder) -> RawDiv {
       stack,
       b.action_row(
          "sunbird-channel-restart",
-         "Restart Needed",
-         &format!(
+         i18n::t("Restart Needed"),
+         &i18n::args(
             "The launcher fetches Sunbird from {} when it starts Discord again.",
-            chosen.label()
+            &[chosen.label()],
          ),
-         "Restart Discord",
+         i18n::t("Restart Discord"),
          BtnVariant::Primary,
          BtnSize::Medium,
          restart,
@@ -307,7 +381,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          buttons = b.push_button(
             buttons,
             "sunbird-channel-download",
-            "Download",
+            i18n::t("Download"),
             BtnVariant::Primary,
             BtnSize::Medium,
             Action::ChannelStep(ChannelStep::Download),
@@ -315,7 +389,7 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          buttons = b.push_button(
             buttons,
             "sunbird-channel-cancel",
-            "Cancel",
+            i18n::t("Cancel"),
             BtnVariant::Secondary,
             BtnSize::Medium,
             Action::ChannelStep(ChannelStep::Cancel),
@@ -330,9 +404,9 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
             stack,
             b.action_row(
                "sunbird-channel-staging",
-               &format!("Downloading Discord {} for Prerelease", pin.version),
+               &i18n::args("Downloading Discord {} for Prerelease", &[&pin.version]),
                &line,
-               "Cancel",
+               i18n::t("Cancel"),
                BtnVariant::Secondary,
                BtnSize::Medium,
                Action::ChannelStep(ChannelStep::Cancel),
@@ -341,7 +415,10 @@ fn channel_prompt(b: &Builder, mut stack: RawDiv, gate: &crate::channel_gate::Ga
          stack = b.push_div(stack, b.progress_bar(fraction.unwrap_or(0.0)));
       },
       Gate::Refused(why) => {
-         stack = b.push_div(stack, b.text_block("Channel not switched", why));
+         stack = b.push_div(
+            stack,
+            b.text_block(i18n::t("Channel not switched"), why),
+         );
       },
       Gate::Note(note) => {
          stack = b.push_div(stack, b.text_block("Discord", note));
@@ -362,18 +439,20 @@ pub(super) fn confirm_developer_mode() {
    let page_id = Arc::new(OnceLock::<u64>::new());
    let close_id = Arc::clone(&page_id);
    let id = crate::modal::open_page(PageModalSpec {
-      title:    "Enable Sunbird Developer Mode?".to_owned(),
+      title:    i18n::t("Enable Sunbird Developer Mode?").to_owned(),
       sections: vec![
          ModalSection::Text {
-            title: Some("No support while enabled".to_owned()),
-            text:  "Developer Mode unlocks unsupported tools such as installing unverified or \
-                    older Discord builds from manifests. Builds installed this way can break \
-                    Sunbird patches or crash Discord.\n\nYou will not receive support while \
-                    Developer Mode is enabled."
-               .to_owned(),
+            title: Some(i18n::t("No support while enabled").to_owned()),
+            text:  i18n::t(
+               "Developer Mode unlocks unsupported tools such as installing unverified or \
+                older Discord builds from manifests. Builds installed this way can break \
+                Sunbird patches or crash Discord.\n\nYou will not receive support while \
+                Developer Mode is enabled.",
+            )
+            .to_owned(),
          },
          ModalSection::Footer(vec![ModalButton {
-            label:    "Enable Developer Mode".to_owned(),
+            label:    i18n::t("Enable Developer Mode").to_owned(),
             danger:   true,
             primary:  false,
             on_press: Arc::new(move || {
@@ -440,10 +519,12 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
             stack,
             b.action_row(
                "sunbird-discord-manifest-loading",
-               "Discord Manifest Builds",
-               "Fetching live Discord manifests (canary, development, ptb, stable) and Sunbird's \
-                pinned build...",
-               "Loading...",
+               i18n::t("Discord Manifest Builds"),
+               i18n::t(
+                  "Fetching live Discord manifests (canary, development, ptb, stable) and \
+                   Sunbird's pinned build...",
+               ),
+               i18n::t("Loading..."),
                BtnVariant::Secondary,
                BtnSize::Medium,
                Action::DiscordUpdate(DiscordStep::RefreshManifests),
@@ -451,9 +532,14 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
          )
       },
       ManifestState::Loaded { catalog, selected } => {
-         let desc = "Developer Mode: select any Discord build from live manifests (including \
-                     downgrades and channel switches) or enter a custom channel and version.";
-         stack = b.push_div(stack, b.text_block("Discord Manifest Builds", desc));
+         let desc = i18n::t(
+            "Developer Mode: select any Discord build from live manifests (including \
+             downgrades and channel switches) or enter a custom channel and version.",
+         );
+         stack = b.push_div(
+            stack,
+            b.text_block(i18n::t("Discord Manifest Builds"), desc),
+         );
          let actions = discord_manifest_actions(b, !catalog.entries.is_empty(), busy);
          if catalog.entries.is_empty() {
             return b.push_div(stack, actions);
@@ -467,7 +553,11 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
 fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDiv {
    let mut actions = b.h_row(8.0, true);
    if has_entries {
-      let install_label = if busy { "Working..." } else { "Install" };
+      let install_label = if busy {
+         i18n::t("Working...")
+      } else {
+         i18n::t("Install")
+      };
       actions = b.push_button(
          actions,
          "sunbird-discord-manifest-install",
@@ -480,7 +570,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    actions = b.push_button(
       actions,
       "sunbird-discord-manifest-custom",
-      "Custom...",
+      i18n::t("Custom..."),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::DiscordUpdate(DiscordStep::CustomManifest),
@@ -488,7 +578,7 @@ fn discord_manifest_actions(b: &Builder, has_entries: bool, busy: bool) -> RawDi
    b.push_button(
       actions,
       "sunbird-discord-manifest-refresh",
-      "Refresh",
+      i18n::t("Refresh"),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::DiscordUpdate(DiscordStep::RefreshManifests),
@@ -539,7 +629,10 @@ fn discord_manifest_picker(
       .enumerate()
       .map(|(idx, &label)| (label, idx == chosen))
       .collect();
-   let current_label = names.get(chosen).copied().unwrap_or("Select build");
+   let current_label = names
+      .get(chosen)
+      .copied()
+      .unwrap_or_else(|| i18n::t("Select build"));
    let (picker, menu) = b.dropdown(current_label, open, &labels, false, |div, at| {
       let action = at.map_or(
          Action::DiscordUpdate(DiscordStep::ToggleManifestMenu),
@@ -561,12 +654,15 @@ fn open_custom_manifest_prompt() {
    use crate::modal::Prompt;
 
    if crate::discord_update::busy() {
-      phoenix_ui_desktop::toast("A Discord download is already in progress.");
+      phoenix_ui_desktop::toast(i18n::t("A Discord download is already in progress."));
       return;
    }
    let known = crate::discord_update::known_manifests();
    crate::modal::open_prompt(Prompt {
-      title:     "Channel & version (e.g. canary 2.0.100809 or development 2.0.1)".to_owned(),
+      title:     i18n::t(
+         "Channel & version (e.g. canary 2.0.100809 or development 2.0.1)",
+      )
+      .to_owned(),
       on_submit: Arc::new(move |text| {
          match crate::discord_update::parse_custom_manifest(&text, &known) {
             Ok(entry) => crate::discord_update::install_manifest(entry),
@@ -591,18 +687,50 @@ fn discord_row(b: &Builder) -> RawDiv {
    let (line, fraction) = discord::describe(&state);
    let (label, variant, step) = match state {
       State::Unchecked | State::Checking => {
-         ("Checking...", BtnVariant::Secondary, DiscordStep::Check)
+         (i18n::t("Checking..."), BtnVariant::Secondary, DiscordStep::Check)
       },
-      State::Current => ("Check Again", BtnVariant::Secondary, DiscordStep::Check),
+      State::Current => (
+         i18n::t("Check Again"),
+         BtnVariant::Secondary,
+         DiscordStep::Check,
+      ),
       #[cfg(target_os = "linux")]
-      State::Unmanaged => ("Check Again", BtnVariant::Secondary, DiscordStep::Check),
+      State::Unmanaged => (
+         i18n::t("Check Again"),
+         BtnVariant::Secondary,
+         DiscordStep::Check,
+      ),
       #[cfg(windows)]
-      State::ChannelInstall => ("Check Again", BtnVariant::Secondary, DiscordStep::Check),
-      State::Available(_) => ("Download", BtnVariant::Primary, DiscordStep::Download),
-      State::Downloading { .. } => ("Cancel", BtnVariant::Secondary, DiscordStep::Cancel),
-      State::Unpacking(_) => ("Working...", BtnVariant::Secondary, DiscordStep::Check),
-      State::Ready(_) => ("Restart Discord", BtnVariant::Primary, DiscordStep::Restart),
-      State::Failed(_) => ("Try Again", BtnVariant::Secondary, DiscordStep::Check),
+      State::ChannelInstall => (
+         i18n::t("Check Again"),
+         BtnVariant::Secondary,
+         DiscordStep::Check,
+      ),
+      State::Available(_) => (
+         i18n::t("Download"),
+         BtnVariant::Primary,
+         DiscordStep::Download,
+      ),
+      State::Downloading { .. } => (
+         i18n::t("Cancel"),
+         BtnVariant::Secondary,
+         DiscordStep::Cancel,
+      ),
+      State::Unpacking(_) => (
+         i18n::t("Working..."),
+         BtnVariant::Secondary,
+         DiscordStep::Check,
+      ),
+      State::Ready(_) => (
+         i18n::t("Restart Discord"),
+         BtnVariant::Primary,
+         DiscordStep::Restart,
+      ),
+      State::Failed(_) => (
+         i18n::t("Try Again"),
+         BtnVariant::Secondary,
+         DiscordStep::Check,
+      ),
    };
    let row = b.action_row(
       "sunbird-discord-update",
@@ -644,12 +772,38 @@ fn discord_info_row(b: &Builder) -> Option<RawDiv> {
 fn server_row(b: &Builder) -> RawDiv {
    b.action_row(
       "sunbird-join-server",
-      "Sunbird Discord Server",
-      "Get help, report bugs, and follow new releases.",
-      "Join Server",
+      i18n::t("Sunbird Discord Server"),
+      i18n::t("Get help, report bugs, and follow new releases."),
+      i18n::t("Join Server"),
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::JoinServer,
+   )
+}
+
+/// The line for plugin updates, naming the loader when one is waiting.
+fn plugin_updates(plugins: &[String], loader: Option<&String>) -> String {
+   let plugins = plugins.join(", ");
+   loader.map_or_else(
+      || {
+         development_note().map_or_else(
+            || i18n::args("Plugin updates ready: {}", &[&plugins]),
+            |note| i18n::args("Plugin updates ready: {} · {}", &[&plugins, &note]),
+         )
+      },
+      |version| {
+         let hint = if crate::loader_is_installed(version) {
+            i18n::t(" (restart to apply)")
+         } else if crate::recovery::installs_loader() {
+            ""
+         } else {
+            i18n::t(" (restart to update)")
+         };
+         i18n::args(
+            "Plugin updates ready: {} · Sunbird {} available{}",
+            &[&plugins, version, hint],
+         )
+      },
    )
 }
 
@@ -657,8 +811,8 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
    let status = update::status();
    if update::busy() {
       return (
-         status.unwrap_or_else(|| "Checking for updates...".to_owned()),
-         "Working...",
+         status.unwrap_or_else(|| i18n::t("Checking for updates...").to_owned()),
+         i18n::t("Working..."),
          BtnVariant::Secondary,
          Action::CheckUpdates,
       );
@@ -668,8 +822,8 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          && crate::update_is_staged(&found)
       {
          return (
-            format!("Sunbird {version} is ready. Restart to apply it."),
-            "Restart Sunbird",
+            i18n::args("Sunbird {} is ready. Restart to apply it.", &[version]),
+            i18n::t("Restart Sunbird"),
             BtnVariant::Primary,
             Action::RestartSunbird,
          );
@@ -680,39 +834,20 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
       {
          return (
             status.unwrap_or_else(|| {
-               format!(
-                  "Sunbird {version} was installed, but the restart did not load it: {}.",
-                  why.describe()
+               i18n::args(
+                  "Sunbird {} was installed, but the restart did not load it: {}.",
+                  &[version, &why.describe()],
                )
             }),
-            "Apply Updates",
+            i18n::t("Apply Updates"),
             BtnVariant::Primary,
             Action::ApplyUpdates,
          );
       }
       if !found.plugins.is_empty() {
-         let plugins = found.plugins.join(", ");
-         let desc = found.loader.as_ref().map_or_else(
-            || {
-               development_note().map_or_else(
-                  || format!("Plugin updates ready: {plugins}"),
-                  |note| format!("Plugin updates ready: {plugins} · {note}"),
-               )
-            },
-            |version| {
-               let hint = if crate::loader_is_installed(version) {
-                  " (restart to apply)"
-               } else if crate::recovery::installs_loader() {
-                  ""
-               } else {
-                  " (restart to update)"
-               };
-               format!("Plugin updates ready: {plugins} · Sunbird {version} available{hint}")
-            },
-         );
          return (
-            desc,
-            "Apply Updates",
+            plugin_updates(&found.plugins, found.loader.as_ref()),
+            i18n::t("Apply Updates"),
             BtnVariant::Primary,
             Action::ApplyUpdates,
          );
@@ -720,15 +855,19 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
       if let Some(version) = found.loader {
          if crate::recovery::installs_loader() {
             return (
-               status.unwrap_or_else(|| format!("Sunbird {version} is available.")),
-               "Apply Updates",
+               status
+                  .unwrap_or_else(|| i18n::args("Sunbird {} is available.", &[&version])),
+               i18n::t("Apply Updates"),
                BtnVariant::Primary,
                Action::ApplyUpdates,
             );
          }
          return (
-            format!("Sunbird {version} is available — restart Sunbird to update."),
-            "Check for Updates",
+            i18n::args(
+               "Sunbird {} is available — restart Sunbird to update.",
+               &[&version],
+            ),
+            i18n::t("Check for Updates"),
             BtnVariant::Secondary,
             Action::CheckUpdates,
          );
@@ -738,15 +877,17 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
       status.unwrap_or_else(|| {
          development_note().map_or_else(
             || {
-               format!(
-                  "Sunbird {RELEASE} is up to date (build {}).",
-                  update::VERSION
+               i18n::args(
+                  "Sunbird {} is up to date (build {}).",
+                  &[RELEASE, update::VERSION],
                )
             },
-            |note| format!("{note}. Sunbird {RELEASE} (build {}).", update::VERSION),
+            |note| {
+               i18n::args("{}. Sunbird {} (build {}).", &[&note, RELEASE, update::VERSION])
+            },
          )
       }),
-      "Check for Updates",
+      i18n::t("Check for Updates"),
       BtnVariant::Secondary,
       Action::CheckUpdates,
    )

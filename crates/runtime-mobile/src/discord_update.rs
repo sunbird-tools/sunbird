@@ -35,7 +35,10 @@ use patcher::{
    manifest::Info,
    zip,
 };
-use phoenix_runtime::fetch;
+use phoenix_runtime::{
+   fetch,
+   i18n,
+};
 use phoenix_sigs::PLUGIN_BUNDLE;
 use sha2::{
    Digest,
@@ -271,8 +274,11 @@ pub fn check() {
             thread::sleep(std::time::Duration::from_millis(500));
          }
          crate::patches::banners::show_banner(
-            "Discord update available".to_owned(),
-            Some(format!("{name}, checked for Sunbird. Tap to update")),
+            i18n::t("Discord update available").to_owned(),
+            Some(i18n::args(
+               "{}, checked for Sunbird. Tap to update",
+               &[&name],
+            )),
             Some("res://ic_mana_puzzle_piece_retry".to_owned()),
             Some(crate::ACCENT),
             // Stays until tapped, since it shows once per build.
@@ -355,7 +361,7 @@ pub fn start() {
       };
       *state = State::Running(build.clone(), Progress {
          steps:   vec![Step {
-            label: "Get ready".to_owned(),
+            label: i18n::t("Get ready").to_owned(),
             size:  None,
          }],
          at:      0,
@@ -390,14 +396,14 @@ pub fn start() {
 /// What a split holds, for the step list.
 fn label(name: &str) -> String {
    match name.strip_prefix("config.") {
-      None => "Discord".to_owned(),
+      None => i18n::t("Discord").to_owned(),
       Some(config) if config == ABI.0.trim_start_matches("config.") => {
-         "Native libraries".to_owned()
+         i18n::t("Native libraries").to_owned()
       },
       Some(config) if DENSITIES.iter().any(|(density, _)| *density == config) => {
-         "Images for your screen".to_owned()
+         i18n::t("Images for your screen").to_owned()
       },
-      Some(language) => format!("Language pack ({language})"),
+      Some(language) => i18n::args("Language pack ({})", &[language]),
    }
 }
 
@@ -410,9 +416,9 @@ fn update(build: &Build) -> Result<(), String> {
          .map(|name| {
             Step {
                label: if name == "base" {
-                  "Download Discord".to_owned()
+                  i18n::t("Download Discord").to_owned()
                } else {
-                  format!("Download {}", label(name).to_lowercase())
+                  i18n::args("Download {}", &[&label(name).to_lowercase()])
                },
                size:  Some(build.splits[name].size),
             }
@@ -425,7 +431,7 @@ fn update(build: &Build) -> Result<(), String> {
             ]
             .map(|label| {
                Step {
-                  label: label.to_owned(),
+                  label: i18n::t(label).to_owned(),
                   size:  None,
                }
             }),
