@@ -11,6 +11,7 @@ members  = [
   "clear-urls",
   "collapse-channels",
   "ctrl-enter-send",
+  "custom-idle",
   "dearrow",
   "desktop-themes",
   "disable-call-idle",

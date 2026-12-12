@@ -51,6 +51,7 @@ mod headers;
 mod health;
 mod holds;
 mod icons;
+mod idle_timeout;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
@@ -538,6 +539,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   #[cfg(windows)]
+   feature("idle_timeout", idle_timeout::install);
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
@@ -1067,8 +1070,15 @@ impl Platform for Desktop {
             Hold::QuickReactions(count)
          },
          Tweak::SoundVolume(percent) if percent <= 100 => Hold::SoundVolume(percent),
+         Tweak::IdleTimeout(minutes)
+            if cfg!(windows) && (minutes == 0 || minutes >= idle_timeout::DISCORD_MINUTES) =>
+         {
+            Hold::IdleTimeout(minutes)
+         },
+         Tweak::IdleTimeout(_) if cfg!(windows) => return Err(UiRefusal::Failed),
          Tweak::QuickReactions(_) | Tweak::SoundVolume(_) => return Err(UiRefusal::Failed),
          Tweak::NoHaptics
+         | Tweak::IdleTimeout(_)
          | Tweak::WheelLineHeight
          | Tweak::NativeTitlebar
          | Tweak::NoAnimationMessageFade
