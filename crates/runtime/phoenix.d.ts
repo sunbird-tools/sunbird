@@ -1276,7 +1276,8 @@ declare namespace Phoenix {
     /// nothing to pass it through unchanged. Dropping a message send or edit marks it failed.
     /// On desktop the result may be a Promise: the request waits for it (without holding a
     /// thread) up to 60s and is dropped after that, and the client's later messages queue behind
-    /// it. Mobile sends the request on unchanged while a Promise is pending.
+    /// it. Mobile sends the request on unchanged while a Promise is pending. No hook sees
+    /// `/auth/*` or `/oauth2/*`, whose bodies carry passwords, MFA codes and tokens.
     onRequest(
       filter: RequestFilter,
       handler: (req: InterceptedRequest) => RequestHookResult | Promise<RequestHookResult>
@@ -1284,7 +1285,8 @@ declare namespace Phoenix {
     /// Intercepts incoming Discord API responses matching `filter` (evaluated in Rust so
     /// non-matching replies never enter JS). May return `{ body }` or `{ status, body }` to
     /// change the status too (desktop only: mobile keeps the reply's status), synchronously or as
-    /// a Promise; runs off Phoenix's UI thread with a 4s fallback to the original reply.
+    /// a Promise; runs off Phoenix's UI thread with a 4s fallback to the original reply. Like
+    /// `onRequest`, never sees `/auth/*` or `/oauth2/*`.
     onResponse(
       filter: RequestFilter,
       handler: (res: InterceptedResponse) => ResponseHookResult | Promise<ResponseHookResult>

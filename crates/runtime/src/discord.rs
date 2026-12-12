@@ -156,8 +156,17 @@ struct RequestHook {
 
 impl RequestHook {
    fn matches(&self, method: &str, path: &str) -> bool {
-      self.filter.matches(method, path) && self.permissions.allows(self.needs)
+      !private(path) && self.filter.matches(method, path) && self.permissions.allows(self.needs)
    }
+}
+
+/// Paths whose bodies carry passwords, MFA codes and tokens, which no
+/// request or response hook sees.
+#[must_use]
+pub fn private(path: &str) -> bool {
+   ["/auth/", "/oauth2/"]
+      .iter()
+      .any(|prefix| path.starts_with(prefix))
 }
 
 static REQUEST_HOOKS: LazyLock<Mutex<Vec<RequestHook>>> = LazyLock::new(Mutex::default);
@@ -973,5 +982,44 @@ mod tests {
       assert!(filter.matches("get", "/users/@me/badges?with_hidden=true"));
       assert!(!filter.matches("POST", "/users/@me/badges"));
       assert!(!filter.matches("GET", "/users/@me/profile"));
+   }
+
+   #[test]
+   fn hooks_never_see_credential_paths() {
+      let permissions = Arc::new(Permissions::Declared(
+         [Permission::DiscordRead, Permission::DiscordWrite].into(),
+      ));
+      let id = u64::MAX - 7;
+      add_request_hook(
+         id,
+         "listener".to_owned(),
+         RequestFilter::default(),
+         Arc::clone(&permissions),
+      );
+      add_response_hook(
+         id,
+         "listener".to_owned(),
+         RequestFilter::default(),
+         permissions,
+         Permission::DiscordRead,
+      );
+      for path in [
+         "/auth/login",
+         "/auth/mfa/totp",
+         "/oauth2/authorize?client_id=1",
+      ] {
+         assert!(
+            !matching_request_hooks("POST", path).contains(&id),
+            "{path}"
+         );
+         assert!(
+            !matching_response_hooks("POST", path).contains(&id),
+            "{path}"
+         );
+      }
+      assert!(matching_request_hooks("POST", "/channels/1/messages").contains(&id));
+      assert!(matching_response_hooks("GET", "/users/@me").contains(&id));
+      remove_request_hook(id);
+      remove_response_hook(id);
    }
 }

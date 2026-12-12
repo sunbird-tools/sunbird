@@ -1148,13 +1148,6 @@ pub(crate) fn intercept_gateway_send(hooks: &[WasmSend], op: u32, frame: &str) -
    serde_json::to_string(&fields).map_or(SendAction::Pass, SendAction::Replace)
 }
 
-/// Paths whose bodies carry passwords, MFA codes and tokens.
-fn private(path: &str) -> bool {
-   ["/auth/", "/oauth2/"]
-      .iter()
-      .any(|prefix| path.starts_with(prefix))
-}
-
 struct Watch {
    id:       u64,
    session:  Weak<Session>,
@@ -1462,7 +1455,7 @@ fn adds_foreign(plugin: &Shared, before: &[u8], after: &str) -> bool {
 #[must_use]
 pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8]) -> RequestAction {
    use crate::wasm::bindings::exports::sunbird::plugin::discord_write_handler::RequestVerdict;
-   if private(path) {
+   if crate::discord::private(path) {
       return RequestAction::Pass;
    }
    let Some(method_enum) = method_of(method) else {
@@ -1573,7 +1566,7 @@ pub fn intercept_response(
    let Some(method_enum) = method_of(method) else {
       return (status, body);
    };
-   if private(path) {
+   if crate::discord::private(path) {
       return (status, body);
    }
    let watches = lock(&WATCHES)
