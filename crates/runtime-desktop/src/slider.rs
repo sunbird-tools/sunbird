@@ -342,6 +342,19 @@ pub fn live(page: u64, section: usize, node: u32, shape: Shape) -> Option<(f32, 
    done.is_none_or(|done| done.elapsed() < SETTLE).then_some(at)
 }
 
+/// Ends a drag on the control at `section` of `page`, once that place holds
+/// another control or none: the drag would otherwise report until a frame drew
+/// no track for it, and the plugin may never draw one again.
+pub fn forget(page: u64, section: usize) {
+   let mut held = slide();
+   if held
+      .as_ref()
+      .is_some_and(|slide| slide.grab.page == page && slide.grab.section == section)
+   {
+      *held = None;
+   }
+}
+
 /// Whether a thumb is being dragged right now, which a floating panel asks
 /// before it starts a drag of its own.
 pub fn sliding() -> bool {

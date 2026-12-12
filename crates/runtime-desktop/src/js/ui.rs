@@ -1148,6 +1148,24 @@ static NEXT_BTN: AtomicU64 = AtomicU64::new(1);
 /// Numbers each header a panel is handed, so a press queued against the row
 /// as it was cannot run the item that took that place since.
 static NEXT_HEADER: AtomicU64 = AtomicU64::new(1);
+/// Numbers each control a page is handed, so a report queued against the
+/// section as it was cannot reach the control that took that place since.
+static NEXT_CONTROL: AtomicU64 = AtomicU64::new(1);
+
+/// Which control the section at `at` of `owner` is. One registered there keeps
+/// its number while its kind is the same, which is the redraw a drag or a
+/// keystroke reports through, and takes a new one once anything else stood
+/// there.
+fn control_identity(ctx: &Ctx<'_>, owner: u64, at: usize, kind: ControlKind) -> u64 {
+   ctx
+      .userdata::<Desktop<'_>>()
+      .and_then(|registry| {
+         let map = registry.page_controls.borrow();
+         let (_, was, _, born) = map.get(&(owner, at))?;
+         (*was == kind).then_some(*born)
+      })
+      .unwrap_or_else(|| NEXT_CONTROL.fetch_add(1, Ordering::Relaxed))
+}
 
 /// Runs a page button's callback, with the submitted text for an input.
 fn invoke_page_button(button_id: u64, text: Option<String>) {
@@ -1194,18 +1212,19 @@ impl Control {
 }
 
 /// Runs the handler of the section at `owner` and `section`.
-fn invoke_page_control(owner: u64, section: usize, control: Control) {
+fn invoke_page_control(owner: u64, section: usize, born: u64, control: Control) {
    let Some(engine) = phoenix_runtime::engine() else {
       return;
    };
    engine.with(|ctx| {
       let Some((plugin, handler)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
          let map = registry.page_controls.borrow();
-         let (plugin, kind, func) = map.get(&(owner, section))?;
+         let (plugin, kind, func, now) = map.get(&(owner, section))?;
          // A redraw can put another section in this place while a drag or a
-         // keystroke is in flight: another kind takes other arguments, another
-         // scale other numbers, so the report is dropped rather than misread.
-         (*kind == control.kind()).then(|| (plugin.clone(), func.clone()))
+         // keystroke is queued for this thread, so a report is handed only to
+         // the control it was made on, a later one of the same kind and scale
+         // included.
+         (*now == born && *kind == control.kind()).then(|| (plugin.clone(), func.clone()))
       }) else {
          return;
       };
@@ -1420,7 +1439,7 @@ fn register_sections<'js>(
    owner: u64,
    plugin: &str,
    buttons: Vec<(u64, Function<'js>)>,
-   controls: Vec<(usize, ControlKind, Function<'js>)>,
+   controls: Vec<(usize, ControlKind, Function<'js>, u64)>,
 ) {
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
       return;
@@ -1432,9 +1451,26 @@ fn register_sections<'js>(
    }
    drop(map);
    let mut held = registry.page_controls.borrow_mut();
+   // The places this set leaves to another control or to nothing, whose drag
+   // ends here rather than at the frame that stops drawing its track, which a
+   // plugin that never draws one again would not reach.
+   let gone = held
+      .iter()
+      .filter(|((pid, at), (.., born))| {
+         *pid == owner
+            && !controls
+               .iter()
+               .any(|&(place, _, _, now)| place == *at && now == *born)
+      })
+      .map(|((_, at), _)| *at)
+      .collect::<Vec<usize>>();
    held.retain(|(pid, _), _| *pid != owner);
-   for (at, kind, func) in controls {
-      held.insert((owner, at), (plugin.to_owned(), kind, func));
+   for (at, kind, func, born) in controls {
+      held.insert((owner, at), (plugin.to_owned(), kind, func, born));
+   }
+   drop(held);
+   for at in gone {
+      crate::slider::forget(owner, at);
    }
 }
 
@@ -1451,7 +1487,7 @@ fn page_sections<'js>(
    // handlers of the sections in it.
    owner: u64,
    new_buttons: &mut Vec<(u64, Function<'js>)>,
-   new_controls: &mut Vec<(usize, ControlKind, Function<'js>)>,
+   new_controls: &mut Vec<(usize, ControlKind, Function<'js>, u64)>,
    // Where each section sits and how wide it may grow, filled in step with
    // the sections so the renderer can read it by index.
    new_frames: &mut Vec<SectionFrame>,
@@ -1543,8 +1579,9 @@ fn page_sections<'js>(
             },
             "switch" => {
                let at = sections.len();
+               let born = control_identity(ctx, owner, at, ControlKind::Toggle);
                if let Some(func) = sec.get::<_, Option<Function<'js>>>("onToggle")? {
-                  new_controls.push((at, ControlKind::Toggle, func));
+                  new_controls.push((at, ControlKind::Toggle, func, born));
                }
                sections.push(ModalSection::Switch {
                   id:          format!("sunbird-page-{owner}-{at}"),
@@ -1552,14 +1589,15 @@ fn page_sections<'js>(
                   description: sec.get::<_, Option<String>>("description")?,
                   checked:     sec.get::<_, Option<bool>>("value")?.unwrap_or(false),
                   on_toggle:   Arc::new(move |on| {
-                     invoke_page_control(owner, at, Control::Toggled(on));
+                     invoke_page_control(owner, at, born, Control::Toggled(on));
                   }),
                });
             },
             "field" => {
                let at = sections.len();
+               let born = control_identity(ctx, owner, at, ControlKind::Text);
                if let Some(func) = sec.get::<_, Option<Function<'js>>>("onInput")? {
-                  new_controls.push((at, ControlKind::Text, func));
+                  new_controls.push((at, ControlKind::Text, func, born));
                }
                sections.push(ModalSection::Field {
                   id:          format!("sunbird-page-{owner}-{at}"),
@@ -1568,14 +1606,15 @@ fn page_sections<'js>(
                   initial:     sec.get::<_, Option<String>>("value")?.unwrap_or_default(),
                   multiline:   sec.get::<_, Option<bool>>("multiline")?.unwrap_or(false),
                   on_change:   Arc::new(move |text| {
-                     invoke_page_control(owner, at, Control::Typed(text));
+                     invoke_page_control(owner, at, born, Control::Typed(text));
                   }),
                });
             },
             "select" => {
                let at = sections.len();
+               let born = control_identity(ctx, owner, at, ControlKind::Pick);
                if let Some(func) = sec.get::<_, Option<Function<'js>>>("onChange")? {
-                  new_controls.push((at, ControlKind::Pick, func));
+                  new_controls.push((at, ControlKind::Pick, func, born));
                }
                let id = format!("sunbird-page-{owner}-{at}");
                let picked = sec.get::<_, Option<String>>("value")?;
@@ -1606,7 +1645,7 @@ fn page_sections<'js>(
                      }
                      let press: modal::OnPress = Arc::new(move || {
                         modal::close_page_select();
-                        invoke_page_control(owner, at, Control::Picked(value.clone()));
+                        invoke_page_control(owner, at, born, Control::Picked(value.clone()));
                      });
                      Some((label, chosen, press))
                   })
@@ -1649,6 +1688,12 @@ fn page_sections<'js>(
                // reports, so a redraw that replaces it neither draws from
                // its drag nor hears it.
                let shape = scale.shape(kind == "range");
+               let track = if kind == "range" {
+                  ControlKind::Range(shape)
+               } else {
+                  ControlKind::Slider(shape)
+               };
+               let born = control_identity(ctx, owner, at, track);
                if kind == "slider" {
                   let value = sec.get::<_, Option<f32>>("value")?.unwrap_or(scale.min);
                   if !value.is_finite() {
@@ -1664,7 +1709,7 @@ fn page_sections<'js>(
                      snap,
                      on_slide: Arc::new(move |low, _| {
                         let low = scale.to_value(low);
-                        invoke_page_control(owner, at, Control::Slide(low, low, shape));
+                        invoke_page_control(owner, at, born, Control::Slide(low, low, shape));
                      }),
                   });
                } else {
@@ -1691,7 +1736,7 @@ fn page_sections<'js>(
                      snap,
                      on_slide: Arc::new(move |low, high| {
                         let (low, high) = (scale.to_value(low), scale.to_value(high));
-                        invoke_page_control(owner, at, Control::Ranged(low, high, shape));
+                        invoke_page_control(owner, at, born, Control::Ranged(low, high, shape));
                      }),
                   });
                }
@@ -1699,12 +1744,7 @@ fn page_sections<'js>(
                // above leaves this place to the next section, whose own drag
                // reports against the same key.
                if let Some(func) = on_slide {
-                  let track = if kind == "slider" {
-                     ControlKind::Slider(shape)
-                  } else {
-                     ControlKind::Range(shape)
-                  };
-                  new_controls.push((at, track, func));
+                  new_controls.push((at, track, func, born));
                }
             },
             _ => {},

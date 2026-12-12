@@ -74,8 +74,9 @@ pub enum ControlKind {
 }
 
 /// A page's or panel's section handler: whose plugin it is, which kind of
-/// section it belongs to, and the function itself.
-pub type PageControl<'js> = (String, ControlKind, Function<'js>);
+/// section it belongs to, the function itself, and which control it is, a
+/// number that outlives a redraw but not a removal.
+pub type PageControl<'js> = (String, ControlKind, Function<'js>, u64);
 
 /// What a floating panel's header item presses: the plugin that owns it, the
 /// callback, and the number of the row it was handed in.
