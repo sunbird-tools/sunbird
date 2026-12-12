@@ -24,6 +24,10 @@ use crate::{
       Count,
    },
    forward,
+   media_loop::{
+      self,
+      LoopTarget,
+   },
    reactions,
    roles,
    sidebar,
@@ -54,6 +58,7 @@ pub enum Hold {
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
+   MediaLoop(LoopTarget),
    NoF1,
    Spotify(Tweak),
    WheelLineHeight,
@@ -88,6 +93,7 @@ impl Hold {
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
+         Self::MediaLoop(_) => "media looping",
          Self::NoF1 => "F1 key",
          Self::Spotify(_) => "Spotify",
          Self::WheelLineHeight => "scroll wheel",
@@ -170,6 +176,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
+      Hold::MediaLoop(target) => media_loop::ready(target),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
    };
    note(owner, hold, taken);
@@ -237,6 +244,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::SuperReactions
          | Hold::HiddenCalls
          | Hold::HiddenRow(_)
+         | Hold::MediaLoop(_)
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::HiddenCount(_)
@@ -264,6 +272,9 @@ fn apply(held: &[Held]) {
    }));
    call_idle::turn_off(held.iter().filter_map(|entry| {
       if let Hold::CallIdleOff(timer) = entry.hold { Some(timer) } else { None }
+   }));
+   media_loop::apply(held.iter().filter_map(|entry| {
+      if let Hold::MediaLoop(target) = entry.hold { Some(target) } else { None }
    }));
    sound_volume::set(held.iter().filter_map(|entry| {
       if let Hold::SoundVolume(percent) = entry.hold { Some(percent) } else { None }

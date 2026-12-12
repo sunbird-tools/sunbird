@@ -107,6 +107,10 @@ use phoenix_sigs::{
          ManaTheme,
          SceneDraw,
       },
+      media_loop::{
+         self,
+         VoiceLoop,
+      },
       media_viewer::{
          self,
          AvatarViewer,
@@ -153,6 +157,8 @@ use phoenix_sigs::{
          self,
          Views,
       },
+      video_decode,
+      video_encode,
    },
 };
 use serde::{
@@ -399,6 +405,23 @@ pub static NAME_STYLE: Locator<locate::header::NameStyle> =
    });
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
+/// The Windows hardware decoder support callback, off every non-Windows build.
+pub static VIDEO_DECODE_HW: Locator<usize> =
+   Locator::new("video_decode::hw_decode_supported", |ix| {
+      video_decode::hw_decode_supported(ix)
+   });
+pub static VIDEO_DECODE_DXVA: Locator<locate::CodePatch> =
+   Locator::new("video_decode::dxva_h265_branch", |ix| {
+      video_decode::dxva_h265_branch(ix)
+   });
+pub static VIDEO_ENCODE_HW: Locator<usize> =
+   Locator::new("video_encode::hw_encode_vendor", |ix| {
+      video_encode::hw_encode_vendor(ix)
+   });
+pub static VIDEO_LOOP: Locator<locate::CodePatch> =
+   Locator::new("media_loop::video_loop", |ix| media_loop::video_loop(ix));
+pub static VOICE_LOOP: Locator<VoiceLoop> =
+   Locator::new("media_loop::voice_loop", |ix| media_loop::voice_loop(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
    Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
@@ -474,6 +497,14 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SERVER_TOOLTIP,
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
+      #[cfg(windows)]
+      &VIDEO_DECODE_HW,
+      #[cfg(windows)]
+      &VIDEO_DECODE_DXVA,
+      #[cfg(windows)]
+      &VIDEO_ENCODE_HW,
+      &VIDEO_LOOP,
+      &VOICE_LOOP,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       &HEADER_TEXT,
       #[cfg(x86_desktop)]
