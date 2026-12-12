@@ -402,7 +402,8 @@ fn pick(settings: &mut Settings, event: PageEvent) -> bool {
    let (key, value) = match event {
       PageEvent::Typed(key, text) => (key, Value::String(text)),
       PageEvent::Toggled(key, on) => (key, Value::Bool(on)),
-      PageEvent::Pressed(_) | PageEvent::Dismissed => return false,
+      // A theme's numbers are sliders, so no pair reports here.
+      PageEvent::Pressed(_) | PageEvent::Dragged { .. } | PageEvent::Dismissed => return false,
    };
    let Some(param) = (key / KEYS)
       .checked_sub(1)
@@ -587,18 +588,23 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
          crate::modal::ModalSection::Footer(vec![
             crate::modal::ModalButton {
                label:    "Reset".to_owned(),
+               icon:     None,
+               size:     None,
                danger:   false,
                primary:  false,
                on_press: Arc::new(move || change(tree, None)),
             },
             crate::modal::ModalButton {
                label:    "Done".to_owned(),
+               icon:     None,
+               size:     None,
                danger:   false,
                primary:  true,
                on_press: Arc::new(move || done(tree)),
             },
          ]),
       ],
+      frames:   Vec::new(),
    }
 }
 

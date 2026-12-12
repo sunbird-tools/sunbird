@@ -44,6 +44,44 @@ use crate::{
    toolbar,
 };
 
+/// What a floating panel's plugin asked to hear about it. The panel itself
+/// lives in `crate::floating_panels`, which only knows ids.
+pub struct PanelHandlers<'js> {
+   /// The plugin that opened it, so unloading one takes its panels with it.
+   pub plugin:      String,
+   pub on_close:    Option<Function<'js>>,
+   pub on_move:     Option<Function<'js>>,
+   pub on_minimize: Option<Function<'js>>,
+}
+
+/// Which kind of section a handler belongs to, so a report is only run by
+/// the handler of the kind that sent it: a plugin can put something else in
+/// a section's place while its drag or its keystroke is still in flight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+   /// One thumb, whose handler takes the value twice, and the track it was
+   /// drawn on.
+   Slider(crate::slider::Shape),
+   /// Two thumbs, kept apart from a slider's so a redraw that puts one in
+   /// the other's place cannot hand its drag to the wrong handler, which the
+   /// pair they both report would have fitted. The track comes with it, so a
+   /// drag of another scale's range in this place cannot hand its own
+   /// numbers to this one either.
+   Range(crate::slider::Shape),
+   Toggle,
+   Text,
+   Pick,
+}
+
+/// A page's or panel's section handler: whose plugin it is, which kind of
+/// section it belongs to, the function itself, and which control it is, a
+/// number that outlives a redraw but not a removal.
+pub type PageControl<'js> = (String, ControlKind, Function<'js>, u64);
+
+/// What a floating panel's header item presses: the plugin that owns it, the
+/// callback, and the number of the row it was handed in.
+pub type HeaderPress<'js> = (String, Function<'js>, u64);
+
 /// What plugins registered with the desktop UI, kept in the runtime's userdata
 /// next to the core's registry.
 #[derive(Default)]
@@ -62,8 +100,22 @@ pub struct Desktop<'js> {
    pub actions:          RefCell<Vec<DesktopAction<'js>>>,
    /// Active `phoenix.ui.openPage` button callbacks, keyed by button ID.
    pub page_buttons:     RefCell<HashMap<u64, (u64, String, Function<'js>)>>,
+   /// The handler of a page's or floating panel's slider, range, switch or
+   /// field, keyed by the page and the section's place in it. Not by a fresh
+   /// id per redraw like the buttons: a drag or a keystroke holds one
+   /// callback across the redraws it causes, so the key has to outlive them.
+   pub page_controls:    RefCell<HashMap<(u64, usize), PageControl<'js>>>,
+   /// What a floating panel's own header items press, keyed by the panel and
+   /// the item's place in its header, with the number of the row it was
+   /// handed in so a press queued against an older row runs nothing. Kept
+   /// apart from `page_controls` because a header is replaced on its own,
+   /// which is how a plugin feeds it a new count, and that must leave the
+   /// body's handlers alone.
+   pub panel_headers:    RefCell<HashMap<(u64, usize), HeaderPress<'js>>>,
    /// `phoenix.ui.notify` `onPress` callbacks, keyed by banner ID.
    pub notices:          RefCell<HashMap<u64, (String, Function<'js>)>>,
+   /// `phoenix.ui.showFloatingPanel` panels, keyed by floating panel id.
+   pub floating_panels:  RefCell<HashMap<u64, PanelHandlers<'js>>>,
    /// `phoenix.messages.onEmojiPick` handlers by id and plugin. Desktop has
    /// no picker presses to give them, only the unlock they turn on.
    pub emoji_pickers:    RefCell<Vec<(u64, String)>>,
@@ -165,6 +217,19 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       .borrow_mut()
       .retain(|_, (plugin, _)| plugin != name);
    crate::notices::remove_plugin(name);
+   registry
+      .floating_panels
+      .borrow_mut()
+      .retain(|_, handlers| handlers.plugin != name);
+   registry
+      .page_controls
+      .borrow_mut()
+      .retain(|_, (plugin, ..)| plugin != name);
+   registry
+      .panel_headers
+      .borrow_mut()
+      .retain(|_, (plugin, ..)| plugin != name);
+   crate::floating_panels::close_owner(name);
 
    let mut pickers = registry.emoji_pickers.borrow_mut();
    pickers.retain(|(_, plugin)| plugin != name);

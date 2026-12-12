@@ -81,16 +81,26 @@ pub fn text_badge(ix: &Index<'_>) -> Found<Option<TextBadge>> {
    let mut news = Vec::new();
    let mut fills = Vec::new();
    for page in pages.iter() {
-      let steps = page.flat_steps();
+      let (steps, origins) = page.flat_steps_traced();
       let regs = regs_of(ix, &steps);
       let Some(end) = steps.iter().position(|step| step.op == Op::Call(into_any)) else {
          continue;
       };
       let mut found = Vec::new();
+      // Linux arm64 `new` is a frameless leaf short enough for `flat_steps` to
+      // splice into its caller as an outlined stub, so its call is read from
+      // the unflattened body as well.
+      let raw = page.steps();
+      // Up to the raw step the conversion came from, its own call or the one
+      // into a veneer.
+      let raw_end = origins.get(end).copied().unwrap_or(0).min(raw.len());
       let mut callees = steps[..end]
          .iter()
+         .chain(&raw[..raw_end])
          .filter_map(|step| if let Op::Call(callee) = step.op { Some(callee) } else { None })
          .collect::<Vec<_>>();
+      callees.sort_unstable();
+      callees.dedup();
       for _ in 0..DEPTH {
          let mut next = Vec::new();
          for callee in callees {

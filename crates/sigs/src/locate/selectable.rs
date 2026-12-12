@@ -279,6 +279,9 @@ pub(super) struct Access {
    reason = "register numbers and displacements are bounded by the encoding"
 )]
 pub(super) fn accesses(ix: &Index<'_>, step: &Step) -> Vec<Access> {
+   if let Native::Arm64(_) = step.native {
+      return arm64_accesses(ix, step);
+   }
    let Some(code) = ix.image.read(step.at, usize::from(step.len)) else {
       return Vec::new();
    };
@@ -301,6 +304,109 @@ pub(super) fn accesses(ix: &Index<'_>, step: &Step) -> Vec<Access> {
          }
       })
       .collect()
+}
+
+/// [`accesses`] for arm64. A pair is two accesses, one per register, the way
+/// x86 reads the same fields, SIMD loads and stores count as the accesses
+/// they are, and the forms [`Op`] leaves as `Other` are read from their
+/// encoding.
+#[expect(clippy::cast_possible_wrap, reason = "displacements are bounded by the encoding")]
+fn arm64_accesses(ix: &Index<'_>, step: &Step) -> Vec<Access> {
+   let one = |base, offset, size, write| {
+      vec![Access {
+         base,
+         offset,
+         size,
+         write,
+      }]
+   };
+   let pair = |base, offset: isize, size: usize, write| {
+      [0, size]
+         .into_iter()
+         .map(|at| {
+            Access {
+               base,
+               offset: offset + at as isize,
+               size,
+               write,
+            }
+         })
+         .collect()
+   };
+   match step.op {
+      // A SIMD load or store counts as the access it is: the index decodes
+      // the ordinary ones itself, so they never reach `Other`, and dropping
+      // them lost the `ldr q` and `ldp d` field reads a scroll locator
+      // follows on arm64.
+      Op::Load {
+         base, offset, size, ..
+      }
+      | Op::VecLoad {
+         base, offset, size, ..
+      } => return one(base, offset, usize::from(size), false),
+      Op::Store {
+         base, offset, size, ..
+      }
+      | Op::VecStore {
+         base, offset, size, ..
+      } => return one(base, offset, usize::from(size), true),
+      Op::LoadPair {
+         base, offset, size, ..
+      }
+      | Op::VecLoadPair {
+         base, offset, size, ..
+      } => return pair(base, offset, usize::from(size), false),
+      Op::StorePair {
+         base, offset, size, ..
+      }
+      | Op::VecStorePair {
+         base, offset, size, ..
+      } => return pair(base, offset, usize::from(size), true),
+      Op::Other => {},
+      _ => return Vec::new(),
+   }
+   let Some(word) = ix
+      .image
+      .read(step.at, 4)
+      .and_then(|code| code.try_into().ok())
+      .map(u32::from_le_bytes)
+   else {
+      return Vec::new();
+   };
+   let base = ((word >> 5) & 0x1F) as Reg;
+   let signed =
+      |value: u32, bits: u32| ((value << (32 - bits)).cast_signed() >> (32 - bits)) as isize;
+   // `size 111 1 0x opc`: opc's high bit with size 0 is a 128-bit `q`, and
+   // its low bit a load.
+   let (scale, opc) = (word >> 30, (word >> 22) & 3);
+   let simd = if scale == 0 && opc & 2 != 0 { 16 } else { 1 << scale };
+   if word & 0x3F00_0000 == 0x3D00_0000 {
+      let offset = ((word >> 10) & 0xFFF) as isize * simd as isize;
+      return one(base, offset, simd, opc & 1 == 0);
+   }
+   if word & 0x3F20_0C00 == 0x3C00_0000 {
+      return one(base, signed((word >> 12) & 0x1FF, 9), simd, opc & 1 == 0);
+   }
+   // Pre- and post-indexed `ldr`/`str` of one register: the access is at the
+   // old base plus `imm9` before (`[xN, #imm]!`) and at the old base after
+   // (`[xN], #imm`), and the caller moves the base.
+   if word & 0x3B20_0400 == 0x3800_0400 {
+      let offset = if word & 1 << 11 != 0 { signed((word >> 12) & 0x1FF, 9) } else { 0 };
+      return if word & 1 << 26 != 0 {
+         one(base, offset, simd, opc & 1 == 0)
+      } else if (scale == 3 && opc >= 2) || (scale == 2 && opc == 3) {
+         Vec::new()
+      } else {
+         one(base, offset, 1 << scale, opc == 0)
+      };
+   }
+   // `ldp`/`stp` of `s`, `d` or `q` registers at a signed offset.
+   if word & 0x3F80_0000 == 0x2D00_0000 {
+      let size = 4usize << scale;
+      let offset = signed((word >> 15) & 0x7F, 7) * size as isize;
+      return pair(base, offset, size, word & 1 << 22 == 0);
+   }
+   Vec::new()
 }
 
 /// Where the fields `func` reads or writes through `entry` end.

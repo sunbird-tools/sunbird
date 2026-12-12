@@ -19,9 +19,17 @@ use std::{
 };
 
 use phoenix_runtime::{
+   Align,
+   ButtonStyle,
    ChoiceSpec,
    IconSpec,
    MenuTarget,
+   PageEvent,
+   PageKind,
+   PageNode,
+   Space,
+   TextStyle,
+   TrackAccent,
    arguments::Input,
    discord::RequestAction,
    js::{
@@ -72,13 +80,16 @@ use crate::{
    double_click,
    emoji,
    forward,
+   gpui::BtnSize,
    holds::{
       self,
       Hold,
    },
    icons,
    js::{
+      ControlKind,
       Desktop,
+      PanelHandlers,
       commands::{
          self,
          Outcome,
@@ -91,6 +102,8 @@ use crate::{
       ModalSection,
       PageModalSpec,
       Prompt,
+      SectionAlign,
+      SectionFrame,
    },
    notices::{
       self,
@@ -100,6 +113,7 @@ use crate::{
    server_tooltip,
    shortcuts,
    sidebar,
+   slider::Scale,
    spotify::{
       self,
       Tweak,
@@ -1131,6 +1145,27 @@ fn add_menu_action<'js>(
 
 static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
 static NEXT_BTN: AtomicU64 = AtomicU64::new(1);
+/// Numbers each header a panel is handed, so a press queued against the row
+/// as it was cannot run the item that took that place since.
+static NEXT_HEADER: AtomicU64 = AtomicU64::new(1);
+/// Numbers each control a page is handed, so a report queued against the
+/// section as it was cannot reach the control that took that place since.
+static NEXT_CONTROL: AtomicU64 = AtomicU64::new(1);
+
+/// Which control the section at `at` of `owner` is. One registered there keeps
+/// its number while its kind is the same, which is the redraw a drag or a
+/// keystroke reports through, and takes a new one once anything else stood
+/// there.
+fn control_identity(ctx: &Ctx<'_>, owner: u64, at: usize, kind: ControlKind) -> u64 {
+   ctx
+      .userdata::<Desktop<'_>>()
+      .and_then(|registry| {
+         let map = registry.page_controls.borrow();
+         let (_, was, _, born) = map.get(&(owner, at))?;
+         (*was == kind).then_some(*born)
+      })
+      .unwrap_or_else(|| NEXT_CONTROL.fetch_add(1, Ordering::Relaxed))
+}
 
 /// Runs a page button's callback, with the submitted text for an input.
 fn invoke_page_button(button_id: u64, text: Option<String>) {
@@ -1151,19 +1186,315 @@ fn invoke_page_button(button_id: u64, text: Option<String>) {
    });
 }
 
-fn open_page<'js>(
+/// What a section reported, by the place it sits in its page.
+enum Control {
+   /// A slider drag: the one value twice, so a handler can ignore the second
+   /// argument, and the track it was dragged on.
+   Slide(f32, f32, crate::slider::Shape),
+   /// A range drag, as the pair its ends landed on.
+   Ranged(f32, f32, crate::slider::Shape),
+   Toggled(bool),
+   Typed(String),
+   /// The `value` of the option picked in a select.
+   Picked(String),
+}
+
+impl Control {
+   const fn kind(&self) -> ControlKind {
+      match self {
+         Self::Slide(.., shape) => ControlKind::Slider(*shape),
+         Self::Ranged(.., shape) => ControlKind::Range(*shape),
+         Self::Toggled(_) => ControlKind::Toggle,
+         Self::Typed(_) => ControlKind::Text,
+         Self::Picked(_) => ControlKind::Pick,
+      }
+   }
+}
+
+/// Runs the handler of the section at `owner` and `section`.
+fn invoke_page_control(owner: u64, section: usize, born: u64, control: Control) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      let Some((plugin, handler)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         let map = registry.page_controls.borrow();
+         let (plugin, kind, func, now) = map.get(&(owner, section))?;
+         // A redraw can put another section in this place while a drag or a
+         // keystroke is queued for this thread, so a report is handed only to
+         // the control it was made on, a later one of the same kind and scale
+         // included.
+         (*now == born && *kind == control.kind()).then(|| (plugin.clone(), func.clone()))
+      }) else {
+         return;
+      };
+      let called = match control {
+         Control::Slide(low, high, _) | Control::Ranged(low, high, _) => {
+            handler.call::<_, Value<'_>>((low, high))
+         },
+         Control::Toggled(on) => handler.call::<_, Value<'_>>((on,)),
+         Control::Typed(text) => handler.call::<_, Value<'_>>((text,)),
+         Control::Picked(value) => handler.call::<_, Value<'_>>((value,)),
+      };
+      if let Err(err) = called.catch(&ctx) {
+         log::error!("[{plugin}] page section handler: {err}");
+      }
+   });
+}
+
+/// Holds what a panel's header items press, replacing whatever the panel's
+/// last header left. A header is handed over whole, so nothing piles up.
+fn register_header<'js>(
+   ctx: &Ctx<'js>,
+   owner: u64,
+   plugin: &str,
+   presses: Vec<(usize, Function<'js>)>,
+   header: u64,
+) {
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return;
+   };
+   let mut held = registry.panel_headers.borrow_mut();
+   held.retain(|(pid, _), _| *pid != owner);
+   for (at, func) in presses {
+      held.insert((owner, at), (plugin.to_owned(), func, header));
+   }
+}
+
+/// Drops a page's button and control callbacks once the page is gone. The
+/// dismissal runs on a thread of its own, with no `Ctx` to hand in, so it
+/// takes the engine the way a header press does.
+fn forget_page_callbacks(page_id: u64) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| drop_page_callbacks(&ctx, page_id));
+}
+
+/// The same for a caller already inside a plugin's call: the engine is one
+/// lock, held by this thread, so taking it again would hang the call and
+/// every plugin callback behind it.
+fn drop_page_callbacks(ctx: &Ctx<'_>, page_id: u64) {
+   let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+      return;
+   };
+   registry
+      .page_buttons
+      .borrow_mut()
+      .retain(|_, (pid, ..)| *pid != page_id);
+   registry
+      .page_controls
+      .borrow_mut()
+      .retain(|(pid, _), _| *pid != page_id);
+}
+
+/// Runs what the header item at `at` of panel `owner` presses, for the row
+/// `header` numbers. A press is queued for the engine and `setHeader` can
+/// run first, so the row it was pressed on has to be the row drawn now.
+fn invoke_header_press(owner: u64, at: usize, header: u64) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      let Some((plugin, handler)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         let map = registry.panel_headers.borrow();
+         let (plugin, func, drawn) = map.get(&(owner, at))?;
+         (*drawn == header).then(|| (plugin.clone(), func.clone()))
+      }) else {
+         return;
+      };
+      if let Err(err) = handler.call::<_, Value<'_>>(()).catch(&ctx) {
+         log::error!("[{plugin}] floating panel header: {err}");
+      }
+   });
+}
+
+/// A panel's `header`: what the plugin draws beside the collapse and close
+/// controls, as the nodes a page is built from, so the renderer that draws a
+/// badge or a button in a body draws these too. The handlers come back by
+/// place in the row, for the caller to register once it owns them.
+fn panel_header<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
    options: &Object<'js>,
-) -> rquickjs::Result<Object<'js>> {
-   let page_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
-   let title = options
-      .get::<_, Option<String>>("title")?
-      .unwrap_or_else(|| "Sunbird".to_owned());
+   // The panel the items belong to, which keys their handlers.
+   owner: u64,
+   presses: &mut Vec<(usize, Function<'js>)>,
+   header: u64,
+) -> rquickjs::Result<Option<Arc<crate::floating_panels::HeaderExtra>>> {
+   let Some(items) = options.get::<_, Option<Array<'js>>>("header")? else {
+      return Ok(None);
+   };
+   header_items(ctx, plugin, &items, owner, presses, header)
+}
+
+/// The items themselves, which `setHeader` is handed without an options
+/// object around them.
+fn header_items<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   items: &Array<'js>,
+   owner: u64,
+   presses: &mut Vec<(usize, Function<'js>)>,
+   header: u64,
+) -> rquickjs::Result<Option<Arc<crate::floating_panels::HeaderExtra>>> {
+   let mut children: Vec<PageNode> = Vec::new();
+   for entry in items.iter::<Object<'js>>() {
+      let Ok(item) = entry else {
+         continue;
+      };
+      // Its place in the row is its key, so a press names it without an id
+      // of its own and a header handed over again replaces the lot.
+      let at = children.len();
+      let kind = match item
+         .get::<_, Option<String>>("type")?
+         .unwrap_or_default()
+         .as_str()
+      {
+         "badge" => {
+            PageKind::Badge {
+               text:  item.get::<_, Option<String>>("text")?.unwrap_or_default(),
+               color: item.get::<_, Option<u32>>("color")?,
+            }
+         },
+         "button" => {
+            if let Some(func) = item.get::<_, Option<Function<'js>>>("onPress")? {
+               presses.push((at, func));
+            }
+            PageKind::Button {
+               label:    item.get::<_, Option<String>>("label")?.unwrap_or_default(),
+               icon:     checked_icon(ctx, plugin, item.get::<_, Option<String>>("icon")?)?
+                  .map(IconSpec::Mana),
+               style:    match item.get::<_, Option<String>>("style")?.as_deref() {
+                  Some("primary") => ButtonStyle::Primary,
+                  Some("danger") => ButtonStyle::Danger,
+                  _ => ButtonStyle::Secondary,
+               },
+               active:   false,
+               disabled: item.get::<_, Option<bool>>("disabled")?.unwrap_or(false),
+            }
+         },
+         "text" => {
+            PageKind::Text {
+               text:  item.get::<_, Option<String>>("text")?.unwrap_or_default(),
+               style: if item.get::<_, Option<bool>>("muted")?.unwrap_or(true) {
+                  TextStyle::Muted
+               } else {
+                  TextStyle::Label
+               },
+               color: item.get::<_, Option<u32>>("color")?,
+            }
+         },
+         _ => continue,
+      };
+      children.push(PageNode {
+         key: u32::try_from(at).unwrap_or(u32::MAX),
+         kind,
+         children: Vec::new(),
+      });
+   }
+   if children.is_empty() {
+      return Ok(None);
+   }
+   Ok(Some(Arc::new(crate::floating_panels::HeaderExtra {
+      root:     PageNode {
+         // The row itself is pressed by nothing, and no item ever reaches
+         // this key: a header of that many items would not fit a screen.
+         key: u32::MAX,
+         kind: PageKind::Row {
+            gap:   Space::Sm,
+            align: Align::Center,
+            wrap:  false,
+         },
+         children,
+      },
+      on_event: Arc::new(move |event| {
+         if let PageEvent::Pressed(key) = event {
+            invoke_header_press(owner, key as usize, header);
+         }
+      }),
+   })))
+}
+
+/// A track's units as a section wrote them. The arithmetic itself is
+/// [`Scale`], which a wasm plugin's tree shares.
+/// None for a scale no track could draw: an infinity or a NaN reaching the
+/// bounds of `clamp` panics on the page worker and takes every later press
+/// with it, and an overflowing span or step quotient reports values the
+/// plugin never asked for.
+fn read_scale(sec: &Object<'_>) -> rquickjs::Result<Option<Scale>> {
+   Ok(Scale::checked(
+      sec.get::<_, Option<f32>>("min")?.unwrap_or(0.0),
+      sec.get::<_, Option<f32>>("max")?.unwrap_or(100.0),
+      sec.get::<_, Option<f32>>("step")?.unwrap_or(0.0),
+   ))
+}
+
+/// Registers the callbacks a fresh set of sections carries, dropping the set
+/// `owner` had before so a page that redraws does not pile up handlers. A
+/// section's own handler keeps its key across a redraw, which is what lets a
+/// drag or a keystroke keep reporting through the redraws it causes.
+fn register_sections<'js>(
+   ctx: &Ctx<'js>,
+   owner: u64,
+   plugin: &str,
+   buttons: Vec<(u64, Function<'js>)>,
+   controls: Vec<(usize, ControlKind, Function<'js>, u64)>,
+) {
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return;
+   };
+   let mut map = registry.page_buttons.borrow_mut();
+   map.retain(|_, (pid, ..)| *pid != owner);
+   for (btn_id, func) in buttons {
+      map.insert(btn_id, (owner, plugin.to_owned(), func));
+   }
+   drop(map);
+   let mut held = registry.page_controls.borrow_mut();
+   // The places this set leaves to another control or to nothing, whose drag
+   // ends here rather than at the frame that stops drawing its track, which a
+   // plugin that never draws one again would not reach.
+   let gone = held
+      .iter()
+      .filter(|((pid, at), (.., born))| {
+         *pid == owner
+            && !controls
+               .iter()
+               .any(|&(place, _, _, now)| place == *at && now == *born)
+      })
+      .map(|((_, at), _)| *at)
+      .collect::<Vec<usize>>();
+   held.retain(|(pid, _), _| *pid != owner);
+   for (at, kind, func, born) in controls {
+      held.insert((owner, at), (plugin.to_owned(), kind, func, born));
+   }
+   drop(held);
+   for at in gone {
+      crate::slider::forget(owner, at);
+   }
+}
+
+/// Parses the `sections` of a page or a floating panel, collecting the
+/// handlers everything in it carries so the caller can register them: a
+/// button's by its own id, everything else's by its place in the page.
+#[expect(clippy::too_many_lines, reason = "one arm per section kind")]
+fn page_sections<'js>(
+   ctx: &Ctx<'js>,
+   // Whose page it is, which says what it may draw an icon from.
+   plugin: &str,
+   options: &Object<'js>,
+   // The page or floating panel the sections belong to, which keys the
+   // handlers of the sections in it.
+   owner: u64,
+   new_buttons: &mut Vec<(u64, Function<'js>)>,
+   new_controls: &mut Vec<(usize, ControlKind, Function<'js>, u64)>,
+   // Where each section sits and how wide it may grow, filled in step with
+   // the sections so the renderer can read it by index.
+   new_frames: &mut Vec<SectionFrame>,
+) -> rquickjs::Result<Vec<ModalSection>> {
    let sections_js = options.get::<_, Option<Array<'js>>>("sections")?;
 
    let mut sections = Vec::new();
-   let mut new_buttons = Vec::new();
    if let Some(arr) = sections_js {
       for entry in arr.iter::<Object<'js>>() {
          let Ok(sec) = entry else {
@@ -1171,6 +1502,16 @@ fn open_page<'js>(
          };
          let kind = sec.get::<_, Option<String>>("type")?.unwrap_or_default();
          let sec_title = sec.get::<_, Option<String>>("title")?;
+         let frame = SectionFrame {
+            align:     match sec.get::<_, Option<String>>("align")?.as_deref() {
+               Some("left") => SectionAlign::Left,
+               Some("center") => SectionAlign::Center,
+               Some("right") => SectionAlign::Right,
+               Some("spread") => SectionAlign::Spread,
+               _ => SectionAlign::Stretch,
+            },
+            max_width: sec.get::<_, Option<f32>>("maxWidth")?,
+         };
          match kind.as_str() {
             "buttons" => {
                let mut buttons = Vec::new();
@@ -1183,6 +1524,14 @@ fn open_page<'js>(
                         continue;
                      };
                      let danger = btn.get::<_, Option<bool>>("danger")?.unwrap_or(false);
+                     let primary = btn.get::<_, Option<bool>>("primary")?.unwrap_or(false);
+                     let icon = checked_icon(ctx, plugin, btn.get::<_, Option<String>>("icon")?)?
+                        .map(IconSpec::Mana);
+                     let size = match btn.get::<_, Option<String>>("size")?.as_deref() {
+                        Some("medium") => Some(BtnSize::Medium),
+                        Some("small") => Some(BtnSize::Small),
+                        _ => None,
+                     };
                      let on_press = btn.get::<_, Option<Function<'js>>>("onPress")?;
                      let btn_id = NEXT_BTN.fetch_add(1, Ordering::Relaxed);
                      if let Some(func) = on_press {
@@ -1190,8 +1539,10 @@ fn open_page<'js>(
                      }
                      buttons.push(ModalButton {
                         label,
+                        icon,
+                        size,
                         danger,
-                        primary: false,
+                        primary,
                         on_press: Arc::new(move || invoke_page_button(btn_id, None)),
                      });
                   }
@@ -1219,29 +1570,649 @@ fn open_page<'js>(
                   text,
                });
             },
+            "notice" => {
+               sections.push(ModalSection::Notice {
+                  title:  sec_title.unwrap_or_default(),
+                  text:   sec.get::<_, Option<String>>("text")?.unwrap_or_default(),
+                  danger: sec.get::<_, Option<bool>>("danger")?.unwrap_or(false),
+               });
+            },
+            "switch" => {
+               let at = sections.len();
+               let born = control_identity(ctx, owner, at, ControlKind::Toggle);
+               if let Some(func) = sec.get::<_, Option<Function<'js>>>("onToggle")? {
+                  new_controls.push((at, ControlKind::Toggle, func, born));
+               }
+               sections.push(ModalSection::Switch {
+                  id:          format!("sunbird-page-{owner}-{at}"),
+                  label:       sec_title.unwrap_or_default(),
+                  description: sec.get::<_, Option<String>>("description")?,
+                  checked:     sec.get::<_, Option<bool>>("value")?.unwrap_or(false),
+                  on_toggle:   Arc::new(move |on| {
+                     invoke_page_control(owner, at, born, Control::Toggled(on));
+                  }),
+               });
+            },
+            "field" => {
+               let at = sections.len();
+               let born = control_identity(ctx, owner, at, ControlKind::Text);
+               if let Some(func) = sec.get::<_, Option<Function<'js>>>("onInput")? {
+                  new_controls.push((at, ControlKind::Text, func, born));
+               }
+               sections.push(ModalSection::Field {
+                  id:          format!("sunbird-page-{owner}-{at}"),
+                  label:       sec_title.unwrap_or_default(),
+                  description: sec.get::<_, Option<String>>("description")?,
+                  initial:     sec.get::<_, Option<String>>("value")?.unwrap_or_default(),
+                  multiline:   sec.get::<_, Option<bool>>("multiline")?.unwrap_or(false),
+                  on_change:   Arc::new(move |text| {
+                     invoke_page_control(owner, at, born, Control::Typed(text));
+                  }),
+               });
+            },
+            "select" => {
+               let at = sections.len();
+               let born = control_identity(ctx, owner, at, ControlKind::Pick);
+               if let Some(func) = sec.get::<_, Option<Function<'js>>>("onChange")? {
+                  new_controls.push((at, ControlKind::Pick, func, born));
+               }
+               let id = format!("sunbird-page-{owner}-{at}");
+               let picked = sec.get::<_, Option<String>>("value")?;
+               // What the picker reads: the chosen option, or the first where
+               // the plugin named none of them.
+               let mut shown = None;
+               let options = sec
+                  .get::<_, Option<Vec<Value<'js>>>>("options")?
+                  .unwrap_or_default()
+                  .into_iter()
+                  .filter_map(|option| {
+                     let (label, value) = if let Some(text) = option.as_string() {
+                        let text = text.to_string().ok()?;
+                        (text.clone(), text)
+                     } else {
+                        let option = option.as_object()?;
+                        let value = option.get::<_, Option<String>>("value").ok().flatten()?;
+                        let label = option
+                           .get::<_, Option<String>>("label")
+                           .ok()
+                           .flatten()
+                           .unwrap_or_else(|| value.clone());
+                        (label, value)
+                     };
+                     let chosen = picked.as_deref() == Some(value.as_str());
+                     if chosen || shown.is_none() {
+                        shown = Some(label.clone());
+                     }
+                     let press: modal::OnPress = Arc::new(move || {
+                        modal::close_page_select();
+                        invoke_page_control(owner, at, born, Control::Picked(value.clone()));
+                     });
+                     Some((label, chosen, press))
+                  })
+                  .collect();
+               // `open` is for the menu drawn where the build has no select of
+               // Discord's, which holds its own open.
+               sections.push(ModalSection::Select {
+                  id: id.clone(),
+                  label: sec_title.unwrap_or_default(),
+                  description: sec.get::<_, Option<String>>("description")?,
+                  chosen: shown.unwrap_or_default(),
+                  open: false,
+                  checks: false,
+                  toggle: Arc::new(move || modal::toggle_page_select(&id)),
+                  options,
+               });
+            },
+            "slider" | "range" => {
+               let Some(scale) = read_scale(&sec)? else {
+                  // Drawn wrong is worse than not drawn, so a scale no
+                  // track could draw gets no track and no handler.
+                  log::warn!(
+                     "[{plugin}] page track {}: min below max, a finite span and a step that \
+                      divides it",
+                     sections.len()
+                  );
+                  continue;
+               };
+               let readout = sec.get::<_, Option<String>>("readout")?;
+               let at = sections.len();
+               let on_slide = sec.get::<_, Option<Function<'js>>>("onSlide")?;
+               let snap: crate::slider::Snap = Arc::new(move |at| scale.snapped(at));
+               // Sunbird draws this track itself, so it follows the theme
+               // unless the plugin asks for the blue a hosted slider keeps.
+               let accent = match sec.get::<_, Option<String>>("accent")?.as_deref() {
+                  Some("discord") => TrackAccent::Discord,
+                  _ => TrackAccent::Theme,
+               };
+               // Which track this is, carried by what it draws and what it
+               // reports, so a redraw that replaces it neither draws from
+               // its drag nor hears it.
+               let shape = scale.shape(kind == "range");
+               let track = if kind == "range" {
+                  ControlKind::Range(shape)
+               } else {
+                  ControlKind::Slider(shape)
+               };
+               let born = control_identity(ctx, owner, at, track);
+               if kind == "slider" {
+                  let value = sec.get::<_, Option<f32>>("value")?.unwrap_or(scale.min);
+                  if !value.is_finite() {
+                     log::warn!("[{plugin}] page track {}: a value is a number", sections.len());
+                     continue;
+                  }
+                  sections.push(ModalSection::Slider {
+                     title:    sec_title,
+                     readout,
+                     value:    scale.to_fraction(value),
+                     accent,
+                     shape,
+                     snap,
+                     on_slide: Arc::new(move |low, _| {
+                        let low = scale.to_value(low);
+                        invoke_page_control(owner, at, born, Control::Slide(low, low, shape));
+                     }),
+                  });
+               } else {
+                  let low = sec.get::<_, Option<f32>>("low")?.unwrap_or(scale.min);
+                  let high = sec.get::<_, Option<f32>>("high")?.unwrap_or(scale.max);
+                  // The ends a wasm range is refused for: a low end above
+                  // the high one fills backwards, and the drag's own
+                  // constraint comes too late for the first frame. Equal
+                  // ends are a range opened closed, so they stand.
+                  if !low.is_finite() || !high.is_finite() || low > high {
+                     log::warn!(
+                        "[{plugin}] page range {}: a low end at or below the high one",
+                        sections.len()
+                     );
+                     continue;
+                  }
+                  sections.push(ModalSection::Range {
+                     title:    sec_title,
+                     readout,
+                     low:      scale.to_fraction(low),
+                     high:     scale.to_fraction(high),
+                     accent,
+                     shape,
+                     snap,
+                     on_slide: Arc::new(move |low, high| {
+                        let (low, high) = (scale.to_value(low), scale.to_value(high));
+                        invoke_page_control(owner, at, born, Control::Ranged(low, high, shape));
+                     }),
+                  });
+               }
+               // Staged once the section is drawn, since a track refused
+               // above leaves this place to the next section, whose own drag
+               // reports against the same key.
+               if let Some(func) = on_slide {
+                  new_controls.push((at, track, func, born));
+               }
+            },
             _ => {},
          }
+         // A kind nothing matched added no section, and then nothing of its
+         // frame is kept either.
+         new_frames.resize(sections.len(), frame);
       }
    }
 
+   Ok(sections)
+}
+
+/// The chrome options an object named, each one it left out still open, so a
+/// caller can fill those in from the panel after a plugin's getters have run.
+struct AskedChrome {
+   drag_anywhere: Option<bool>,
+   minimizable:   Option<bool>,
+   closable:      Option<bool>,
+   max_height:    Option<crate::floating_panels::Height>,
+   width:         Option<crate::floating_panels::Width>,
+   min_width:     Option<f32>,
+   max_width:     Option<f32>,
+}
+
+impl AskedChrome {
+   /// What the panel draws with: every option this asked for, `was` for the
+   /// rest.
+   fn merge(self, was: crate::floating_panels::Chrome) -> crate::floating_panels::Chrome {
+      crate::floating_panels::Chrome {
+         drag_anywhere: self.drag_anywhere.unwrap_or(was.drag_anywhere),
+         minimizable:   self.minimizable.unwrap_or(was.minimizable),
+         closable:      self.closable.unwrap_or(was.closable),
+         max_height:    self.max_height.unwrap_or(was.max_height),
+         width:         self.width.unwrap_or(was.width),
+         min_width:     self.min_width.or(was.min_width),
+         max_width:     self.max_width.or(was.max_width),
+      }
+   }
+}
+
+/// Reads the chrome options an object names, leaving the rest to
+/// `AskedChrome::merge`.
+#[expect(
+   clippy::cast_possible_truncation,
+   reason = "sizes in pixels, which GPUI takes as f32"
+)]
+fn asked_chrome(options: &Object<'_>) -> rquickjs::Result<AskedChrome> {
+   let drag = options.get::<_, Option<String>>("drag")?;
+   // The one string either size takes, so a typo is read as the number it
+   // is not and leaves the panel as it was.
+   let fits = |value: &Value<'_>| -> rquickjs::Result<bool> {
+      match value.as_string() {
+         Some(text) => Ok(text.to_string()? == "fit"),
+         None => Ok(false),
+      }
+   };
+   let width = match options.get::<_, Option<Value<'_>>>("width")? {
+      // "fit" is as wide as its widest row, a number is that many pixels.
+      Some(width) if fits(&width)? => Some(crate::floating_panels::Width::Fit),
+      Some(width) => width
+         .as_number()
+         .map(|px| crate::floating_panels::Width::Fixed(px as f32)),
+      None => None,
+   };
+   Ok(AskedChrome {
+      drag_anywhere: drag.map(|drag| drag == "panel"),
+      minimizable:   options.get::<_, Option<bool>>("minimizable")?,
+      closable:      options.get::<_, Option<bool>>("closable")?,
+      max_height:    match options.get::<_, Option<Value<'_>>>("maxHeight")? {
+         // "fit" is as tall as its sections, a number is that many pixels.
+         Some(height) if fits(&height)? => Some(crate::floating_panels::Height::Fit),
+         Some(height) => height
+            .as_number()
+            .map(|px| crate::floating_panels::Height::Fixed(px as f32)),
+         None => None,
+      },
+      width,
+      min_width:     options.get::<_, Option<f32>>("minWidth")?,
+      max_width:     options.get::<_, Option<f32>>("maxWidth")?,
+   })
+}
+
+/// Reads the options a panel's chrome is made of, leaving out what the
+/// object does not name as `was` had it.
+fn panel_chrome(
+   options: &Object<'_>,
+   was: crate::floating_panels::Chrome,
+) -> rquickjs::Result<crate::floating_panels::Chrome> {
+   Ok(asked_chrome(options)?.merge(was))
+}
+
+/// What a panel opens with before its options are read.
+const PANEL_DEFAULTS: crate::floating_panels::Chrome = crate::floating_panels::Chrome {
+   drag_anywhere: false,
+   minimizable:   true,
+   closable:      true,
+   max_height:    crate::floating_panels::Height::Default,
+   width:         crate::floating_panels::Width::Default,
+   min_width:     None,
+   max_width:     None,
+};
+
+/// `phoenix.ui.showFloatingPanel`: a floating panel over Discord's window, drawn from
+/// the same sections as `openPage` and dragged by its header.
+fn open_floating_panel<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Object<'js>> {
+   // One counter with the pages, so a panel and a page of the same plugin
+   // never answer to the same id.
+   let panel_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
+   let title = options
+      .get::<_, Option<String>>("title")?
+      .unwrap_or_else(|| "Sunbird".to_owned());
+   // A promise job of an unloaded plugin can still get here, and nothing
+   // would close the panel it drew. Its handle answers as a closed panel's,
+   // and so does a build that cannot draw a card: the API is always there,
+   // and nothing is registered for a panel no overlay would show.
+   if granted(ctx, plugin).is_none() || !crate::floating_panels::supported() {
+      return panel_handle(ctx, panel_id, plugin, title);
+   }
+   let at = (
+      options.get::<_, Option<f32>>("x")?.unwrap_or(24.0),
+      options.get::<_, Option<f32>>("y")?.unwrap_or(80.0),
+   );
+   let minimized = options.get::<_, Option<bool>>("minimized")?.unwrap_or(false);
+   let mut header_presses = Vec::new();
+   let header_rev = NEXT_HEADER.fetch_add(1, Ordering::Relaxed);
+   let look = crate::floating_panels::Look {
+      at,
+      minimized,
+      chrome: panel_chrome(options, PANEL_DEFAULTS)?,
+      header: panel_header(ctx, plugin, options, panel_id, &mut header_presses, header_rev)?,
+      // A JS panel's `onClose` is kept with its other handlers instead.
+      on_close: None,
+   };
+   let handlers = PanelHandlers {
+      plugin:      plugin.to_owned(),
+      on_close:    options.get::<_, Option<Function<'js>>>("onClose")?,
+      on_move:     options.get::<_, Option<Function<'js>>>("onMove")?,
+      on_minimize: options.get::<_, Option<Function<'js>>>("onMinimize")?,
+   };
+   let mut new_buttons = Vec::new();
+   let mut new_controls = Vec::new();
+   let mut frames = Vec::new();
+   let sections = page_sections(
+      ctx,
+      plugin,
+      options,
+      panel_id,
+      &mut new_buttons,
+      &mut new_controls,
+      &mut frames,
+   )?;
+   // After the last read that could throw: a panel that never opened has no
+   // handle to take its callbacks off again.
+   register_header(ctx, panel_id, plugin, header_presses, header_rev);
+   register_sections(ctx, panel_id, plugin, new_buttons, new_controls);
    if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-      let mut map = registry.page_buttons.borrow_mut();
-      for (btn_id, func) in new_buttons {
-         map.insert(btn_id, (page_id, plugin.to_owned(), func));
-      }
+      registry
+         .floating_panels
+         .borrow_mut()
+         .insert(panel_id, handlers);
    }
+   crate::floating_panels::open(
+      panel_id,
+      plugin,
+      PageModalSpec {
+         title: title.clone(),
+         sections,
+         frames,
+      },
+      look,
+   );
+   panel_handle(ctx, panel_id, plugin, title)
+}
 
-   let modal_id = modal::open_page(PageModalSpec { title, sections });
+/// What a panel handle's `update` does: everything the plugin passes is read
+/// before anything the panel draws is replaced, so a getter that throws or
+/// closes the panel leaves it as it was drawn.
+fn update_panel<'js>(
+   ctx: &Ctx<'js>,
+   panel_id: u64,
+   plugin: &str,
+   opened_with: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<bool> {
+   // Before anything is registered: a refresh of a panel that closed would
+   // leave its handlers behind until its plugin unloads.
+   if !crate::floating_panels::holds(panel_id) {
+      return Ok(false);
+   }
+   // Read here and applied below: what this call named is what it changes,
+   // and what it left out comes from the panel as it stands after the
+   // plugin's own getters, so an update one of them made is not undone.
+   let asked_title = options.get::<_, Option<String>>("title")?;
+   let asked = asked_chrome(options)?;
+   let mut new_buttons = Vec::new();
+   let mut new_controls = Vec::new();
+   let mut frames = Vec::new();
+   let sections = page_sections(
+      ctx,
+      plugin,
+      options,
+      panel_id,
+      &mut new_buttons,
+      &mut new_controls,
+      &mut frames,
+   )?;
+   // A getter of the plugin's can close the panel on the way through, and
+   // callbacks registered for a closed panel would stay until it unloads.
+   let Some(was) = crate::floating_panels::chrome(panel_id) else {
+      return Ok(false);
+   };
+   // The title it draws now, not the one it opened with: an update that
+   // leaves the title out keeps whatever the last one set.
+   let title = asked_title
+      .or_else(|| crate::floating_panels::title(panel_id))
+      .unwrap_or_else(|| opened_with.to_owned());
+   register_sections(ctx, panel_id, plugin, new_buttons, new_controls);
+   crate::floating_panels::set_chrome(panel_id, asked.merge(was));
+   let drawn = crate::floating_panels::update(panel_id, PageModalSpec {
+      title,
+      sections,
+      frames,
+   });
+   if !drawn {
+      // Closed on the drawing thread between the check above and this
+      // handover, after its own close cleared what it held, so these are
+      // taken back here rather than left for the unload, through this call's
+      // own context since the engine is held while a plugin runs. `onClose`
+      // stays: the close that just happened reports it.
+      drop_page_callbacks(ctx, panel_id);
+   }
+   Ok(drawn)
+}
+
+/// What a panel handle's `setHeader` does: the items alone, so feeding a
+/// badge a new number costs the plugin nothing but the row it draws.
+/// Without them, or with an explicit null, the header goes away.
+fn set_panel_header<'js>(
+   ctx: &Ctx<'js>,
+   panel_id: u64,
+   plugin: &str,
+   items: Opt<Value<'js>>,
+) -> rquickjs::Result<bool> {
+   if !crate::floating_panels::holds(panel_id) {
+      return Ok(false);
+   }
+   let mut presses = Vec::new();
+   let header_rev = NEXT_HEADER.fetch_add(1, Ordering::Relaxed);
+   // An `Opt<Array>` would have thrown on a null or an undefined: it skips
+   // the conversion only for an argument that is not there at all.
+   let given = items
+      .0
+      .filter(|items| !items.is_null() && !items.is_undefined());
+   let header = match given {
+      Some(items) => {
+         let Some(items) = items.as_array() else {
+            return Err(Exception::throw_type(
+               ctx,
+               "setHeader takes an array of header items, or nothing to clear it",
+            ));
+         };
+         header_items(ctx, plugin, items, panel_id, &mut presses, header_rev)?
+      },
+      None => None,
+   };
+   // As above: a getter can close the panel while its items are read.
+   if !crate::floating_panels::holds(panel_id) {
+      return Ok(false);
+   }
+   register_header(ctx, panel_id, plugin, presses, header_rev);
+   let drawn = crate::floating_panels::set_header(panel_id, header);
+   if !drawn {
+      // The row never reached a panel that is already closed, so an empty
+      // header takes its presses back off.
+      register_header(ctx, panel_id, plugin, Vec::new(), header_rev);
+   }
+   Ok(drawn)
+}
+
+/// The `FloatingPanelHandle` a plugin holds: everything it can do to the
+/// panel it just opened.
+fn panel_handle<'js>(
+   ctx: &Ctx<'js>,
+   panel_id: u64,
+   plugin: &str,
+   title: String,
+) -> rquickjs::Result<Object<'js>> {
+   let obj = Object::new(ctx.clone())?;
+   obj.set("id", panel_id)?;
+   let owner = plugin.to_owned();
+   let kept = title;
+   obj.set(
+      "update",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         update_panel(&ctx, panel_id, &owner, &kept, &options)
+      })?,
+   )?;
+   let header_owner = plugin.to_owned();
+   obj.set(
+      "setHeader",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, items: Opt<Value<'js>>| {
+         set_panel_header(&ctx, panel_id, &header_owner, items)
+      })?,
+   )?;
+   obj.set(
+      "move",
+      Function::new(ctx.clone(), move |x: f32, y: f32| {
+         crate::floating_panels::move_to(panel_id, (x, y))
+      })?,
+   )?;
+   obj.set(
+      "minimize",
+      Function::new(ctx.clone(), move |on: bool| {
+         crate::floating_panels::set_minimized(panel_id, on)
+      })?,
+   )?;
+   obj.set(
+      "close",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+         let closed = crate::floating_panels::close(panel_id);
+         forget_floating_panel(&ctx, panel_id);
+         closed
+      })?,
+   )?;
+   Ok(obj)
+}
+
+/// Drops a panel's button callbacks and its handlers, whoever closed it.
+fn forget_floating_panel<'js>(ctx: &Ctx<'js>, panel_id: u64) -> Option<PanelHandlers<'js>> {
+   let registry = ctx.userdata::<Desktop<'js>>()?;
+   registry
+      .page_buttons
+      .borrow_mut()
+      .retain(|_, (pid, ..)| *pid != panel_id);
+   registry
+      .page_controls
+      .borrow_mut()
+      .retain(|(pid, _), _| *pid != panel_id);
+   registry
+      .panel_headers
+      .borrow_mut()
+      .retain(|(pid, _), _| *pid != panel_id);
+   // The borrow of the userdata ends with this function, so a callback is
+   // taken out rather than called under it.
+   registry.floating_panels.borrow_mut().remove(&panel_id)
+}
+
+/// Runs a panel's `onClose` after the close cross was pressed.
+pub fn closed_floating_panel(panel_id: u64) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      let Some(handlers) = forget_floating_panel(&ctx, panel_id) else {
+         return;
+      };
+      let Some(on_close) = handlers.on_close else {
+         return;
+      };
+      if let Err(err) = on_close.call::<_, Value<'_>>(()).catch(&ctx) {
+         log::error!("[{}] showFloatingPanel onClose: {err}", handlers.plugin);
+      }
+   });
+}
+
+/// Runs a panel's `onMove` once a drag of it ends, so a plugin can remember
+/// where its panel was left.
+pub fn moved_floating_panel(panel_id: u64, x: f32, y: f32) {
+   call_panel_handler(panel_id, PanelReport::Moved(x, y));
+}
+
+/// Runs a panel's `onMinimize` after its own control collapsed or reopened
+/// it. A plugin that collapses one itself already knows.
+pub fn minimized_floating_panel(panel_id: u64, minimized: bool) {
+   call_panel_handler(panel_id, PanelReport::Minimized(minimized));
+}
+
+/// What a panel's own controls did to it.
+#[derive(Clone, Copy)]
+enum PanelReport {
+   Moved(f32, f32),
+   Minimized(bool),
+}
+
+/// Runs the handler a report belongs to, which stays registered either way.
+fn call_panel_handler(panel_id: u64, report: PanelReport) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      let Some((plugin, handler)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         let map = registry.floating_panels.borrow();
+         let found = map.get(&panel_id)?;
+         let handler = match report {
+            PanelReport::Moved(..) => found.on_move.clone(),
+            PanelReport::Minimized(_) => found.on_minimize.clone(),
+         };
+         Some((found.plugin.clone(), handler?))
+      }) else {
+         return;
+      };
+      let (which, called) = match report {
+         PanelReport::Moved(x, y) => ("onMove", handler.call::<_, Value<'_>>((x, y))),
+         PanelReport::Minimized(on) => ("onMinimize", handler.call::<_, Value<'_>>((on,))),
+      };
+      if let Err(err) = called.catch(&ctx) {
+         log::error!("[{plugin}] showFloatingPanel {which}: {err}");
+      }
+   });
+}
+
+fn open_page<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Object<'js>> {
+   let page_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
+   let title = options
+      .get::<_, Option<String>>("title")?
+      .unwrap_or_else(|| "Sunbird".to_owned());
+   let mut new_buttons = Vec::new();
+   let mut new_controls = Vec::new();
+   let mut frames = Vec::new();
+   let sections = page_sections(
+      ctx,
+      plugin,
+      options,
+      page_id,
+      &mut new_buttons,
+      &mut new_controls,
+      &mut frames,
+   )?;
+   register_sections(ctx, page_id, plugin, new_buttons, new_controls);
+
+   // Its text boxes and its handlers go whichever way it closes: the user's
+   // own cross reports here, the handle's `close` below does it itself. A
+   // page's sections are keyed by the id this plugin's page counter gave,
+   // and a JS page draws no wasm nodes.
+   let dismissed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+      modal::recycle_page_later(Some(page_id), &[]);
+      forget_page_callbacks(page_id);
+   });
+   let modal_id = modal::open_page_closing(
+      PageModalSpec {
+         title,
+         sections,
+         frames,
+      },
+      Some(dismissed),
+   );
    let obj = Object::new(ctx.clone())?;
    obj.set(
       "close",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-         modal::close_page(modal_id);
-         if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-            registry
-               .page_buttons
-               .borrow_mut()
-               .retain(|_, (pid, ..)| *pid != page_id);
+         // However the page ended, its handlers go: a page another one
+         // replaced took its dismissal with it, so nothing else would ever
+         // drop them, and one the user dismissed left these with nothing to
+         // find.
+         drop_page_callbacks(&ctx, page_id);
+         // Its text boxes only go back on the free list when this close is
+         // what ended the page, since a page that is still drawn reads them.
+         if modal::close_page(modal_id) {
+            modal::recycle_page_later(Some(page_id), &[]);
          }
       })?,
    )?;
@@ -1395,6 +2366,7 @@ fn present_tab<'js>(
    let spec = PageModalSpec {
       title: tab.title.clone(),
       sections,
+      frames: Vec::new(),
    };
 
    let previous = tab.shown.borrow().clone();
@@ -1433,6 +2405,8 @@ fn page_button<'js>(
    buttons.push((btn_id, func));
    ModalButton {
       label,
+      icon: None,
+      size: None,
       danger,
       primary: false,
       on_press: Arc::new(move || invoke_page_button(btn_id, None)),
@@ -1556,6 +2530,8 @@ fn profile_sections<'js>(
                title:   None,
                buttons: vec![ModalButton {
                   label,
+                  icon: None,
+                  size: None,
                   danger: false,
                   primary: false,
                   on_press: Arc::new(move || {
@@ -2680,6 +3656,14 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   let panel_owner = plugin.to_owned();
+   ui.set(
+      "showFloatingPanel",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         open_floating_panel(&ctx, &panel_owner, &options)
+      })?,
+   )?;
+
    let tab_owner = plugin.to_owned();
    ui.set(
       "addProfileTab",
@@ -3134,4 +4118,33 @@ pub fn on_send<'js>(
             .retain(|(existing, ..)| *existing != id);
       }
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::Scale;
+
+   /// Where a drag draws a thumb has to report the value that put it there,
+   /// or the thumb moves without the value under it changing.
+   #[test]
+   fn a_drawn_thumb_reports_the_value_it_was_drawn_from() {
+      let scale = |min: f32, max: f32, step: f32| Scale { min, max, step };
+      for scale in [
+         scale(0.0, 100.0, 1.0),
+         scale(50.0, 200.0, 25.0),
+         scale(-1.0, 1.0, 0.25),
+         scale(0.0, 7.0, 3.0),
+         scale(0.0, 100.0, 0.0),
+      ] {
+         for tick in 0..=40u8 {
+            let fraction = f32::from(tick) / 40.0;
+            let drawn = scale.snapped(fraction);
+            assert!(
+               (scale.to_value(drawn) - scale.to_value(fraction)).abs() < 1.0e-4,
+               "{fraction} drawn at {drawn}, which reports {}",
+               scale.to_value(drawn)
+            );
+         }
+      }
+   }
 }
