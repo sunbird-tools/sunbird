@@ -1042,8 +1042,9 @@ declare namespace Phoenix {
     /// while a gateway hook runs, and throws elsewhere. Returns whether the handler accepted it.
     dispatch<P>(sig: Sig<P>, payload: Partial<P>): boolean;
     /// Like `dispatch`, for use outside a gateway hook. The payload reaches the client's handler
-    /// just before the next gateway event it handles, usually well under a second later, once for
-    /// each signed-in account.
+    /// once for each signed-in account. Desktop hands it to the open gateways right away; on
+    /// mobile, before a gateway is open, or where Desktop can't inject frames, it runs just before
+    /// the next gateway event the client handles.
     enqueue<P>(sig: Sig<P>, payload: Partial<P>): void;
     /// Present with `messages`.
     readonly messages: Messages;
