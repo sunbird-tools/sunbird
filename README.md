@@ -55,7 +55,7 @@ On mobile, remove the Sunbird app as you would any other app.
 
 Plugins are how Sunbird changes Discord. Bundled plugins are Rust compiled to WebAssembly against `sunbird-sdk`, and custom plugins can also be JavaScript bundles that Sunbird runs in QuickJS with a typed `phoenix` object. A plugin can watch or change events as Discord handles them, add UI inside Discord, keep its own settings and data, and, only with permission, talk to Discord or the web.
 
-Manage plugins in Settings → Sunbird. You can turn a plugin on or off, open its page to change settings and see what it can reach, edit its code, apply updates, or uninstall it. The catalog installs bundled plugins from [assets.sunbird.tools](https://assets.sunbird.tools/). You can also install a plugin from a local `.js` or `.wasm` file, or an HTTPS link to one, including a GitHub file or a gist. TypeScript sources need to be bundled to JavaScript first.
+Manage plugins in Settings → Sunbird. You can turn a plugin on or off, open its page to change settings and see what it can reach, edit its code, apply updates, or uninstall it. The catalog installs bundled plugins from [assets.sunbird.tools](https://assets.sunbird.tools/). You can also install a plugin from a local `.js` or `.wasm` file, or an HTTPS link to one, including a GitHub file or a gist (gists support JavaScript plugins only). TypeScript sources need to be bundled to JavaScript first.
 
 The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins into WebAssembly with `plugin-pack` ([`web/tools/bundle-plugins.ts`](web/tools/bundle-plugins.ts) drives the build) and publishes them to the same site, so installed copies can update in place.
 
@@ -222,11 +222,17 @@ A few notes from the type file are worth knowing before you start:
 The plugins in this repository are Rust crates in the [`plugins/`](plugins/) workspace, each compiled to a WebAssembly component against [`sunbird-sdk`](crates/sdk). The SDK is a plugin's one dependency: it re-exports the `wit-bindgen` bindings for the `sunbird:plugin` interface in [`wit/`](wit/), so a plugin's component imports exactly the grants it declares. A plugin is one `impl Plugin` behind `#[sunbird_sdk::plugin(..)]`. The attribute carries the manifest — `description`, `version`, `author`, and the optional `platform`, `enabled`, `warning`, `unlisted`, `restart` and `min_sunbird` — plus `grants`, `tags` (the enum its handlers receive) and `settings` (a `#[derive(Settings)]` struct that becomes the plugin's settings page). Only the handlers the `impl` defines are exported.
 
 ```rust
+use std::cell::RefCell;
+
 use sunbird::plugin::{
    entities::Message,
    types::Icon,
-   ui::{Choice, MessageAction, add_message_action, insert_composer},
+   ui::{Action, Choice, MessageAction, add_message_action, insert_composer},
 };
+
+thread_local! {
+   static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+}
 
 struct CopyId;
 
@@ -237,7 +243,7 @@ struct CopyId;
 )]
 impl Plugin for CopyId {
    async fn init() -> Result<(), String> {
-      add_message_action(0, &MessageAction {
+      let action = add_message_action(0, &MessageAction {
          row: Choice {
             label: "Copy id to chat".to_owned(),
             icon: Some(Icon::Mana("Id".to_owned())),
@@ -248,6 +254,7 @@ impl Plugin for CopyId {
          children: Vec::new(),
       })
       .map_err(|err| err.name())?;
+      ACTION.set(Some(action));
       Ok(())
    }
 
@@ -261,7 +268,7 @@ impl Plugin for CopyId {
 
 Start from [`plugins/example`](plugins/example/src/lib.rs) for a tour of the API — settings, UI, gateway rewrites and slash commands — or read a small one like [`quick-delete`](plugins/quick-delete/src/lib.rs). Settings are a struct deriving `sunbird_sdk::Settings`, with `#[setting(key = "..", title = "..", description = "..", default = ..)]` on each field; `bool` fields are switches, `String` fields text, `f64` fields numbers, and a `#[derive(Choice)]` enum a select. `storage::get` and `storage::set` keep per-plugin JSON, and `log::write` writes to the Console in Sunbird Settings.
 
-A new plugin is a `plugins/<name>/` crate with a `Cargo.toml` and `src/lib.rs`, added to the members of [`plugins/Cargo.toml`](plugins/Cargo.toml). Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to build one plugin for testing; it needs the nightly toolchain and `wasm-opt` from binaryen that `plugins/rust-toolchain.toml` pins. On Windows, with the local debug shell enabled for the target client, `.\scripts\dev.ps1 -HotReload my-plugin` bundles it and reloads it through that shell. Leave that shell off outside development, because it can run code with your Discord session. For tests, `nu scripts/test-plugins.nu --linux <discord-phoenix> my_plugin` runs a plugin's `crates/plugin-harness` scenarios against a Discord build; see [CONTRIBUTING.md](CONTRIBUTING.md).
+A new plugin is a `plugins/<name>/` crate with a `Cargo.toml` and `src/lib.rs`, added to the members of [`plugins/Cargo.toml`](plugins/Cargo.toml). Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to build one plugin for testing; it needs the nightly toolchain that `plugins/rust-toolchain.toml` pins and `wasm-opt` from Binaryen (install it separately or set `WASM_OPT` to its path). On Windows, with the local debug shell enabled for the target client, `.\scripts\dev.ps1 -HotReload my-plugin` bundles it and reloads it through that shell. Leave that shell off outside development, because it can run code with your Discord session. For tests, `nu scripts/test-plugins.nu --linux <discord-phoenix> my_plugin` runs a plugin's `crates/plugin-harness` scenarios against a Discord build; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), and `gateway_send` for the frames the client sends. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
 
