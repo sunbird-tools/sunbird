@@ -53,6 +53,7 @@ use crate::{
       Hook,
       InEffect,
       guard,
+      inspecting,
       lays_out,
       path::{
          self,
@@ -61,6 +62,7 @@ use crate::{
          Frame,
          Stack,
       },
+      seen,
       sheet,
       tint,
    },
@@ -286,12 +288,32 @@ impl Drop for Leave {
 /// `call` is Discord's, of a `Div`'s layout.
 unsafe fn enter(call: &Call) -> Leave {
    let mut leave = Leave::default();
-   if adding() || sheet(lays_out).is_none() {
+   let inspecting = inspecting();
+   let styling = sheet(lays_out).is_some();
+   if adding() || !(inspecting || styling) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
    // SAFETY: the closure whose first word is the `Div` being laid out.
    let div = if env == 0 { ptr::null_mut() } else { unsafe { *(env as *const *mut u8) } };
+   // SAFETY: Discord's live window and the `Div` it is laying out.
+   let lit = inspecting && unsafe { inspect(window, div) };
+   if styling {
+      // SAFETY: as above.
+      unsafe { lay_out(&mut leave, window, div) };
+   }
+   if lit && let Some(found) = FOUND.get() {
+      // SAFETY: the live `Div` being laid out, after the rules wrote it.
+      unsafe { paint_over(found, div) };
+   }
+   leave
+}
+
+/// Gives the `Div` a frame and writes its rules, as [`enter`] says.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
    leave.depth = FRAMES
       .try_with(|frames| {
          let mut frames = frames.try_borrow_mut().ok()?;
@@ -316,7 +338,7 @@ unsafe fn enter(call: &Call) -> Leave {
       .ok()
       .flatten();
    let Some(depth) = leave.depth else {
-      return leave;
+      return;
    };
    if depth == 0 {
       let _ = WINDOW.try_with(|cell| cell.set(window));
@@ -327,7 +349,77 @@ unsafe fn enter(call: &Call) -> Leave {
       // SAFETY: Discord's live window and the `Div` being laid out.
       unsafe { style(found, window, div, depth) };
    }
-   leave
+}
+
+/// Counts the ID path of `div`, if it has an ID, for the debug shell, and
+/// whether it is the path painted over.
+///
+/// # Safety
+/// `window` is the live window laying out `div`, which is null or live.
+unsafe fn inspect(window: usize, div: *mut u8) -> bool {
+   let Some(found) = FOUND.get() else {
+      return false;
+   };
+   if div.is_null() {
+      return false;
+   }
+   // SAFETY: as `style` reads them, from the `Div` being laid out.
+   let has_id = unsafe {
+      let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+      !interactivity.is_null() && *interactivity.add(found.layout.element_id) != NO_ID
+   };
+   if !has_id {
+      return false;
+   }
+   // SAFETY: the caller's live window, whose ID stack ends in the `Div`'s.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return false;
+   };
+   if stack.len().checked_sub(1).and_then(|last| stack.name(last)).is_none() {
+      return false;
+   }
+   let mut path = [&[][..]; DEEPEST];
+   let mut len = 0;
+   for name in stack.names(0) {
+      let Some(slot) = path.get_mut(len) else {
+         return false;
+      };
+      *slot = name;
+      len += 1;
+   }
+   seen(&path[..len])
+}
+
+/// What the debug shell paints over a container it shows.
+const PAINT_OVER: [Prop; 6] = {
+   let red = phoenix_themes::Color { r: 0xff, g: 0x40, b: 0x40, a: 0xff };
+   let width = Len::Dpx(2.0);
+   [
+      Prop::Background(phoenix_themes::Color { a: 0x40, ..red }),
+      Prop::BorderColor(red),
+      Prop::Edge(Edges::BorderWidth, 0, width),
+      Prop::Edge(Edges::BorderWidth, 1, width),
+      Prop::Edge(Edges::BorderWidth, 2, width),
+      Prop::Edge(Edges::BorderWidth, 3, width),
+   ]
+};
+
+/// Paints the debug shell's highlight into `div`'s base style.
+///
+/// # Safety
+/// `div` is the live `Div` being laid out.
+unsafe fn paint_over(found: &Found, div: *mut u8) {
+   // SAFETY: as `style` reads it, the base style box of the `Div`.
+   let boxed = unsafe {
+      let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+      if interactivity.is_null() {
+         return;
+      }
+      Boxed::open(interactivity.add(found.styles.style).cast::<*mut u8>().read_unaligned(), found)
+   };
+   if let Some(boxed) = boxed {
+      write(&boxed.style, boxed.under, PAINT_OVER.iter());
+   }
 }
 
 /// Child `index`'s place among the `count` of a container, `added` a
@@ -647,6 +739,11 @@ fn write_box(
             at.gap.iter().for_each(|&field| word(field, encoded));
          }
       },
+      Prop::AxisGap(axis, len) => {
+         if let Some(encoded) = definite_word(*len) {
+            word(at.gap[usize::from(*axis == Axis::Height)], encoded);
+         }
+      },
       Prop::Size(sizes, axis, len) => {
          let fields = match sizes {
             Sizes::Size => at.sizes[0],
@@ -696,17 +793,26 @@ fn write<'a>(style: &Style, under: Option<[f32; 4]>, props: impl IntoIterator<It
                Flex::AlignItems => at.align_items,
                Flex::AlignSelf => at.align_self,
                Flex::JustifyContent => at.justify_content,
+               Flex::Wrap => at.flex_wrap,
             };
             style.set(field, *keyword);
          },
+         Prop::FlexGrow(grow) => {
+            if let Some(field) = at.flex_grow {
+               style.float(field, *grow);
+            }
+         },
+         Prop::FlexShrink(shrink) => style.float(at.flex_shrink, *shrink),
          Prop::Overflow(overflow) => {
-            let value = match overflow {
-               Overflow::Visible => 0,
-               Overflow::Clip => 1,
-               Overflow::Hidden => 2,
+            style.set(at.overflow_x, overflow_byte(*overflow));
+            style.set(at.overflow_y, overflow_byte(*overflow));
+         },
+         Prop::AxisOverflow(axis, overflow) => {
+            let field = match axis {
+               Axis::Width => at.overflow_x,
+               Axis::Height => at.overflow_y,
             };
-            style.set(at.overflow_x, value);
-            style.set(at.overflow_y, value);
+            style.set(field, overflow_byte(*overflow));
          },
          // Only an added element's style, which is fresh, takes a font: a
          // family written over one Discord set would leak it.
@@ -731,6 +837,15 @@ fn write<'a>(style: &Style, under: Option<[f32; 4]>, props: impl IntoIterator<It
          },
          _ => {},
       }
+   }
+}
+
+/// GPUI's `Overflow`, as a byte.
+const fn overflow_byte(overflow: Overflow) -> u8 {
+   match overflow {
+      Overflow::Visible => 0,
+      Overflow::Clip => 1,
+      Overflow::Hidden => 2,
    }
 }
 
@@ -961,6 +1076,7 @@ mod tests {
          underline:       None,
          strikethrough:   None,
          flex_shrink:     ELSEWHERE,
+         flex_grow:       None,
          opacity:         ELSEWHERE,
          border_color:    ELSEWHERE,
          overflow_x:      ELSEWHERE,

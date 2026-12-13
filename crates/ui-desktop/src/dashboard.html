@@ -50,7 +50,7 @@
     display: flex;
     align-items: center;
     gap: 14px;
-    height: 44px;
+    height: 52px;
     padding: 0 14px;
     background: var(--bar);
     border-bottom: 1px solid var(--line);
@@ -62,18 +62,18 @@
 
   /* Segmented controls: the panel tabs, log levels and detail tabs. */
   .levels { display: flex; padding: 2px; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; }
-  .levels button { border: 0; border-radius: 5px; background: transparent; padding: 3px 10px; color: var(--muted); }
+  .levels button { border: 0; border-radius: 5px; background: transparent; padding: 5px 12px; color: var(--muted); }
   .levels button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
-  #tabs button { padding: 4px 14px; font-weight: 500; }
+  #tabs button { padding: 6px 16px; font-weight: 500; }
 
   button {
     font: inherit;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--soft);
     background: var(--raised);
     border: 1px solid var(--line-strong);
     border-radius: 6px;
-    padding: 4px 10px;
+    padding: 6px 14px;
     cursor: pointer;
   }
   button:hover { color: var(--text); border-color: #3a3c43; }
@@ -82,16 +82,16 @@
   button:focus-visible, input:focus-visible, textarea:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   input[type="search"] {
     font: inherit;
-    font-size: 12px;
+    font-size: 13px;
     width: 220px;
     color: var(--text);
     background: var(--bg);
     border: 1px solid var(--line-strong);
     border-radius: 6px;
-    padding: 4px 9px;
+    padding: 6px 10px;
   }
   input[type="search"]::placeholder { color: var(--faint); }
-  label.follow { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
+  label.follow { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; user-select: none; }
   label.follow input { accent-color: var(--accent); margin: 0; }
   .tools { display: flex; align-items: center; gap: 10px; }
   .hidden { display: none !important; }
@@ -238,6 +238,18 @@
   .took.slow .bar i { background: #e9b64999; }
   .took.very-slow span { color: var(--red); }
   .took.very-slow .bar i { background: #ff7b7b99; }
+  /* Elements */
+  #elements { flex: 1; min-height: 0; overflow: auto; padding: 6px 0; font: 13px/1.5 var(--mono); }
+  .node { display: flex; align-items: center; gap: 8px; padding: 3px 14px 3px 0; cursor: pointer; border-left: 3px solid transparent; }
+  .node:hover { background: var(--hover); }
+  .node.lit { background: #ff404026; border-left-color: var(--red); }
+  .node .caret { width: 26px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--faint); flex: none; }
+  .node .caret:hover { color: var(--text); }
+  .node .name { color: var(--blue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node .times { color: var(--faint); font-size: 12px; flex: none; }
+  .node .copy { margin-left: auto; flex: none; opacity: 0; padding: 3px 10px; }
+  .node:hover .copy, .node .copy:focus-visible { opacity: 1; }
+  #el-record[aria-pressed="true"] { color: var(--red); border-color: #ff7b7b66; }
   .empty { color: var(--faint); padding: 28px 14px; margin: 0; text-align: center; }
 
   #detail {
@@ -361,6 +373,7 @@
   <div class="levels" id="tabs" role="group" aria-label="Panels">
     <button data-tab="console" aria-pressed="true">Console</button>
     <button data-tab="network" aria-pressed="false">Network</button>
+    <button data-tab="elements" aria-pressed="false">Elements</button>
   </div>
   <div class="status" id="status">Connected</div>
   <div class="spacer"></div>
@@ -382,7 +395,20 @@
     <input type="search" id="net-filter" placeholder="Filter, -term hides" aria-label="Filter requests, a leading minus hides matches" />
     <button id="net-clear" class="ghost" title="Clear the list">Clear</button>
   </div>
+  <div class="tools hidden" data-for="elements">
+    <span id="el-note" role="status"></span>
+    <span id="el-count" class="status"></span>
+    <input type="search" id="el-filter" placeholder="Filter IDs" aria-label="Filter element IDs" />
+    <button id="el-expand" class="ghost" title="Open or close every branch">Expand all</button>
+    <button id="el-unlight" class="ghost hidden" title="Stop painting over the selected element">Clear highlight</button>
+    <button id="el-reset" class="ghost" title="Forget what the recording saw">Reset</button>
+    <button id="el-record" aria-pressed="false" title="Record the IDs of the containers Discord lays out">Record</button>
+  </div>
 </header>
+<main id="elements" class="hidden" data-for="elements" role="tree" aria-label="Element IDs">
+  <div id="el-tree"></div>
+  <p class="empty" id="el-empty"></p>
+</main>
 <div id="console" data-for="console" role="log" aria-live="polite"></div>
 <main id="network" class="hidden" data-for="network">
   <div id="requests">
@@ -857,7 +883,7 @@ let menuEntry = null;
 let noteTimer = null;
 
 function showTab(name) {
-  tab = name === 'network' ? 'network' : 'console';
+  tab = ['network', 'elements'].includes(name) ? name : 'console';
   for (const button of document.querySelectorAll('#tabs button')) {
     button.setAttribute('aria-pressed', String(button.dataset.tab === tab));
   }
@@ -866,6 +892,7 @@ function showTab(name) {
   }
   try { localStorage.setItem('sunbird.tab', tab); } catch {}
   if (tab === 'network') pollNet();
+  else if (tab === 'elements') elements();
   else if ($('follow').checked) view.scrollTop = view.scrollHeight;
 }
 
@@ -1088,9 +1115,10 @@ function snippet(found) {
 }
 
 function note(text) {
-  $('net-note').textContent = text;
+  const at = $(tab === 'elements' ? 'el-note' : 'net-note');
+  at.textContent = text;
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => { $('net-note').textContent = ''; }, 3000);
+  noteTimer = setTimeout(() => { at.textContent = ''; }, 3000);
 }
 
 async function copy(text, what) {
@@ -1205,6 +1233,137 @@ for (const button of document.querySelectorAll('#tabs button')) {
   button.onclick = () => showTab(button.dataset.tab);
 }
 
+// Elements: the ID paths Discord's containers were laid out at while
+// recording, as a tree. Clicking one paints over it in Discord.
+let recorded = { supported: true, recording: false, lit: null, elements: [] };
+let lastElements = '';
+const open = new Set();
+const shut = new Set();
+let expandAll = false;
+const KEY = '\u0000';
+
+function selector(path) {
+  return path.map((name) => '#' + name).join(' ');
+}
+
+function elementTree() {
+  const root = { children: new Map(), total: 0 };
+  for (const seen of recorded.elements) {
+    let node = root;
+    seen.path.forEach((name, depth) => {
+      if (!node.children.has(name)) {
+        node.children.set(name, { name, path: seen.path.slice(0, depth + 1), count: 0, total: 0, children: new Map() });
+      }
+      node = node.children.get(name);
+      node.total += seen.count;
+    });
+    node.count += seen.count;
+  }
+  return root;
+}
+
+function renderElements() {
+  const query = $('el-filter').value.trim().toLowerCase();
+  const lit = recorded.lit ? recorded.lit.join(KEY) : null;
+  const record = $('el-record');
+  record.setAttribute('aria-pressed', String(recorded.recording));
+  record.textContent = recorded.recording ? 'Stop' : 'Record';
+  record.disabled = !recorded.supported;
+  $('el-unlight').classList.toggle('hidden', !recorded.lit);
+  $('el-count').textContent = recorded.elements.length ? recorded.elements.length + ' paths' : '';
+  const rows = [];
+  const matches = (node) => !query || node.name.toLowerCase().includes(query)
+    || [...node.children.values()].some(matches);
+  const walk = (node, depth) => {
+    const children = [...node.children.values()].filter(matches).sort((a, b) => b.total - a.total);
+    for (const child of children) {
+      const key = child.path.join(KEY);
+      const expanded = query || open.has(key) || (!shut.has(key) && (expandAll || depth < 2));
+      const row = document.createElement('div');
+      row.className = 'node' + (key === lit ? ' lit' : '');
+      row.setAttribute('role', 'treeitem');
+      row.style.paddingLeft = depth * 18 + 'px';
+      row.title = selector(child.path);
+      const caret = document.createElement('button');
+      caret.className = 'caret';
+      if (child.children.size) {
+        caret.textContent = expanded ? '▾' : '▸';
+        caret.setAttribute('aria-label', expanded ? 'Collapse' : 'Expand');
+        row.setAttribute('aria-expanded', String(Boolean(expanded)));
+        caret.onclick = (event) => {
+          event.stopPropagation();
+          if (expanded) { open.delete(key); shut.add(key); } else { shut.delete(key); open.add(key); }
+          renderElements();
+        };
+      } else {
+        caret.tabIndex = -1;
+      }
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = '#' + child.name;
+      const times = document.createElement('span');
+      times.className = 'times';
+      times.textContent = (child.count || child.total).toLocaleString() + '×';
+      const copyButton = document.createElement('button');
+      copyButton.className = 'ghost copy';
+      copyButton.textContent = 'Copy';
+      copyButton.title = 'Copy ' + selector(child.path);
+      copyButton.onclick = (event) => {
+        event.stopPropagation();
+        copy(selector(child.path), 'selector');
+      };
+      row.append(caret, name, times, copyButton);
+      row.onclick = () => {
+        const again = key === lit;
+        if (child.children.size) {
+          if (again) { open.delete(key); shut.add(key); } else { shut.delete(key); open.add(key); }
+        }
+        light(again ? null : child.path);
+      };
+      rows.push(row);
+      if (expanded) walk(child, depth + 1);
+    }
+  };
+  walk(elementTree(), 0);
+  $('el-tree').replaceChildren(...rows);
+  $('el-empty').classList.toggle('hidden', rows.length > 0);
+  $('el-empty').textContent = !recorded.supported
+    ? 'Element rules are off on this build, so nothing can be recorded. The log says why.'
+    : recorded.elements.length
+      ? 'No ID matches the filter.'
+      : 'Press Record, then use Discord: the IDs of the containers it lays out show up here as a tree. Click one to paint it red in Discord.';
+}
+
+async function elements(path, body) {
+  try {
+    const opts = body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
+    const text = await api(path || '/themes/elements', opts);
+    if (text === lastElements) return;
+    lastElements = text;
+    recorded = JSON.parse(text);
+    renderElements();
+  } catch (err) {
+    note('Elements: ' + err.message);
+  }
+}
+
+function light(path) {
+  return elements('/themes/elements/light', { path });
+}
+
+$('el-record').onclick = () => elements(null, { record: !recorded.recording });
+$('el-reset').onclick = () => elements(null, { record: recorded.recording, reset: true });
+$('el-unlight').onclick = () => light(null);
+$('el-expand').onclick = () => {
+  expandAll = !expandAll;
+  open.clear();
+  shut.clear();
+  if (!expandAll) recorded.elements.forEach((seen) => shut.add(seen.path[0]));
+  $('el-expand').textContent = expandAll ? 'Collapse all' : 'Expand all';
+  renderElements();
+};
+$('el-filter').oninput = renderElements;
+
 let savedTab = 'console';
 try { savedTab = localStorage.getItem('sunbird.tab') || 'console'; } catch {}
 showTab(savedTab);
@@ -1213,6 +1372,7 @@ setInterval(() => {
   if (document.hidden) return;
   poll();
   if (tab === 'network') pollNet();
+  if (tab === 'elements' && recorded.recording) elements();
 }, 1500);
 prompt.focus();
 </script>

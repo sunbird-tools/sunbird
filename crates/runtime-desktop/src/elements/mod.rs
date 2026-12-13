@@ -90,6 +90,7 @@ mod win64;
 
 use std::{
    cell::RefCell,
+   collections::BTreeMap,
    ffi::c_void,
    fs,
    ops::Deref,
@@ -107,6 +108,7 @@ use std::{
       OnceLock,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicPtr,
          Ordering,
       },
@@ -183,6 +185,20 @@ impl Found {
 static FOUND: OnceLock<Found> = OnceLock::new();
 /// Why element rules are off for this run.
 static OFF: Mutex<Option<String>> = Mutex::new(None);
+/// Whether the debug shell is recording the IDs of the containers Discord
+/// lays out.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+/// The ID paths recorded, root first, with how many times each was laid out.
+static SEEN: Mutex<BTreeMap<Vec<String>, u64>> = Mutex::new(BTreeMap::new());
+/// How many paths a recording keeps: some IDs carry a number, such as a
+/// message's.
+const MOST_SEEN: usize = 4096;
+/// The ID path the debug shell paints over, while one is set.
+static LIT: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// Whether `LIT` holds a path, so a layout checks it without the lock.
+static LIGHTING: AtomicBool = AtomicBool::new(false);
+/// A highlight changed since the last flush, which then redraws.
+static LIT_CHANGED: AtomicBool = AtomicBool::new(false);
 static PUBLISHED: Mutex<Published> = Mutex::new(Published {
    read:     None,
    elements: None,
@@ -208,6 +224,110 @@ thread_local! {
    /// The rules in effect, on the UI thread.
    static IN_EFFECT: RefCell<Option<Rc<InEffect>>> = const { RefCell::new(None) };
    static FLUSHED: RefCell<Flushed> = RefCell::default();
+}
+
+/// What a recording has seen, for the debug shell's `/themes/elements`.
+#[derive(serde::Serialize)]
+pub struct Recorded {
+   /// Whether this build's containers can be hooked, as element rules need.
+   pub supported: bool,
+   pub recording: bool,
+   /// The ID path painted over, if any.
+   pub lit:       Option<Vec<String>>,
+   /// The ID of each container laid out with one, most often first.
+   pub elements:  Vec<SeenId>,
+}
+
+#[derive(serde::Serialize)]
+pub struct SeenId {
+   pub id:    String,
+   /// The IDs from the window's root down to it, its own last.
+   pub path:  Vec<String>,
+   /// How many times it was laid out while recording.
+   pub count: u64,
+}
+
+/// Starts or stops recording the IDs of the containers Discord lays out,
+/// forgetting what was recorded on `reset`. The hook goes in or out at the
+/// next flush.
+pub fn record(on: bool, reset: bool) -> Recorded {
+   if reset {
+      SEEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
+   }
+   RECORDING.store(on, Ordering::Release);
+   crate::mana_theme::request_apply();
+   recorded()
+}
+
+/// Paints over each container laid out at the ID path `lit`, root first, or
+/// stops with none.
+pub fn light(lit: Option<Vec<String>>) -> Recorded {
+   let lit = lit.filter(|path| !path.is_empty());
+   LIGHTING.store(lit.is_some(), Ordering::Release);
+   *LIT.lock().unwrap_or_else(PoisonError::into_inner) = lit;
+   LIT_CHANGED.store(true, Ordering::Release);
+   crate::mana_theme::request_apply();
+   recorded()
+}
+
+/// What the recording has seen so far.
+pub fn recorded() -> Recorded {
+   let mut elements = SEEN
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .map(|(path, &count)| {
+         SeenId {
+            id: path.last().cloned().unwrap_or_default(),
+            path: path.clone(),
+            count,
+         }
+      })
+      .collect::<Vec<_>>();
+   elements.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
+   Recorded {
+      supported: FOUND.get().is_some() && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+      recording: RECORDING.load(Ordering::Acquire),
+      lit: LIT.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+      elements,
+   }
+}
+
+/// Whether the debug shell records or paints containers, which needs the
+/// layout hook.
+fn inspecting() -> bool {
+   (RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire))
+      && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
+}
+
+/// Counts one layout of a container at `path`, its own ID last, while
+/// recording. Whether `path` is the one painted over.
+fn seen(path: &[&[u8]]) -> bool {
+   let lit = LIGHTING.load(Ordering::Acquire)
+      && LIT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()
+         .is_some_and(|lit| {
+            lit.len() == path.len()
+               && lit
+                  .iter()
+                  .zip(path)
+                  .all(|(lit, name)| lit.as_bytes() == *name)
+         });
+   if RECORDING.load(Ordering::Acquire) {
+      let path = path
+         .iter()
+         .map(|name| String::from_utf8_lossy(name).into_owned())
+         .collect::<Vec<_>>();
+      let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(count) = seen.get_mut(&path) {
+         *count += 1;
+      } else if seen.len() < MOST_SEEN {
+         seen.insert(path, 1);
+      }
+   }
+   lit
 }
 
 /// Locates what element rules hook where they run, and says nothing elsewhere
@@ -263,7 +383,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    let ending = |target| sheet.is_some_and(|sheet| sheet.index.any_ending_in(target));
    let [glyph, picture, svg, quad] = &paint::HOOKS;
    [
-      (&layout::DIV, sheet.is_some_and(lays_out)),
+      (&layout::DIV, sheet.is_some_and(lays_out) || inspecting()),
       // The request also reads the rem size, which painted `px` follow.
       (&layout::NODE, ending(Target::Node) || sheet.is_some_and(paints_px)),
       (&layout::SVG, ending(Target::Svg)),
@@ -445,6 +565,8 @@ struct Flushed {
    /// What the last flush put in effect, which `off` may have taken since.
    showing:    Option<(Arc<Elements>, ThemeMode)>,
    generation: u64,
+   /// Whether the hooks went in for the debug shell.
+   recording:  bool,
 }
 
 impl Flushed {
@@ -479,9 +601,16 @@ impl Flushed {
          (None, None) => true,
          _ => false,
       };
+      let recording = inspecting();
+      let lit = LIT_CHANGED.swap(false, Ordering::AcqRel);
       if same {
-         return fonts;
+         if recording != self.recording {
+            self.recording = recording;
+            sync(sheet(|_| true).as_deref().map(Deref::deref));
+         }
+         return fonts || lit;
       }
+      self.recording = recording;
       self.generation += 1;
       let generation = self.generation;
       let repaint = fonts || self.showing.is_some() || showing.is_some();
@@ -773,6 +902,33 @@ mod tests {
          shown,
       },
    };
+
+   #[test]
+   fn a_recording_counts_each_path_most_often_first_up_to_its_limit_and_lights_one() {
+      let clear = || super::SEEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
+      clear();
+      super::RECORDING.store(true, std::sync::atomic::Ordering::Release);
+      let [chat, rail]: [&[&[u8]]; 2] = [&[b"app", b"chat"], &[b"app", b"rail"]];
+      for path in [chat, rail, chat] {
+         assert!(!super::seen(path));
+      }
+      let seen = super::recorded().elements;
+      let ids = seen
+         .iter()
+         .map(|seen| (seen.id.as_str(), seen.path.join(" "), seen.count))
+         .collect::<Vec<_>>();
+      assert_eq!(ids, [("chat", "app chat".to_owned(), 2), ("rail", "app rail".to_owned(), 1)]);
+      super::light(Some(vec!["app".to_owned(), "rail".to_owned()]));
+      assert!(super::seen(rail) && !super::seen(chat) && !super::seen(&[b"rail"]));
+      super::light(None);
+      assert!(!super::seen(rail));
+      for at in 0..super::MOST_SEEN {
+         super::seen(&[format!("message-{at}").as_bytes()]);
+      }
+      assert_eq!(super::recorded().elements.len(), super::MOST_SEEN);
+      super::RECORDING.store(false, std::sync::atomic::Ordering::Release);
+      clear();
+   }
 
    fn reset() {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) = None;

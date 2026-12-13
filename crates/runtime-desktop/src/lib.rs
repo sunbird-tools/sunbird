@@ -1587,6 +1587,7 @@ impl Platform for Desktop {
                Err(err) => Some(remote::err("409 Conflict", &err)),
             }
          },
+         (m, p) if p.starts_with("/themes/elements") => elements_route(m, p, &request.body),
          #[cfg(all(target_os = "macos", debug_assertions))]
          ("GET", "/ui/screen") => Some(screen()),
          #[cfg(all(target_os = "macos", debug_assertions))]
@@ -1598,11 +1599,14 @@ impl Platform for Desktop {
    fn routes(&self) -> &'static str {
       if cfg!(all(target_os = "macos", debug_assertions)) {
          ", GET /ui, POST /ui/devtools, POST /ui/{choose,sheet}, GET /health, GET /themes/tokens, \
-          POST /themes/reload, GET /themes/quick-css, POST /themes/quick-css, GET /ui/screen, POST \
-          /ui/input"
+          GET /themes/elements, POST /themes/elements, POST /themes/elements/light, \
+          POST /themes/reload, GET /themes/quick-css, \
+          POST /themes/quick-css, GET /ui/screen, POST /ui/input"
       } else {
          ", GET /ui, POST /ui/devtools, POST /ui/{choose,sheet}, GET /health, GET /themes/tokens, \
-          POST /themes/reload, GET /themes/quick-css, POST /themes/quick-css"
+          GET /themes/elements, POST /themes/elements, POST /themes/elements/light, \
+          POST /themes/reload, GET /themes/quick-css, \
+          POST /themes/quick-css"
       }
    }
 
@@ -1899,6 +1903,45 @@ fn start_shell() -> String {
    remote::set_flag(true);
    remote::ensure_started();
    remote::dashboard_url()
+}
+
+/// The debug shell's `/themes/elements` routes.
+fn elements_route(method: &str, path: &str, body: &[u8]) -> Option<remote::Reply> {
+   match (method, path) {
+      ("GET", "/themes/elements") => Some(remote::ok_json(&elements::recorded())),
+      ("POST", "/themes/elements") => Some(record_elements(body)),
+      ("POST", "/themes/elements/light") => Some(light_elements(body)),
+      _ => None,
+   }
+}
+
+/// Starts or stops recording the IDs of the containers Discord lays out.
+fn record_elements(body: &[u8]) -> remote::Reply {
+   #[derive(serde::Deserialize)]
+   struct RecordBody {
+      record: bool,
+      #[serde(default)]
+      reset:  bool,
+   }
+   let Ok(body) = serde_json::from_slice::<RecordBody>(body) else {
+      return remote::err(
+         "400 Bad Request",
+         "expected JSON body {\"record\": true, \"reset\": false}",
+      );
+   };
+   remote::ok_json(&elements::record(body.record, body.reset))
+}
+
+/// Paints over the containers at an ID path, or stops with none.
+fn light_elements(body: &[u8]) -> remote::Reply {
+   #[derive(serde::Deserialize)]
+   struct LightBody {
+      path: Option<Vec<String>>,
+   }
+   let Ok(body) = serde_json::from_slice::<LightBody>(body) else {
+      return remote::err("400 Bad Request", "expected JSON body {\"path\": [\"id\", ...] or null}");
+   };
+   remote::ok_json(&elements::light(body.path))
 }
 
 fn dialog(body: &[u8], sheet: bool) -> remote::Reply {
