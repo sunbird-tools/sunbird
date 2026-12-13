@@ -24,6 +24,7 @@ mod gif_names;
 mod gif_shuffle;
 mod global_badges;
 mod hide_composer_buttons;
+mod live_translator;
 mod member_count;
 mod message_latency;
 mod more_quick_reactions;

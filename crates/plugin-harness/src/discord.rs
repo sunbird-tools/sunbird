@@ -3,6 +3,7 @@
 //! plugins' SQL finds them.
 
 use std::{
+   collections::HashMap,
    iter,
    path::Path,
 };
@@ -90,6 +91,8 @@ pub struct Discord {
    /// The messages a channel shows, oldest first.
    said:      Vec<Said>,
    last_said: u64,
+   /// The messages last drawn on screen, by id.
+   drawn:     HashMap<u64, String>,
    /// The users the account blocks.
    blocked:   Vec<u64>,
 }
@@ -771,6 +774,22 @@ struct Deleted {
 }
 
 impl Discord {
+   /// Records message `id` as it is on screen.
+   pub fn draw(&mut self, id: u64, json: String) {
+      self.drawn.insert(id, json);
+   }
+
+   /// The message drawn on screen as `id`.
+   #[must_use]
+   pub fn drawn(&self, id: u64) -> Option<String> {
+      self.drawn.get(&id).cloned()
+   }
+
+   /// Takes message `id` off the screen.
+   pub fn undraw(&mut self, id: u64) {
+      self.drawn.remove(&id);
+   }
+
    /// `author` says `content` in `channel`.
    pub fn say(&mut self, channel: u64, author: u64, content: &str) -> u64 {
       // A deleted message's id is never used again.

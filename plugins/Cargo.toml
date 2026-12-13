@@ -27,6 +27,7 @@ members  = [
   "global-badges",
   "hide-composer-buttons",
   "ignore-calls",
+  "live-translator",
   "member-count",
   "message-latency",
   "more-quick-reactions",

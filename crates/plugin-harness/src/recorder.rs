@@ -15,6 +15,7 @@ use std::{
    path::Path,
    str::FromStr,
    sync::{
+      Arc,
       Mutex,
       MutexGuard,
       PoisonError,
@@ -469,6 +470,10 @@ impl Platform for Recorder {
          channel: self.with(|state| state.discord.open().map(|channel| channel.to_string())),
          ..Here::default()
       }
+   }
+
+   fn drawn_message(&self, id: u64) -> Option<Arc<str>> {
+      self.with(|state| state.discord.drawn(id)).map(Arc::from)
    }
 
    fn refresh(&self) {}

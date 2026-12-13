@@ -1360,13 +1360,27 @@ impl App {
       RECORDER.discord(|discord| discord.favorite(url));
    }
 
+   /// Puts `message` on screen, where the plugin reads it back by id.
+   pub fn shows(&self, message: &Message) {
+      let id = message.id.parse().expect("a message id is a number");
+      RECORDER.discord(|discord| discord.draw(id, message.json()));
+   }
+
    /// Delivers gateway event `event` with `message`.
    ///
    /// # Panics
    ///
    /// When the Discord build has no such event.
    pub fn gateway(&self, event: Event, message: &Message) {
-      let frame = format!(r#"{{"t":{:?},"d":{}}}"#, event.name(), message.json());
+      let id = message.id.parse().expect("a message id is a number");
+      let json = message.json();
+      match event {
+         Event::MessageDelete => RECORDER.discord(|discord| discord.undraw(id)),
+         Event::MessageCreate | Event::MessageUpdate => {
+            RECORDER.discord(|discord| discord.draw(id, json.clone()));
+         },
+      }
+      let frame = format!(r#"{{"t":{:?},"d":{json}}}"#, event.name());
       assert!(
          self.session.receive(&frame).expect("the plugin settles"),
          "the Discord build has no {}",
