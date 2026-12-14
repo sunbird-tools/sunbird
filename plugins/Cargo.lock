@@ -97,6 +97,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "copy-user-urls"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "ctrl-enter-send"
 version = "0.1.0"
 dependencies = [

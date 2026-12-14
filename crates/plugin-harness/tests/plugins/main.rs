@@ -14,6 +14,7 @@ mod blur_nsfw;
 mod call_timer;
 mod clear_urls;
 mod collapse_channels;
+mod copy_user_urls;
 mod ctrl_enter_send;
 mod dearrow;
 mod desktop_themes;
