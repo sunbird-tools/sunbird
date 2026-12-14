@@ -612,6 +612,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stream-codec-selector"
+version = "1.1.1"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "sunbird-sdk"
 version = "0.8.2"
 dependencies = [

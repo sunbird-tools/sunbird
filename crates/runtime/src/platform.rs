@@ -174,6 +174,7 @@ pub enum Tweak {
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
    SoundVolume(u8),
+   StreamCodecs(crate::codecs::Preferences),
 }
 
 /// The name of [`Tweak::QuickReactions`] before its count, like
@@ -209,6 +210,9 @@ impl FromStr for Tweak {
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
          _ => {
+            if let Some(options) = name.strip_prefix("stream-codecs:") {
+               return options.parse().map(Self::StreamCodecs);
+            }
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
             }
@@ -723,6 +727,7 @@ pub enum Face {
 /// A hold a platform handed out, which it takes back by the same value.
 #[derive(Clone, Copy, Debug)]
 pub enum Holding {
+   StreamCodecs(u64),
    Tweak(u64),
    Hidden(u64),
 }

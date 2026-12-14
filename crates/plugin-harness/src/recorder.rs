@@ -596,6 +596,7 @@ impl Platform for Recorder {
       self.free(&format!("{holding:?}"));
       self.with(|state| {
          match holding {
+            Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
             Holding::Tweak(held) => state.tweaks.retain(|(id, _)| *id != held),
             Holding::Hidden(held) => state.hidden.retain(|(id, _)| *id != held),
          }
@@ -850,6 +851,12 @@ impl Platform for Recorder {
    fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {
       if !self.asked("take", format!("take {plugin:?} {tweak:?}")) {
          return Err(UiRefusal::NotOnThisPlatform);
+      }
+      if let Tweak::StreamCodecs(options) = tweak {
+         phoenix_runtime::codecs::ready();
+         let holding = phoenix_runtime::codecs::take(options)?;
+         self.keep(format!("{holding:?}"));
+         return Ok(holding);
       }
       let held = self.with(|state| {
          let held = state.next();
