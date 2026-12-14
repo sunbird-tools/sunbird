@@ -55,8 +55,8 @@ interface discord {
       endpoint: endpoint,
    }
 
-   /// Dropping it stops the calls. No interceptor sees `/auth/*` or `/oauth2/*`, whose bodies carry
-   /// passwords, MFA codes and tokens.
+   /// Dropping it stops the calls. No interceptor sees requests or replies that carry passwords,
+   /// MFA codes or login tokens, like `/auth/*`, `/mfa/*` and a password change.
    resource interceptor;
 
    get: async func(path: string) -> result<response, request-error>;
