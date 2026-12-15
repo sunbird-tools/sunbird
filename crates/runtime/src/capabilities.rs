@@ -83,7 +83,8 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::WheelLineHeight
          | Tweak::NoAnimationMessageFade
          | Tweak::CtrlEnterSend
-         | Tweak::GifPaste => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::GifPaste
+         | Tweak::FolderColumn => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -104,6 +105,9 @@ impl Tweak {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoHaptics => Err(UiRefusal::NotOnThisPlatform),
+         Self::FolderColumn if arch != "x86_64" || os == "macos" => {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
          Self::QuickReactions(count) if !(1..=Self::MAX_QUICK_REACTIONS).contains(&count) => {
             Err(UiRefusal::Failed)
          },

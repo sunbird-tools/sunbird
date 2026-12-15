@@ -412,6 +412,15 @@ pub static SELECTION_COPY: Locator<usize> =
    Locator::new("selectable::copy_selection", |ix| selectable::copy_selection(ix));
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
+#[cfg(x86_desktop)]
+pub static RAIL_FOLDERS: Locator<rail::Folders> = Locator::new("rail::folders", |ix| {
+   rail::folders(ix, &RAIL_LIST.get(ix)?, RAIL_ITEM.get(ix)?)
+});
+#[cfg(x86_desktop)]
+pub static CACHED_VIEW: Locator<rail::CachedView> =
+   Locator::new("rail::cached_view", |ix| rail::cached_view(ix));
+#[cfg(x86_desktop)]
+pub static PANEL: Locator<rail::Panel> = Locator::new("rail::panel", |ix| rail::panel(ix));
 pub static DISMISS_STACK: Locator<DismissStack> =
    Locator::new("dismiss_stack::dismiss_stack", |ix| {
       dismiss_stack::dismiss_stack(ix)

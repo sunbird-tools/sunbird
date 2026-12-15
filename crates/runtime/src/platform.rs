@@ -178,6 +178,9 @@ pub enum Tweak {
    /// A GIF chosen in the picker goes into the message box instead of being
    /// sent.
    GifPaste,
+   /// Open server folders show their servers in a column beside the server
+   /// list, which draws them closed.
+   FolderColumn,
    /// The message hover bar shows this many quick reactions.
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
@@ -217,6 +220,7 @@ impl FromStr for Tweak {
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
+         "folder-column" => Self::FolderColumn,
          _ => {
             if let Some(options) = name.strip_prefix("stream-codecs:") {
                return options.parse().map(Self::StreamCodecs);

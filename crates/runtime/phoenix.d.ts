@@ -1943,6 +1943,10 @@ declare namespace Phoenix {
     /// way Discord's member list toggle hides members. The width the user dragged it to comes
     /// back on restore. Available on Desktop Phoenix builds with a recognized sidebar.
     collapseChannels?(): Remover;
+    /// Shows the servers of open server folders in a column beside the server list, which then
+    /// draws those folders closed, until the returned function runs. Available on Windows and
+    /// Linux x86-64 Desktop Phoenix builds with a recognized server list.
+    folderColumn?(): Remover;
     /// Keeps the current channel open after forwarding a message to one channel or user, the
     /// way forwarding to several does, until the returned function runs. Discord shows its
     /// "Message forwarded!" toast instead. Available on Desktop Phoenix builds with a

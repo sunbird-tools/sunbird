@@ -175,6 +175,9 @@ names! {
       /// A GIF chosen in the picker goes into the message box as its link instead of being
       /// sent. Desktop.
       GifPaste = "gif-paste",
+      /// Open server folders show their servers in a column beside the server list, which
+      /// draws them closed. Windows and Linux x86-64.
+      FolderColumn = "folder-column",
    }
 }
 

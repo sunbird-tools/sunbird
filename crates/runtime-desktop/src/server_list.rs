@@ -167,8 +167,7 @@ pub fn set(button: Button) {
       buttons.push(button);
    }
    drop(buttons);
-   REMEASURE.store(true, Ordering::Release);
-   invalidate();
+   remeasure();
 }
 
 pub fn remove(ids: &[u64]) {
@@ -177,9 +176,14 @@ pub fn remove(ids: &[u64]) {
    buttons.retain(|button| !ids.contains(&button.id));
    if buttons.len() != before {
       drop(buttons);
-      REMEASURE.store(true, Ordering::Release);
-      invalidate();
+      remeasure();
    }
+}
+
+/// Has the list measure its entries again at its next render, and redraws.
+pub fn remeasure() {
+   REMEASURE.store(true, Ordering::Release);
+   invalidate();
 }
 
 pub fn invalidate() {
@@ -219,7 +223,23 @@ extern "C" fn render(out: *mut u8, rail: *mut u8, window: *mut c_void, cx: *mut 
       }
    }
    // SAFETY: the trampoline runs the original with Phoenix's arguments.
-   unsafe { (heights.render)(out, rail, window, cx) }
+   let returned = unsafe { (heights.render)(out, rail, window, cx) };
+   #[cfg(x86_desktop)]
+   if let Some(&entry) = ORIGINAL.get() {
+      let (frame_window, frame_cx) = (window, cx);
+      let (window, cx) = (window.addr(), cx.addr());
+      let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+         // SAFETY: the render wrote its `Div` at `out` for this live `Rail` on
+         // GPUI's thread, and the column draws entries as the list's own
+         // closures do, with no drag and no extra word.
+         unsafe {
+            crate::folder_column::decorate(out, rail, frame_window, frame_cx, |sret, index| {
+               entry(sret, rail, index, 0, 0, 0, window, cx)
+            });
+         }
+      }));
+   }
+   returned
 }
 
 extern "C" fn item(
@@ -236,7 +256,12 @@ extern "C" fn item(
    // runs.
    let original = *ORIGINAL.wait();
    // SAFETY: the trampoline runs the original with Phoenix's arguments.
-   let returned = unsafe { original(out, rail, index, a3, a4, a5, a6, a7) };
+   let draw = || unsafe { original(out, rail, index, a3, a4, a5, a6, a7) };
+   // SAFETY: Discord hands its live `Rail`.
+   #[cfg(x86_desktop)]
+   let returned = unsafe { crate::folder_column::entry(rail, index, draw) };
+   #[cfg(not(x86_desktop))]
+   let returned = draw();
    if index == HOME && !returned.is_null() {
       let _ = panic::catch_unwind(AssertUnwindSafe(|| decorate(returned)));
    }

@@ -3,6 +3,7 @@ members  = [
   "always-expand-roles",
   "always-super",
   "anonymise-file-names",
+  "better-folders",
   "bigger-stream-preview",
   "block-keywords",
   "blur-nsfw",

@@ -40,6 +40,8 @@ mod emoji;
 mod favorite_media;
 mod fetch;
 mod floating_panels;
+#[cfg(x86_desktop)]
+mod folder_column;
 mod folder_icons;
 mod forward;
 mod frames;
@@ -571,6 +573,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
    feature("folder_icons", || folder_icons::install(&image, &ix));
    feature("server_list", || server_list::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("folder_column", || folder_column::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
@@ -1218,6 +1222,7 @@ impl Platform for Desktop {
          Tweak::NoAnimationMessageFade => Hold::NoMessageFade,
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::FolderColumn => Hold::FolderColumn,
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
          Tweak::StreamCodecs(options) => return phoenix_runtime::codecs::take(options),
          Tweak::SoundVolume(percent) => Hold::SoundVolume(percent),

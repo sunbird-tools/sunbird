@@ -1929,6 +1929,20 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "server folders",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         let found = rail::folders(ix, &rail::list(ix)?, rail::item(ix)?)?;
+         let view = rail::cached_view(ix)?;
+         let panel = rail::panel(ix)?;
+         Ok(format!("{found:x?}, {view:x?}, {panel:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "server tooltip",
       families: DESKTOP,
       run:      |ix| {

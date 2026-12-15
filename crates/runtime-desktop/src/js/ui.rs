@@ -2552,6 +2552,13 @@ fn collapse_channels<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Func
    hold_handle(ctx, plugin, Hold::CollapsedChannels)
 }
 
+/// `phoenix.ui.folderColumn`: open server folders show their servers in a
+/// column beside the server list while any plugin holds it.
+#[cfg(x86_desktop)]
+fn folder_column<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
+   hold_handle(ctx, plugin, Hold::FolderColumn)
+}
+
 /// `phoenix.ui.stayAfterForward`: forwarding to one destination stays in the
 /// current channel while any plugin holds it.
 fn stay_after_forward<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
@@ -3634,6 +3641,16 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          "collapseChannels",
          Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             collapse_channels(&ctx, &collapse_owner)
+         })?,
+      )?;
+   }
+   #[cfg(x86_desktop)]
+   if crate::folder_column::ready() {
+      let column_owner = plugin.to_owned();
+      ui.set(
+         "folderColumn",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            folder_column(&ctx, &column_owner)
          })?,
       )?;
    }
