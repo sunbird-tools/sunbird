@@ -128,6 +128,10 @@ use std::{
       LazyLock,
       Mutex,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
    },
    time::{
       Duration,
@@ -183,12 +187,14 @@ use phoenix_runtime::{
       Permission,
       Permissions,
    },
+   proto,
    remote::{
       self,
       Done,
    },
    store::{
       self,
+      Cell,
       Rows,
       StoreError,
    },
@@ -1395,6 +1401,9 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      if phoenix_runtime::language::follows_discord() {
+         std::thread::spawn(detect_language);
+      }
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),
@@ -1822,6 +1831,102 @@ impl Platform for Desktop {
    }
 }
 
+/// How often following asks Discord for its locale, so a change in Discord's
+/// own settings reaches Sunbird without a restart.
+const LANGUAGE_PROBE: Duration = Duration::from_secs(10);
+/// The newest watcher; starting one retires the rest, so a quick Follow,
+/// English, Follow leaves exactly one thread.
+static LANGUAGE_WATCH: AtomicU32 = AtomicU32::new(0);
+/// Serializes a watcher's check that it is still the newest with the publish
+/// that follows, so a retired watcher cannot overwrite a newer one's locale.
+static LANGUAGE_PUBLISH: Mutex<()> = Mutex::new(());
+
+/// Keeps the UI in Discord's language while the user follows it: retries
+/// until a client answers (the first start runs before sign-in) and re-reads
+/// the locale so a change in Discord's settings applies. An explicit pick is
+/// authoritative, and re-selecting Follow starts a new watcher.
+fn detect_language() {
+   // Held while the watcher number moves so an in-flight publish cannot land
+   // between a newer watcher's increment and its first check: a publish that
+   // starts first finishes before the increment, and one that starts after it
+   // sees the change in its own re-check.
+   let watch = {
+      let _publish = LANGUAGE_PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+      LANGUAGE_WATCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+   };
+   let mut seen = None;
+   let mut noted = false;
+   loop {
+      if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+         || phoenix_runtime::language::choice().is_some()
+      {
+         return;
+      }
+      match discord_locale() {
+         Some(locale) => {
+            let language = phoenix_runtime::language::Language::from_locale(&locale);
+            let publish = LANGUAGE_PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+            if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+               || phoenix_runtime::language::choice().is_some()
+            {
+               return;
+            }
+            if seen != Some(language) {
+               log::info!(
+                  "sunbird language: Discord is set to {locale}, Sunbird draws in {language:?}"
+               );
+               seen = Some(language);
+            }
+            noted = false;
+            let changed = phoenix_runtime::language::set_detected(language);
+            drop(publish);
+            if changed {
+               settings::refresh();
+            }
+         },
+         None => {
+            if !noted {
+               log::info!("sunbird language: waiting for Discord's settings");
+               noted = true;
+            }
+         },
+      }
+      // Sleep in slices so a pick or a newer watcher stops this one promptly.
+      for _ in 0..LANGUAGE_PROBE.as_millis() / 250 {
+         if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+            || phoenix_runtime::language::choice().is_some()
+         {
+            return;
+         }
+         std::thread::sleep(Duration::from_millis(250));
+      }
+   }
+}
+
+/// Discord's in-app language, read from the settings its cache keeps so it
+/// works whether or not the client answers commands.
+fn discord_locale() -> Option<String> {
+   let files = phoenix_runtime::state()?.files_dir();
+   let db = store::database(&files).ok()?;
+   let rows = store::query(
+      &db,
+      "SELECT v FROM user_settings_proto WHERE k = 'settings.preloaded'",
+      &[],
+   )
+   .ok()?;
+   let Cell::Blob(settings) = rows.first("v")? else {
+      return None;
+   };
+   settings_locale(settings).map(str::to_owned)
+}
+
+/// `localization.locale` of `PreloadedUserSettings`, like `en-US`.
+fn settings_locale(settings: &[u8]) -> Option<&str> {
+   let localization = proto::message(settings, 12)?;
+   let language = proto::message(localization, 1)?;
+   std::str::from_utf8(proto::message(language, 1)?).ok()
+}
+
 /// Forgets what was drawn at `decoration` for `id`, or for every item.
 fn redecorate(decoration: Decoration, id: Option<u64>) {
    match decoration {
@@ -2175,4 +2280,20 @@ fn install_update(
          failed_plugins.join("; ")
       )
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::settings_locale;
+
+   #[test]
+   fn reads_the_locale_of_the_settings_proto() {
+      // localization { language { locale: "es-ES" } } under field 12.
+      let proto = [
+         0x62, 0x09, 0x0A, 0x07, 0x0A, 0x05, b'e', b's', b'-', b'E', b'S',
+      ];
+      assert_eq!(settings_locale(&proto), Some("es-ES"));
+      assert_eq!(settings_locale(&proto[..8]), None);
+      assert_eq!(settings_locale(&[0x0A, 0x00]), None);
+   }
 }

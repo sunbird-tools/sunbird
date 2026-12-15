@@ -1,5 +1,6 @@
 //! The code editor page and its syntax colors.
 
+use phoenix_runtime::i18n;
 use phoenix_ui_mobile::{
    Prop,
    prop,
@@ -58,12 +59,11 @@ pub fn code_spans(source: &str) -> Value {
 pub fn code_sections(index: usize, name: &str, source: Option<&str>) -> Vec<Tree> {
    let Some(source) = source.filter(|source| source.len() <= MAX_EDIT) else {
       let why = source.map_or_else(
-         || "This plugin's code is not available".to_owned(),
+         || i18n::t("This plugin's code is not available").to_owned(),
          |source| {
-            format!(
-               "This plugin is {} KB, too large to edit here",
-               source.len() / 1024
-            )
+            i18n::args("This plugin is {} KB, too large to edit here", &[
+               &(source.len() / 1024).to_string(),
+            ])
          },
       );
       return vec![section("", vec![button_row(
@@ -91,7 +91,7 @@ pub fn code_sections(index: usize, name: &str, source: Option<&str>) -> Vec<Tree
    vec![
       section(&format!("{name}.js"), vec![editor]),
       section("", vec![button_row(
-         "Save and restart",
+         i18n::t("Save and restart"),
          ICON_RELOAD,
          Some(Press::SaveCode(index)),
          false,

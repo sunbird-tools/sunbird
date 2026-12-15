@@ -135,28 +135,31 @@ impl Pins {
       let tested = self.tested();
       let Some((first, rest)) = tested.split_first() else {
          return installed.map_or_else(String::new, |installed| {
-            format!("Discord {installed} is installed.")
+            phoenix_runtime::i18n::args("Discord {} is installed.", &[installed])
          });
       };
-      let list = if rest.is_empty() {
-         (*first).to_owned()
-      } else {
-         format!("{first} and {}", rest.join(" and "))
-      };
+      let list = rest.iter().fold((*first).to_owned(), |list, version| {
+         phoenix_runtime::i18n::args("{} and {}", &[&list, version])
+      });
       match installed {
-         Some(installed) if self.is_tested(installed) => {
-            format!("Discord {installed} is installed, a build Sunbird {SUNBIRD} is tested with.")
-         },
+         Some(installed) if self.is_tested(installed) => phoenix_runtime::i18n::args(
+            "Discord {} is installed, a build Sunbird {} is tested with.",
+            &[installed, SUNBIRD],
+         ),
          Some(installed) => {
             let kept = phoenix_runtime::update::kept_loader().map_or_else(String::new, |kept| {
-               format!(" Sunbird runs its {} loader on it.", kept.release)
+               phoenix_runtime::i18n::args(" Sunbird runs its {} loader on it.", &[&kept.release])
             });
-            format!(
-               "Discord {installed} is installed. Sunbird {SUNBIRD} is tested with {list}, so \
-                some features may be off.{kept}"
+            phoenix_runtime::i18n::args(
+               "Discord {} is installed. Sunbird {} is tested with {}, so some features may be \
+                off.{}",
+               &[installed, SUNBIRD, &list, &kept],
             )
          },
-         None => format!("Sunbird {SUNBIRD} is tested with Discord {list}."),
+         None => phoenix_runtime::i18n::args(
+            "Sunbird {} is tested with Discord {}.",
+            &[SUNBIRD, &list],
+         ),
       }
    }
 }

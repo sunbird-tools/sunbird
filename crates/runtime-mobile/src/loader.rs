@@ -24,10 +24,13 @@ use std::{
 };
 
 use memchr::memmem;
-use phoenix_runtime::update::{
-   self,
-   Slot,
-   Update,
+use phoenix_runtime::{
+   i18n,
+   update::{
+      self,
+      Slot,
+      Update,
+   },
 };
 
 /// Where the signed update waits for Android's installer, under the app's
@@ -51,7 +54,7 @@ pub const REPATCH: &str = "repatch Discord in the app that installed it";
 
 /// Stages `update`'s plugins for loader `version`, then installs it.
 pub fn install(slot: Slot, version: &str, update: &Update) {
-   slot.step("Downloading plugins...");
+   slot.step(i18n::t("Downloading plugins..."));
    let _ = update::stage_plugins(version, update);
    run_loader_self_update(slot, || listed(version, update));
 }
@@ -59,7 +62,7 @@ pub fn install(slot: Slot, version: &str, update: &Update) {
 /// Runs the in-app loader self-update directly against the site's current
 /// `libphoenix-*.so` (also exposed to the gated localhost debug shell).
 pub fn self_update_from_site() {
-   let Some(slot) = update::begin("Downloading loader...") else {
+   let Some(slot) = update::begin(i18n::t("Downloading loader...")) else {
       log::info!("self-update: already running");
       return;
    };
@@ -82,40 +85,46 @@ fn self_update(
    loader: impl FnOnce() -> Result<patcher::Library, String>,
 ) -> Result<(), String> {
    if !sunbird_signed() {
-      return Err(format!("Signed with another key, {REPATCH}"));
+      return Err(i18n::args(
+         "Signed with another key, {}",
+         &[i18n::t(REPATCH)],
+      ));
    }
-   slot.step("Downloading loader...");
-   let _ = crate::picker::toast("Downloading Sunbird update...");
+   slot.step(i18n::t("Downloading loader..."));
+   let _ = crate::picker::toast(i18n::t("Downloading Sunbird update..."));
 
    let loader = loader()?;
-   let base = crate::host::base_apk().map_err(|err| format!("Self-update failed: {err}"))?;
+   let base = crate::host::base_apk()
+      .map_err(|err| i18n::args("Self-update failed: {}", &[&err.to_string()]))?;
    if installed_from_splits(&base) {
       let _ = crate::picker::open(update::SITE);
-      return Err("Split APK install, update from the site".to_owned());
+      return Err(i18n::t("Split APK install, update from the site").to_owned());
    }
 
-   slot.step("Signing the update...");
-   let path = update_path(UPDATE_APK).map_err(|err| format!("Self-update failed: {err}"))?;
-   write_update(&base, &loader, &path).map_err(|err| format!("Self-update failed: {err}"))?;
-   slot.step("Opening Android's installer...");
-   crate::install::open(&path).map_err(|err| format!("Self-update failed: {err}"))
+   slot.step(i18n::t("Signing the update..."));
+   let path = update_path(UPDATE_APK)
+      .map_err(|err| i18n::args("Self-update failed: {}", &[&err]))?;
+   write_update(&base, &loader, &path)
+      .map_err(|err| i18n::args("Self-update failed: {}", &[&err]))?;
+   slot.step(i18n::t("Opening Android's installer..."));
+   crate::install::open(&path).map_err(|err| i18n::args("Self-update failed: {}", &[&err]))
 }
 
 /// The loader for `version`, which a release landing after the check replaces
 /// on the site.
 fn listed(version: &str, update: &Update) -> Result<patcher::Library, String> {
    let bytes = update::download_loader(LOADER_ASSET, ELF, version, update)
-      .map_err(|err| format!("Download failed: {err}"))?;
+      .map_err(|err| i18n::args("Download failed: {}", &[&err]))?;
    library(bytes)
 }
 
 /// The site's loader for this phone's ABI, whatever version it is.
 pub fn download() -> Result<patcher::Library, String> {
    let url = format!("{}plugins/{LOADER_ASSET}", update::assets());
-   let bytes =
-      phoenix_runtime::fetch::get(&url).map_err(|err| format!("Download failed: {err}"))?;
+   let bytes = phoenix_runtime::fetch::get(&url)
+      .map_err(|err| i18n::args("Download failed: {}", &[&err.to_string()]))?;
    if !bytes.starts_with(ELF) || memmem::find(&bytes, b"phoenix-version:").is_none() {
-      return Err("Downloaded loader is invalid".to_owned());
+      return Err(i18n::t("Downloaded loader is invalid").to_owned());
    }
    library(bytes)
 }
@@ -141,7 +150,7 @@ pub fn sunbird_signed() -> bool {
 
 fn library(bytes: Vec<u8>) -> Result<patcher::Library, String> {
    patcher::Library::new(patcher::LOADER, bytes)
-      .map_err(|err| format!("Downloaded loader is invalid: {err}"))
+      .map_err(|err| i18n::args("Downloaded loader is invalid: {}", &[&err.to_string()]))
 }
 
 /// Where signed update `name` waits for Android's installer, its directory

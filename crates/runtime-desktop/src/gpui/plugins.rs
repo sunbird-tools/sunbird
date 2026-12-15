@@ -9,6 +9,7 @@ use super::{
    BtnVariant,
    Builder,
    DesktopCompat,
+   FilterMenu,
    PluginFilter,
    RawDiv,
    UiState,
@@ -50,7 +51,7 @@ pub(super) fn render_tab(
    ];
    let dropdown = super::page::Dropdown {
       label:   ui.filter.label(),
-      open:    ui.filter_open,
+      open:    ui.open_filter == Some(FilterMenu::Plugins),
       toggle:  Action::ToggleFilterMenu,
       options: FILTERS
          .into_iter()
@@ -74,11 +75,11 @@ pub(super) fn render_tab(
       .map(|plugin| card(b, plugin))
       .collect();
    let empty = if plugins.is_empty() {
-      "Open Plugin Catalog to install plugins."
+      phoenix_runtime::i18n::t("Open Plugin Catalog to install plugins.")
    } else {
-      "No plugins match the current filters."
+      phoenix_runtime::i18n::t("No plugins match the current filters.")
    };
-   b.push_div(root, grid(b, "Plugins", cards, empty))
+   b.push_div(root, grid(b, phoenix_runtime::i18n::t("Plugins"), cards, empty))
 }
 
 /// Shows Sunbird's plugins folder in the file manager. The opener waits for
@@ -105,7 +106,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "sunbird-toolbar-install-file",
-      "+ File",
+      phoenix_runtime::i18n::t("+ File"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::InstallFromFile,
@@ -113,7 +114,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "sunbird-plugins-folder",
-      "Open Folder",
+      phoenix_runtime::i18n::t("Open Folder"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::OpenPluginsFolder,
@@ -122,7 +123,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "sunbird-bulk-enable",
-      "Enable All",
+      phoenix_runtime::i18n::t("Enable All"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::SetAllPlugins(true),
@@ -130,7 +131,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions = b.push_button(
       actions,
       "sunbird-bulk-disable",
-      "Disable All",
+      phoenix_runtime::i18n::t("Disable All"),
       BtnVariant::Secondary,
       BtnSize::Small,
       Action::SetAllPlugins(false),
@@ -155,7 +156,11 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
    }
    let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
    let badge = if broken {
-      b.chip("Broken on this Discord build", BROKEN, 0.14)
+      b.chip(
+         phoenix_runtime::i18n::t("Broken on this Discord build"),
+         BROKEN,
+         0.14,
+      )
    } else {
       b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform))
    };
@@ -222,7 +227,7 @@ pub(super) fn grid(b: &Builder, title: &str, cards: Vec<RawDiv>, empty: &str) ->
    }
    if cards.is_empty() {
       let mut message = b.card(8.0, 16.0, 8.0, 0.18);
-      message = b.push_div(message, b.text_block("Nothing here", empty));
+      message = b.push_div(message, b.text_block(phoenix_runtime::i18n::t("Nothing here"), empty));
       return b.push_div(body, message);
    }
    let mut rows = b.v_stack(12.0);
