@@ -13,6 +13,7 @@
 //!   can install.
 
 mod arsc;
+mod brand;
 mod bytes;
 mod dex;
 pub mod frida;
@@ -531,7 +532,11 @@ fn patch_split<'a>(
       }
       let name = &record.name;
       let open = prepared.gate == Gate::Open;
-      if open && let Some(dir) = library.and_then(|library| host::lib_dir(name, library)) {
+      if prepared.plugins.is_some()
+         && let Some(data) = brand::replacement(name)
+      {
+         replaced[index] = Some(Some(data.to_vec()));
+      } else if open && let Some(dir) = library.and_then(|library| host::lib_dir(name, library)) {
          let (patched, owned) = if record.method == Method::Stored {
             let data = &mut apk[record.data.clone()];
             (host::patch(name, data, prepared.needed)?, None)
@@ -831,7 +836,11 @@ pub fn merge<'a>(
    let mut added = 0;
    for entry in config_entries.into_iter().flatten() {
       if entry.name.starts_with("res/") && names.insert(entry.name.clone()) {
-         out.push(entry);
+         if let Some(data) = brand::replacement(&entry.name) {
+            out.push(Entry::stored(entry.name.clone(), data)?);
+         } else {
+            out.push(entry);
+         }
          added += 1;
       }
    }

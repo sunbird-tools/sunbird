@@ -16,10 +16,11 @@ pub enum Method {
    AppStateSetTheme,
    KeyboardDismiss,
    UpdatesRestart,
+   AppIconSet,
 }
 
 impl Method {
-   pub const ALL: [Self; 11] = [
+   pub const ALL: [Self; 12] = [
       Self::NetworkingRequest,
       Self::LinkingOpenUrl,
       Self::SystemOverlayToast,
@@ -31,6 +32,7 @@ impl Method {
       Self::AppStateSetTheme,
       Self::KeyboardDismiss,
       Self::UpdatesRestart,
+      Self::AppIconSet,
    ];
 
    #[must_use]
@@ -47,6 +49,7 @@ impl Method {
          Self::AppStateSetTheme => "AppState.setTheme",
          Self::KeyboardDismiss => "Keyboard.dismiss",
          Self::UpdatesRestart => "Updates.restart",
+         Self::AppIconSet => "AppIcon.set",
       }
    }
 
@@ -120,10 +123,11 @@ pub enum Field {
    WindowBackground,
    LightBarIcons,
    StatusBarLight,
+   Req,
 }
 
 impl Field {
-   pub const ALL: [Self; 26] = [
+   pub const ALL: [Self; 27] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -150,6 +154,7 @@ impl Field {
       Self::WindowBackground,
       Self::LightBarIcons,
       Self::StatusBarLight,
+      Self::Req,
    ];
 
    #[must_use]
@@ -181,6 +186,7 @@ impl Field {
          Self::WindowBackground => "windowBackground",
          Self::LightBarIcons => "lightBarIcons",
          Self::StatusBarLight => "statusBarLight",
+         Self::Req => "req",
       }
    }
 }

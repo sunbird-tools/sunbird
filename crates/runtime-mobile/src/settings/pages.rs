@@ -40,6 +40,7 @@ use crate::settings::{
    rows::{
       InputKind,
       button_row,
+      icon_row,
       section,
       switch_row,
       text_field,
@@ -101,6 +102,7 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
       .chain(channel_section())
       .chain([
          section("Plugins", rows),
+
          debug_section(),
          section("About", vec![
             value_row("Version", phoenix_runtime::update::VERSION),
@@ -468,4 +470,43 @@ pub fn install_sections(
    }
    sections.push(section("From Sunbird", listed_rows(plugins, installing, hide_installed)));
    sections
+}
+
+fn icon_rows(include: fn(&crate::icons::LauncherIcon) -> bool) -> Vec<Tree> {
+   let current = phoenix_runtime::app_icon();
+   crate::icons::ICONS
+      .iter()
+      .enumerate()
+      .filter(|(_, icon)| include(icon))
+      .map(|(index, icon)| {
+         icon_row(
+            icon.label,
+            &crate::icons::preview(icon.resource),
+            icon.id == current,
+            Press::ChooseIcon(index),
+         )
+      })
+      .collect()
+}
+
+/// Phoenix's launcher icons, opened from Settings' Sunbird section.
+pub fn phoenix_icons_sections() -> Vec<Tree> {
+   vec![
+      section(
+         "Limited Time",
+         icon_rows(|icon| icon.sunbird && icon.limited),
+      ),
+      section("Sunbird", icon_rows(|icon| icon.sunbird && !icon.limited)),
+   ]
+}
+
+/// Discord's remaining launcher icons, laid out like its own App Icon page.
+pub fn icons_sections() -> Vec<Tree> {
+   vec![
+      section(
+         "Limited Time",
+         icon_rows(|icon| !icon.sunbird && icon.limited),
+      ),
+      section("Discord", icon_rows(|icon| !icon.sunbird && !icon.limited)),
+   ]
 }

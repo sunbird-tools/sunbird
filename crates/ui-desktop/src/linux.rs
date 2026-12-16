@@ -388,6 +388,10 @@ impl DesktopHost for Host {
       std::fs::write(&entry, text).map_err(|err| platform(format!("{}: {err}", entry.display())))
    }
 
+   fn set_taskbar_icon(sunbird: bool) -> Result<(), Error> {
+      set_taskbar_icon(sunbird)
+   }
+
    fn copy(text: &str) -> Result<(), Error> {
       let wayland = env::var_os("WAYLAND_DISPLAY").is_some();
       let mut tools = Vec::with_capacity(3);
@@ -474,27 +478,39 @@ impl DesktopHost for Host {
 /// Plasma draws Discord's app icon for anything named `com.discord.libdiscord`,
 /// whatever the file holds.
 const TRAY_ICON: &[u8] = include_bytes!("tools.sunbird.Sunbird.png");
+const TASKBAR_ICON: &[u8] = include_bytes!("tools.sunbird.MonoDarkGear.png");
+
+/// Writes `bytes` as `name` where the tray and launcher entries can use it.
+fn write_icon(name: &str, bytes: &[u8]) -> Result<PathBuf, Error> {
+   let dir = data_home()
+      .ok_or_else(|| platform("HOME is unset".to_owned()))?
+      .join("sunbird");
+   let png = dir.join(name);
+   let current = std::fs::read(&png).is_ok_and(|current| current == bytes);
+   if !current {
+      std::fs::create_dir_all(&dir)
+         .and_then(|()| std::fs::write(&png, bytes))
+         .map_err(|err| platform(format!("{}: {err}", png.display())))?;
+   }
+   Ok(png)
+}
+
+/// Writes Sunbird's PNG where the tray can use it.
+fn write_sunbird_icon() -> Result<PathBuf, Error> {
+   write_icon("tools.sunbird.Sunbird.png", TRAY_ICON)
+}
+
+/// Writes the Mono Dark Gear launcher artwork the opt-in taskbar entry uses.
+fn write_taskbar_icon() -> Result<PathBuf, Error> {
+   write_icon("tools.sunbird.MonoDarkGear.png", TASKBAR_ICON)
+}
 
 /// Sunbird's own icon, else Discord's from its `AppImage` or package, else
 /// Discord's icon name.
 fn icon() -> String {
-   if let Some(dir) = data_home().map(|data| data.join("sunbird")) {
-      let png = dir.join("tools.sunbird.Sunbird.png");
-      let current = std::fs::read(&png).is_ok_and(|bytes| bytes == TRAY_ICON);
-      let written = if current {
-         Ok(())
-      } else {
-         std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&png, TRAY_ICON))
-      };
-      match written {
-         Ok(()) => return png.to_string_lossy().into_owned(),
-         Err(err) => {
-            log::warn!(
-               "tray: writing {}: {err}, using Discord's icon",
-               png.display()
-            );
-         },
-      }
+   match write_sunbird_icon() {
+      Ok(png) => return png.to_string_lossy().into_owned(),
+      Err(err) => log::warn!("tray: {err}, using Discord's icon"),
    }
    env::current_exe()
       .ok()
@@ -511,6 +527,151 @@ fn icon() -> String {
          || "com.discord.libdiscord".to_owned(),
          |png| png.to_string_lossy().into_owned(),
       )
+}
+
+/// Whether `dir` holds an icon file named `name`, whatever its extension.
+fn icon_file(dir: &std::path::Path, name: &str) -> bool {
+   std::fs::read_dir(dir).is_ok_and(|entries| {
+      entries
+         .filter_map(Result::ok)
+         .any(|entry| entry.path().file_stem().is_some_and(|stem| stem == name))
+   })
+}
+
+/// Whether `name` resolves in an icon theme root (`share/icons` or `~/.icons`).
+fn themed_icon(root: &std::path::Path, name: &str) -> bool {
+   let Ok(sizes) = std::fs::read_dir(root.join("hicolor")) else {
+      return false;
+   };
+   sizes
+      .filter_map(Result::ok)
+      .any(|size| icon_file(&size.path().join("apps"), name))
+}
+
+/// Whether an icon named `name` resolves under every theme, matching
+/// `sunbird-linux.sh`'s fallback for Discord's own entry.
+fn icon_exists(name: &str) -> bool {
+   let system = env::var_os("XDG_DATA_DIRS")
+      .filter(|dirs| !dirs.is_empty())
+      .unwrap_or_else(|| std::ffi::OsString::from("/usr/local/share:/usr/share"));
+   let mut shares = data_home().into_iter().chain(env::split_paths(&system));
+   let home_icons = env::var_os("HOME")
+      .map(PathBuf::from)
+      .map(|home| home.join(".icons"));
+   shares.any(|share| {
+      themed_icon(&share.join("icons"), name) || icon_file(&share.join("pixmaps"), name)
+   }) || home_icons.is_some_and(|icons| themed_icon(&icons, name))
+}
+
+/// Discord's own launcher icon name, preferring its `AppImage` desktop-id icon.
+fn discord_icon() -> &'static str {
+   if icon_exists("com.discord.libdiscord") {
+      "com.discord.libdiscord"
+   } else {
+      "discord"
+   }
+}
+
+/// The hidden entry Plasma and other desktops match to Discord's window class.
+fn taskbar_entry() -> Option<PathBuf> {
+   data_home().map(|data| data.join("applications/com.discord.libdiscord.desktop"))
+}
+
+/// Sunbird's installer owns entries carrying its comment or launcher path.
+fn managed_entry(text: &str) -> bool {
+   text
+      .lines()
+      .any(|line| line == "Comment=Discord with Sunbird")
+      || text
+         .lines()
+         .any(|line| line.starts_with("Exec=") && line.contains("/sunbird"))
+}
+
+/// `text` with its first `Icon=` line replaced, or one appended when missing.
+fn entry_with_icon(text: &str, icon: &str) -> String {
+   let mut out = String::with_capacity(text.len() + icon.len() + 8);
+   let mut replaced = false;
+   for line in text.lines() {
+      if line.starts_with("Icon=") {
+         if !replaced {
+            out.push_str("Icon=");
+            out.push_str(icon);
+            out.push('\n');
+            replaced = true;
+         }
+      } else {
+         out.push_str(line);
+         out.push('\n');
+      }
+   }
+   if !replaced {
+      out.push_str("Icon=");
+      out.push_str(icon);
+      out.push('\n');
+   }
+   out
+}
+
+/// The same Discord-matching entry `sunbird-linux.sh` writes, with `icon`.
+fn hidden_entry(launcher: &std::path::Path, icon: &str) -> String {
+   format!(
+      concat!(
+         "[Desktop Entry]\nType=Application\nName=Discord\nComment=Discord with Sunbird\n",
+         "Exec=\"{}\" %U\nIcon={}\nStartupWMClass=com.discord.libdiscord\n",
+         "NoDisplay=true\nTerminal=false\nCategories=Network;InstantMessaging;\n",
+         "MimeType=x-scheme-handler/discord;\n"
+      ),
+      launcher.display(),
+      icon
+   )
+}
+
+/// Writes the hidden launcher entry with Sunbird's or Discord's icon.
+fn set_taskbar_icon(sunbird: bool) -> Result<(), Error> {
+   let entry = taskbar_entry().ok_or_else(|| platform("HOME is unset".to_owned()))?;
+   let existing = std::fs::read_to_string(&entry).ok();
+   if existing.is_none() && !sunbird {
+      return Ok(());
+   }
+   if let Some(text) = &existing
+      && !managed_entry(text)
+   {
+      if sunbird {
+         return Err(platform(format!(
+            "{} is not managed by Sunbird, leaving it untouched",
+            entry.display()
+         )));
+      }
+      return Ok(());
+   }
+   let icon = if sunbird {
+      write_taskbar_icon()?.to_string_lossy().into_owned()
+   } else {
+      discord_icon().to_owned()
+   };
+   let text = if let Some(text) = existing {
+      entry_with_icon(&text, &icon)
+   } else {
+      let launcher = Host::launcher()
+         .ok_or_else(|| platform("the Sunbird launcher is not installed".to_owned()))?;
+      hidden_entry(&launcher, &icon)
+   };
+   if let Some(dir) = entry.parent() {
+      std::fs::create_dir_all(dir).map_err(|err| platform(format!("{}: {err}", dir.display())))?;
+   }
+   let tmp = entry.with_extension("desktop.tmp");
+   std::fs::write(&tmp, text)
+      .and_then(|()| std::fs::rename(&tmp, &entry))
+      .map_err(|err| platform(format!("{}: {err}", entry.display())))?;
+   if let Some(dir) = entry.parent() {
+      let _ = Command::new("update-desktop-database")
+         .arg(dir)
+         .stdin(Stdio::null())
+         .stdout(Stdio::null())
+         .stderr(Stdio::null())
+         .status();
+   }
+   Ok(())
 }
 
 fn start_indicator() -> Result<(), Error> {
@@ -559,4 +720,35 @@ fn start_indicator() -> Result<(), Error> {
             message: format!("tray thread: {err}"),
          }
       })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      entry_with_icon,
+      hidden_entry,
+      managed_entry,
+   };
+
+   #[test]
+   fn hidden_entry_is_managed_and_carries_the_icon() {
+      let entry = hidden_entry(
+         std::path::Path::new("/home/u/.local/share/sunbird/sunbird"),
+         "sunbird",
+      );
+      assert!(managed_entry(&entry));
+      assert!(entry.contains("Icon=sunbird\n"));
+      assert!(entry.contains("StartupWMClass=com.discord.libdiscord\n"));
+   }
+
+   #[test]
+   fn replacing_the_icon_preserves_the_entry() {
+      let before = "[Desktop Entry]\nName=Discord\nIcon=discord\nIcon=duplicate\nNoDisplay=true\n";
+      let after = entry_with_icon(before, "sunbird");
+      assert_eq!(
+         after,
+         "[Desktop Entry]\nName=Discord\nIcon=sunbird\nNoDisplay=true\n"
+      );
+      assert!(entry_with_icon("[Desktop Entry]\n", "sunbird").ends_with("Icon=sunbird\n"));
+   }
 }

@@ -30,8 +30,10 @@ use crate::settings::{
       log_lines,
    },
    pages::{
+      icons_sections,
       install_sections,
       main_sections,
+      phoenix_icons_sections,
    },
    plugin::plugin_sections,
    themes,
@@ -281,6 +283,8 @@ impl Settings {
          },
          Job::Press(Press::OpenPlugin(index)) => self.open_page(PageKind::Plugin(index)),
          Job::Press(Press::OpenTheme(index)) => self.open_page(PageKind::Theme(index)),
+         Job::Press(Press::OpenIcons) => self.open_page(PageKind::Icons),
+         Job::Press(Press::OpenPhoenixIcons) => self.open_page(PageKind::PhoenixIcons),
          Job::Press(Press::OpenInstall) => {
             self.install_status = None;
             self.open_page(PageKind::Install)
@@ -291,6 +295,7 @@ impl Settings {
             press @ (Press::Toggle(_)
             | Press::Setting(..)
             | Press::Choose(..)
+            | Press::ChooseIcon(..)
             | Press::ToggleStaff
             | Press::ToggleRemoteShell
             | Press::ToggleChannel
@@ -322,6 +327,8 @@ impl Settings {
       match kind {
          PageKind::Main => (TITLE.to_owned(), main_sections(&self.plugins)),
          PageKind::Console => ("Console".to_owned(), console_sections()),
+         PageKind::Icons => ("App Icon".to_owned(), icons_sections()),
+         PageKind::PhoenixIcons => ("Launcher icons".to_owned(), phoenix_icons_sections()),
          PageKind::Install => {
             (
                "Install plugin".to_owned(),

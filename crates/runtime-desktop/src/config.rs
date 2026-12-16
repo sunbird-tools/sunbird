@@ -32,6 +32,8 @@ pub struct LauncherConfig {
    /// Unlocks unsupported developer tools (like installing any Discord build
    /// from manifests on Windows) and marks `/debug` reports accordingly.
    pub developer_mode:     bool,
+   /// Linux's Discord-matching launcher entry uses Sunbird's taskbar icon.
+   pub sunbird_taskbar_icon: bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:            Channel,
@@ -46,6 +48,7 @@ impl Default for LauncherConfig {
          auto_update:        true,
          patch_build_expiry: true,
          developer_mode:     false,
+         sunbird_taskbar_icon: false,
          channel:            Channel::Stable,
       }
    }
@@ -76,6 +79,7 @@ impl LauncherConfig {
             "auto_update" => config.auto_update = value,
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
+            "sunbird_taskbar_icon" => config.sunbird_taskbar_icon = value,
             _ => {},
          }
       }
@@ -85,13 +89,17 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\n",
+         concat!(
+            "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\n",
+            "patch_build_expiry={}\ndeveloper_mode={}\nsunbird_taskbar_icon={}\n"
+         ),
          self.onboarded,
          self.auto_start,
          self.start_minimized,
          self.auto_update,
          self.patch_build_expiry,
-         self.developer_mode
+         self.developer_mode,
+         self.sunbird_taskbar_icon
       );
       text.push_str("channel=");
       text.push_str(self.channel.name());
@@ -179,7 +187,18 @@ fn save() -> Result<(), String> {
    std::fs::write(&tmp, config.render())
       .and_then(|()| std::fs::rename(&tmp, &path))
       .map_err(|err| format!("{}: {err}", path.display()))?;
-   phoenix_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())
+   let mut error = phoenix_ui_desktop::set_autostart(config.autostart())
+      .err()
+      .map(|err| err.to_string());
+   #[cfg(target_os = "linux")]
+   if let Err(err) = phoenix_ui_desktop::set_taskbar_icon(config.sunbird_taskbar_icon) {
+      let err = err.to_string();
+      error = Some(match error {
+         Some(before) => format!("{before}; {err}"),
+         None => err,
+      });
+   }
+   error.map_or(Ok(()), Err)
 }
 
 /// Saves `channel` as the one the launcher starts from next, keeping the
@@ -218,6 +237,7 @@ mod tests {
             && defaults.auto_update
             && defaults.patch_build_expiry
             && !defaults.developer_mode
+            && !defaults.sunbird_taskbar_icon
             && defaults.channel == Channel::Stable
       );
    }
@@ -231,6 +251,7 @@ mod tests {
          auto_update:        false,
          patch_build_expiry: false,
          developer_mode:     true,
+         sunbird_taskbar_icon: true,
          channel:            Channel::Prerelease,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);

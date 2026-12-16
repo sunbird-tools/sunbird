@@ -162,6 +162,23 @@ fn startup_card(b: &Builder) -> RawDiv {
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
    );
+   #[cfg(target_os = "linux")]
+   {
+      start_card = b.push_div(start_card, b.divider());
+      start_card = b.push_div(
+         start_card,
+         b.switch_row(
+            "sunbird-taskbar-icon",
+            "Use Sunbird taskbar icon",
+            Some(
+               "Show Sunbird instead of Discord in Linux's launcher entry. Applies the next \
+                time Discord starts.",
+            ),
+            config.sunbird_taskbar_icon,
+            Action::SetStartupSetting(|config, on| config.sunbird_taskbar_icon = on),
+         ),
+      );
+   }
    let failed = crate::health::snapshot().feature_failures();
    if !failed.is_empty() {
       let names = failed

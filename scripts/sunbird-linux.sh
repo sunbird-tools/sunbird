@@ -25,19 +25,20 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 home=$data/sunbird
 terminal_entry=$HOME/.local/bin/sunbird
 # Discord rewrites this entry on every start while it has X-Discord-AppImage.
-# Hidden: desktops match Discord's window to it by name, so it gives the
-# taskbar Discord's icon while the menu lists Sunbird's own entry.
+# Hidden: desktops match Discord's window to it by name, so its icon is the
+# one the taskbar shows. Sunbird's settings can opt into Sunbird's icon there.
 entry=$data/applications/com.discord.libdiscord.desktop
 menu_entry=$data/applications/sunbird.desktop
 gate_entry=$data/applications/sunbird-gate-only.desktop
 icon=$data/icons/hicolor/scalable/apps/tools.sunbird.Sunbird.svg
+taskbar_icon_file=$data/icons/hicolor/144x144/apps/tools.sunbird.MonoDarkGear.png
 
 if [ "${1:-}" = --uninstall ]; then
    if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/sunbird" ]; then
       rm -f "$terminal_entry"
    fi
    # The login entry Sunbird's settings add (`crates/ui-desktop/src/linux.rs`).
-   rm -rf "$home" "$entry" "$menu_entry" "$gate_entry" "$icon" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sunbird.desktop"
+   rm -rf "$home" "$entry" "$menu_entry" "$gate_entry" "$icon" "$taskbar_icon_file" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sunbird.desktop"
    echo "Sunbird is uninstalled. Discord itself was not changed."
    exit 0
 fi
@@ -541,6 +542,81 @@ then
 else
    echo "Couldn't write Sunbird's icon to $icon, so the menu shows a generic one." >&2
 fi
+# Mono Dark Gear is only for the hidden Discord-matching entry when the
+# taskbar option is on.
+if mkdir -p "${taskbar_icon_file%/*}" 2>/dev/null && base64 -d >"$taskbar_icon_file" 2>/dev/null <<'EOF'
+iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAMAAADQmBKKAAADAFBMVEUXEhQAAAD+9+QKBgj88d72
+69kXEhMXERQsJycXEhQ5NTRMR0XKxbfb1cYVEhRZVFBCPDuqpZkUExMWEhNwamR5dG66s6bi28vC
+vK6Ig3sWEhOZlIqQioIhHB2inJKyraFiXFhnYVyCfHUVDhUkAABGQD7UzsAWDxIkHyAkIB/v7uUA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAvamZhAAABAHRSTlP+AP/////Ms/9v/////y////8US////////5X/////////
+/yMH//9D////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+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
+YII=
+EOF
+then
+   :
+else
+   echo "Couldn't write Sunbird's taskbar icon to $taskbar_icon_file." >&2
+fi
 cat >"$menu_entry" <<EOF
 [Desktop Entry]
 Type=Application
@@ -570,13 +646,17 @@ has_icon() (
 # com.discord.libdiscord, the theme's discord icon stands in.
 discord_icon=discord
 has_icon com.discord.libdiscord && discord_icon=com.discord.libdiscord
+runtime_conf=${LIBDISCORD_DATA_DIR:-$data/discord-phoenix}/sunbird/launcher.conf
+taskbar_icon=$discord_icon
+grep -qx 'sunbird_taskbar_icon=true' "$runtime_conf" 2>/dev/null &&
+   taskbar_icon=tools.sunbird.MonoDarkGear
 cat >"$entry" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Discord
 Comment=Discord with Sunbird
 Exec="$home/sunbird"$exec_args %U
-Icon=$discord_icon
+Icon=$taskbar_icon
 StartupWMClass=com.discord.libdiscord
 NoDisplay=true
 Terminal=false

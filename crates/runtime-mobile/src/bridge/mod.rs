@@ -145,8 +145,17 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
    if haptics_disabled() && crate::host::is_module(head, crate::host::Module::Haptics) {
       return Action::Drop;
    }
-   if crate::settings::theme::wants(head) {
-      let frame = frame();
+   let icon = crate::icons::wants(head);
+   let theme = crate::settings::theme::wants(head);
+   let api = discord::wants(head);
+   if !icon && !theme && !api {
+      return Action::Pass;
+   }
+   let frame = frame();
+   if icon {
+      return crate::icons::intercept_call(&frame);
+   }
+   if theme {
       return match crate::themes::set_theme(&frame) {
          Action::Drop => Action::Drop,
          Action::Pass => {
@@ -159,11 +168,7 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
          },
       };
    }
-   if discord::wants(head) {
-      discord::intercept_call(&frame())
-   } else {
-      Action::Pass
-   }
+   discord::intercept_call(&frame)
 }
 
 /// A guest-to-host UI batch without its 4 zero bytes, and the lock to hold

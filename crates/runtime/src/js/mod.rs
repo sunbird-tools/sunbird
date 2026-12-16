@@ -271,6 +271,8 @@ struct Choices<'a> {
    staff:        bool,
    #[serde(default)]
    remote_shell: bool,
+   #[serde(default)]
+   app_icon:     Option<String>,
 }
 
 impl Default for Choices<'_> {
@@ -281,6 +283,7 @@ impl Default for Choices<'_> {
          settings:     Cow::Owned(BTreeMap::new()),
          staff:        false,
          remote_shell: false,
+         app_icon:     None,
       }
    }
 }
@@ -806,6 +809,10 @@ impl Engine {
             settings,
             staff: crate::staff_enabled(),
             remote_shell,
+            app_icon: crate::APP_ICON
+               .read()
+               .unwrap_or_else(std::sync::PoisonError::into_inner)
+               .clone(),
          })
       });
       let path = state().choices_path();
@@ -1181,6 +1188,10 @@ pub fn load_plugins(
    };
    crate::STAFF.store(choices.staff, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
+   crate::APP_ICON
+      .write()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .clone_from(&choices.app_icon);
    if let Some(platform) = crate::platform() {
       platform.staff(&state.image);
    }

@@ -273,6 +273,11 @@ trait DesktopHost {
       Err(Error::Unsupported)
    }
 
+   /// Uses Sunbird's icon in the launcher entry the taskbar follows.
+   fn set_taskbar_icon(_sunbird: bool) -> Result<(), Error> {
+      Err(Error::Unsupported)
+   }
+
    /// Makes `discord://` links start Discord through [`Self::launcher`].
    fn claim_links() -> Result<(), Error> {
       Err(Error::Unsupported)
@@ -512,6 +517,11 @@ pub fn launcher() -> Option<PathBuf> {
 /// Adds or removes the OS entry that starts Sunbird's launcher at login.
 pub fn set_autostart(mode: Autostart) -> Result<(), Error> {
    Os::set_autostart(mode)
+}
+
+/// Uses Sunbird's icon in the launcher entry the taskbar follows.
+pub fn set_taskbar_icon(sunbird: bool) -> Result<(), Error> {
+   Os::set_taskbar_icon(sunbird)
 }
 
 /// Makes `discord://` links open Discord with Sunbird.
