@@ -152,6 +152,8 @@ struct Manifest {
    id:          Option<String>,
    #[serde(default)]
    platform:    PluginPlatform,
+   #[serde(default)]
+   sliders:     Vec<String>,
    description: Option<String>,
    version:     Option<String>,
    author:      Option<String>,
@@ -233,6 +235,8 @@ pub struct Guest {
    allowed:  Duration,
    /// `None` until `init` returns. The executor turns a refusal into the failed state.
    init:     Option<Result<(), String>>,
+   /// The store keeps this alive even if the init future traps and unwinds.
+   init_guard: Option<imports::Held>,
    /// While `on-request` runs on a request that can be held: the token the
    /// plugin asked to hold it under, if it did.
    hold:     imports::HoldAsk,
@@ -382,7 +386,7 @@ enum Lifecycle {
    Off,
    Starting { token: u64, traps: u32 },
    Running { session: Arc<Session>, traps: u32 },
-   Backoff { token: u64, traps: u32 },
+   Backoff { token: u64, traps: u32, guard: Option<imports::Held> },
    Failed(String),
 }
 
@@ -876,6 +880,7 @@ impl Host {
       let header = Header {
          id:          manifest.id,
          platform:    manifest.platform,
+         sliders:     manifest.sliders,
          description: manifest.description,
          version:     manifest.version,
          author:      manifest.author,
@@ -911,6 +916,11 @@ impl Host {
          header,
          state: Mutex::new(state),
       });
+      let guard = if pre.is_some() {
+         initializing(name)
+      } else {
+         None
+      };
       let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
       if let Some(previous) = previous {
          previous.stop(Lifecycle::Off);
@@ -920,12 +930,18 @@ impl Host {
       let Some(pre) = pre else {
          return false;
       };
-      self.boot(&plugin, &pre, token);
+      self.boot(&plugin, &pre, token, guard);
       true
    }
 
    /// Starts a session for `plugin` if it is still starting under `token`.
-   fn boot(&'static self, plugin: &Arc<Plugin>, pre: &InstancePre<Guest>, token: u64) {
+   fn boot(
+      &'static self,
+      plugin: &Arc<Plugin>,
+      pre: &InstancePre<Guest>,
+      token: u64,
+      guard: Option<imports::Held>,
+   ) {
       let session = Arc::new(Session::new(
          Arc::clone(&plugin.shared),
          Arc::downgrade(plugin),
@@ -947,6 +963,7 @@ impl Host {
          cpu_at:   Duration::ZERO,
          allowed:  Duration::ZERO,
          init:     None,
+         init_guard: guard,
          hold:     imports::HoldAsk::Closed,
          clicked:       bindings::sunbird::plugin::ui::ClickSpot::Message,
          clicked_piece: None,
@@ -997,14 +1014,18 @@ impl Host {
       session.run(Box::new(move |accessor, instance| {
          Box::pin(async move {
             let started = instance.lifecycle.call_init(accessor).await?;
-            accessor.with(|mut access| access.get().init = Some(started));
+            accessor.with(|mut access| {
+               let guest = access.get();
+               guest.init = Some(started);
+               guest.init_guard = None;
+            });
             Ok(())
          })
       }));
    }
 
    /// Compiles plugin `plugin` and boots it under `token`.
-   fn restart(&'static self, plugin: &Arc<Plugin>, token: u64) {
+   fn restart(&'static self, plugin: &Arc<Plugin>, token: u64, guard: Option<imports::Held>) {
       let name = &plugin.shared.name;
       let bytes = match plugin.source.read() {
          Ok(bytes) => bytes,
@@ -1027,7 +1048,7 @@ impl Host {
          }
       });
       match linked {
-         Ok(pre) => self.boot(plugin, &pre, token),
+         Ok(pre) => self.boot(plugin, &pre, token, guard),
          Err(err) => plugin.fail_start(token, err.to_string()),
       }
    }
@@ -1140,7 +1161,7 @@ impl Host {
          *state = Lifecycle::Starting { token, traps: 0 };
       }
       self.cut_short(name);
-      self.restart(&plugin, token);
+      self.restart(&plugin, token, initializing(name));
       Ok(())
    }
 
@@ -1226,20 +1247,21 @@ impl Host {
          return;
       };
       let token = token();
-      let old = {
-         let mut state = lock(&plugin.state);
-         if matches!(*state, Lifecycle::Off | Lifecycle::Unsupported { .. }) {
-            return;
-         }
-         std::mem::replace(&mut *state, Lifecycle::Starting { token, traps: 0 })
-      };
+      let mut state = lock(&plugin.state);
+      if matches!(*state, Lifecycle::Off | Lifecycle::Unsupported { .. }) {
+         return;
+      }
+      // A trap can drop the old session's last hold as soon as it sees Starting.
+      let guard = initializing(name);
+      let old = std::mem::replace(&mut *state, Lifecycle::Starting { token, traps: 0 });
+      drop(state);
       if let Lifecycle::Running { session, .. } = old {
          session.close();
       }
       // The new session loads its native libraries again, whose `init` runs
       // on the same image and expects the old hooks gone.
       crate::native::unload(name);
-      self.restart(&plugin, token);
+      self.restart(&plugin, token, guard);
    }
 
    /// Each wasm plugin the user turned on or off against its default.
@@ -1453,7 +1475,7 @@ impl Plugin {
 
    /// Restarts after a backoff when `session`, which trapped, still runs the
    /// plugin, and turns it off after the last one.
-   fn trapped_in(self: &Arc<Self>, session: &Arc<Session>, err: &wasmtime::Error) {
+   fn trapped_in(self: &Arc<Self>, session: &Arc<Session>, err: &wasmtime::Error, mut dead: Live) {
       let name = &self.shared.name;
       let mut state = lock(&self.state);
       let Lifecycle::Running { session: now, traps } = &*state else {
@@ -1470,6 +1492,7 @@ impl Plugin {
             Lifecycle::Failed(format!("trapped {traps} times, last: {err:#}")),
          );
          drop(state);
+         drop(dead);
          if let Lifecycle::Running { session, .. } = old {
             session.close();
          }
@@ -1478,13 +1501,26 @@ impl Plugin {
       };
       log::error!("[{name}] trapped, restarting in {wait:?}: {err:#}");
       let token = token();
-      let old = std::mem::replace(&mut *state, Lifecycle::Backoff { token, traps });
+      // Transfer the init guard or acquire its replacement before the old
+      // store releases its last hold. Cancelling backoff drops the guard.
+      let retry = session::exec().zip(host());
+      let next = if retry.is_some() {
+         Lifecycle::Backoff {
+            token,
+            traps,
+            guard: dead.store.data_mut().init_guard.take().or_else(|| initializing(name)),
+         }
+      } else {
+         Lifecycle::Failed("restart unavailable".to_owned())
+      };
+      let old = std::mem::replace(&mut *state, next);
       drop(state);
+      drop(dead);
       if let Lifecycle::Running { session, .. } = old {
          session.close();
       }
       crate::native::unload(name);
-      let (Some(exec), Some(host)) = (session::exec(), host()) else {
+      let Some((exec, host)) = retry else {
          return;
       };
       let plugin = Arc::downgrade(self);
@@ -1494,21 +1530,23 @@ impl Plugin {
             let Some(plugin) = plugin.upgrade() else {
                return;
             };
-            {
+            let retry_guard = {
                let mut state = lock(&plugin.state);
-               let Lifecycle::Backoff { token: now, traps } = *state else {
+               let Lifecycle::Backoff { token: now, traps, ref mut guard } = *state else {
                   return;
                };
                if now != token {
                   return;
                }
+               let transferred = guard.take();
                *state = Lifecycle::Starting { token, traps };
-            }
+               transferred
+            };
             // Compiling can take a second, which the executor can't spend.
             let starting = Arc::clone(&plugin);
             if let Err(err) = std::thread::Builder::new()
                .name("sunbird-wasm-restart".to_owned())
-               .spawn(move || host.restart(&starting, token))
+               .spawn(move || host.restart(&starting, token, retry_guard))
             {
                plugin.fail_start(token, format!("no restart thread: {err}"));
             }
@@ -1623,6 +1661,87 @@ impl SavedChoices {
          chosen:  self.settings.remove(name).unwrap_or_default(),
       }
    }
+}
+
+#[test]
+fn startup_requires_both_package_and_consent() {
+   let home = std::env::temp_dir().join(format!("sunbird-opt-{}", std::process::id()));
+   std::fs::create_dir(&home).unwrap();
+   std::fs::create_dir(home.join("plugins")).unwrap();
+   let path = home.join("plugins.json");
+   let file = home.join("plugins/example.wasm");
+   std::fs::write(&path, r#"{"enabled":["example"]}"#).unwrap();
+   assert!(!opted_in(&home, "example"));
+   for invalid in [Vec::new(), platform_tests::component(r#"{"platform":"unknown"}"#)] {
+      std::fs::write(&file, invalid).unwrap();
+      assert!(!opted_in(&home, "example"));
+   }
+   let mut bytes = platform_tests::component(r#"{"enabled":false}"#);
+   bytes.push(0xff);
+   std::fs::write(&file, &bytes).unwrap();
+   assert!(!opted_in(&home, "example"));
+   bytes.pop();
+   std::fs::write(&file, bytes).unwrap();
+   // A valid manifest without a lifecycle cannot request native changes.
+   assert!(!opted_in(&home, "example"));
+   if let Some(path) = std::env::var_os("SUNBIRD_TEST_VOLUME_WASM") {
+      let bytes = std::fs::read(path).unwrap();
+      std::fs::write(&file, &bytes).unwrap();
+      assert!(opted_in(&home, "example"));
+      let cache = std::env::temp_dir().join("sunbird-platform-test");
+      start(&cache).unwrap().check("example", &bytes).unwrap();
+   }
+   for data in [
+      "{}",
+      "invalid",
+      r#"{"enabled":["example"],"disabled":["example"]}"#,
+   ] {
+      std::fs::write(&path, data).unwrap();
+      assert!(!opted_in(&home, "example"));
+   }
+   std::fs::remove_file(path).unwrap();
+   std::fs::remove_file(file).unwrap();
+   std::fs::remove_dir(home.join("plugins")).unwrap();
+   std::fs::remove_dir(home).unwrap();
+}
+
+fn initializing(name: &str) -> Option<imports::Held> {
+   crate::platform()?.initializing(name).map(imports::Held)
+}
+
+/// For features that must be prepared before the plugin host starts.
+/// A missing package or an unreadable preference never grants consent.
+#[must_use]
+pub fn opted_in(home: &Path, name: &str) -> bool {
+   choices(&home.join("plugins.json"), name).is_ok_and(|entry| entry.enabled == Some(true))
+      && !crate::update::replacing_component(home, name)
+      && std::fs::read(home.join("plugins").join(format!("{name}.wasm"))).is_ok_and(|bytes| {
+         wasmparser::Parser::is_component(&bytes)
+            && vet(name, &bytes).is_ok_and(|manifest| manifest.platform.supported())
+            && has_lifecycle(&bytes)
+      })
+}
+
+// Preparation runs before the host can link the component. Only its actual
+// init can take the hold that raises the audio ceiling.
+fn has_lifecycle(bytes: &[u8]) -> bool {
+   use wasmparser::component_types::ComponentEntityType;
+
+   let Ok(types) = wasmparser::Validator::new().validate_all(bytes) else {
+      return false;
+   };
+   let Some(export) = types.component_item_for_export("sunbird:plugin/lifecycle@0.1.0") else {
+      return false;
+   };
+   let ComponentEntityType::Instance(id) = export.ty else {
+      return false;
+   };
+   ["init", "deferred"].iter().all(|&name| {
+      types[id]
+         .exports
+         .get(name)
+         .is_some_and(|item| matches!(item.ty, ComponentEntityType::Func(_)))
+   })
 }
 
 /// Plugin `name`'s entry in the choices file the JS engine keeps.
@@ -1754,7 +1873,7 @@ mod platform_tests {
    }
 
    /// A component holding only `manifest`.
-   fn component(manifest: &str) -> Vec<u8> {
+   pub(super) fn component(manifest: &str) -> Vec<u8> {
       let mut section = Vec::with_capacity(17 + manifest.len());
       section.push(16);
       section.extend_from_slice(b"sunbird:manifest");

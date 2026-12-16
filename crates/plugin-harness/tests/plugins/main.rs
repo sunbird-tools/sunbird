@@ -107,4 +107,5 @@ mod view_icons;
 mod view_raw;
 mod voice_indicator;
 mod voice_message_button;
+mod volume_booster;
 mod who_reacted;

@@ -455,6 +455,71 @@ const ROLE_COLOR: &str = r"
       ) END
    ORDER BY position DESC, length(id), id LIMIT 1";
 
+/// A session's preloaded settings, without falling back to another account.
+/// Check the signed-in user and read the settings in one SQLite snapshot.
+#[cfg(feature = "sqlite")]
+#[must_use]
+pub fn preloaded_for(files: &Path, owner: u64) -> Option<Vec<u8>> {
+   use rusqlite::ErrorCode;
+
+   static WARN: std::sync::Once = std::sync::Once::new();
+   let database = files
+      .join("store")
+      .join(owner.to_string())
+      .join("cache.sqlite");
+   match read_preloaded(&database, owner) {
+      Ok(settings) => settings,
+      Err(err) => {
+         let code = err.sqlite_error_code();
+         match code {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {},
+            Some(ErrorCode::CannotOpen) if matches!(database.try_exists(), Ok(false)) => {},
+            // SQLite messages can contain account paths or settings data.
+            _ => WARN.call_once(|| log::warn!("voice settings: cache read failed ({code:?})")),
+         }
+         None
+      },
+   }
+}
+
+#[cfg(feature = "sqlite")]
+fn read_preloaded(database: &Path, owner: u64) -> rusqlite::Result<Option<Vec<u8>>> {
+   #[derive(serde::Deserialize)]
+   struct Me {
+      id: Id,
+   }
+   #[derive(serde::Deserialize)]
+   #[serde(untagged)]
+   enum Id {
+      Text(String),
+      Number(u64),
+   }
+   let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+   let conn = Connection::open_with_flags(database, flags)?;
+   // A gateway callback may run while Phoenix is writing the database.
+   conn.busy_timeout(std::time::Duration::ZERO)?;
+   let mut stmt = conn.prepare(
+      "SELECT m.v, s.v FROM meta m, user_settings_proto s
+       WHERE m.k = 'me' AND s.k = 'settings.preloaded' AND length(s.v) <= 2097152 LIMIT 2",
+   )?;
+   let mut rows = stmt.query([])?;
+   let Some(row) = rows.next()? else {
+      return Ok(None);
+   };
+   let Ok(me) = serde_json::from_slice::<Me>(row.get_ref(0)?.as_bytes()?) else {
+      return Ok(None);
+   };
+   let matches = match me.id {
+      Id::Text(id) => id == owner.to_string(),
+      Id::Number(id) => id == owner,
+   };
+   if !matches || owner == 0 {
+      return Ok(None);
+   }
+   let settings = row.get::<_, Vec<u8>>(1)?;
+   Ok(rows.next()?.is_none().then_some(settings))
+}
+
 /// Runs `sql` with `args` bound to its `?`s.
 pub fn query(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    crate::platform()
@@ -549,6 +614,47 @@ mod tests {
       fs::write(files.join("accounts.json"), b"{").unwrap();
       assert!(listed_accounts(&files).is_empty(), "a broken file lists none");
       let _ = fs::remove_dir_all(&files);
+   }
+
+   #[test]
+   #[cfg(feature = "sqlite")]
+   fn settings_verify_the_session_and_follow_native_changes() {
+      let files = std::env::temp_dir().join(format!("voice-settings-{}", std::process::id()));
+      let dir = files.join("store").join("11");
+      fs::create_dir_all(&dir).unwrap();
+      let path = dir.join("cache.sqlite");
+      let db = Connection::open(&path).unwrap();
+      db.execute_batch(
+         r#"CREATE TABLE meta(k TEXT PRIMARY KEY, v BLOB);
+            CREATE TABLE user_settings_proto(k TEXT PRIMARY KEY, v BLOB);
+            INSERT INTO meta VALUES('me','{"id":"11"}');
+            INSERT INTO user_settings_proto VALUES('settings.preloaded',X'0102');"#,
+      )
+      .unwrap();
+      assert_eq!(preloaded_for(&files, 11), Some(vec![1, 2]));
+      assert_eq!(preloaded_for(&files, 12), None);
+      #[cfg(windows)]
+      {
+         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+         assert_eq!(preloaded_for(&files, 11), None);
+         db.execute_batch("ROLLBACK").unwrap();
+         assert_eq!(preloaded_for(&files, 11), Some(vec![1, 2]));
+      }
+      db.execute_batch("UPDATE user_settings_proto SET v=X'03'")
+         .unwrap();
+      assert_eq!(preloaded_for(&files, 11), Some(vec![3]));
+      db.execute_batch(r#"UPDATE meta SET v='{"id":12}'"#)
+         .unwrap();
+      assert_eq!(preloaded_for(&files, 11), None);
+      assert_eq!(read_preloaded(&path, 11).unwrap(), None);
+      db.execute_batch("DROP TABLE user_settings_proto").unwrap();
+      assert!(read_preloaded(&path, 11).is_err());
+      assert_eq!(preloaded_for(&files, 11), None);
+      drop(db);
+      fs::remove_file(path).unwrap();
+      fs::remove_dir(dir).unwrap();
+      fs::remove_dir(files.join("store")).unwrap();
+      fs::remove_dir(files).unwrap();
    }
 
    #[test]
