@@ -311,10 +311,14 @@ impl Session {
          .flatten();
       super::pages::flush(self);
       drop(live);
-      drop(dead);
       if let Some(err) = failed {
-         self.trapped(&err);
-      } else if let Some(message) = refused
+         if let (Some(plugin), Some(store)) = (self.plugin.upgrade(), dead) {
+            plugin.trapped_in(self, &err, store);
+         }
+         return;
+      }
+      drop(dead);
+      if let Some(message) = refused
          && let Some(plugin) = self.plugin.upgrade()
       {
          plugin.failed_by(self, format!("init: {message}"));
@@ -370,12 +374,6 @@ impl Session {
             }
             None
          },
-      }
-   }
-
-   fn trapped(self: &Arc<Self>, err: &wasmtime::Error) {
-      if let Some(plugin) = self.plugin.upgrade() {
-         plugin.trapped_in(self, err);
       }
    }
 }

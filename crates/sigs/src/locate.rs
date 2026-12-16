@@ -139,6 +139,8 @@ pub mod voice_controls;
 #[cfg(desktop_locators)]
 pub mod voice_join;
 #[cfg(desktop_locators)]
+pub mod voice_native;
+#[cfg(desktop_locators)]
 pub mod titlebar;
 #[cfg(desktop_locators)]
 pub mod tokio;
@@ -932,6 +934,21 @@ pub const LOCATORS: &[Locator] = &[
             voice_controls::voice_controls(ix).map(|found| format!("{found:x?}"))
          } else {
             Ok("unsupported desktop target".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "native voice volume",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(
+            (ix.isa, ix.image.format),
+            (Isa::X86_64 { .. }, phoenix_hook::image::Format::Pe)
+         ) {
+            voice_native::locate(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok("not used on this platform".to_owned())
          }
       },
    },

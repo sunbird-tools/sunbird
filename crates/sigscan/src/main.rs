@@ -486,6 +486,26 @@ fn check(
    macho: bool,
    only: &[String],
 ) -> misstep::Result<()> {
+   if Path::new(&image.path)
+      .file_name()
+      .is_some_and(|name| name.eq_ignore_ascii_case("discord_media_core.dll"))
+   {
+      if let Some(selected) = only.iter().find(|name| name.as_str() != "native voice audio") {
+         return Err(misstep::Report::msg(format!(
+            "no locator {selected:?} on this platform"
+         )));
+      }
+      return match locate::voice_native::locate_audio(image) {
+         Ok(found) => {
+            println!("ok    {:<20} {found:x?}", "native voice audio");
+            Ok(())
+         },
+         Err(why) => {
+            println!("MISS  {:<20} {why}", "native voice audio");
+            Err(misstep::Report::msg("1 locators missed this build"))
+         },
+      };
+   }
    let at = |addr: usize| format!("{addr:#x}");
    let http = LazyLock::new(|| locate::http::http_transport(ix));
    let gpui = LazyLock::new(|| locate::gpui::gpui(ix));
@@ -502,6 +522,22 @@ fn check(
          only,
          pending: Vec::new(),
       };
+      if image.format == Format::Pe && machine == Machine::X86_64 {
+         // The pinned package check starts at the executable, not the audio
+         // DLL. Skip a missing companion on standalone executable checks unless
+         // this locator was requested directly.
+         let path = Path::new(&image.path).with_file_name("discord_media_core.dll");
+         let requested = only.iter().any(|selected| selected == "native voice audio");
+         if requested || path.try_exists().unwrap_or(true) {
+            checks.report("native voice audio", move || {
+               let bytes = fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+               let parsed = BinaryFile::parse(&path.to_string_lossy(), &bytes)
+                  .map_err(|err| err.to_string())?;
+               locate::voice_native::locate_audio(parsed.image())
+                  .map(|found| format!("{found:x?}"))
+            });
+         }
+      }
       checks.report("gateway registry", || {
          ix.registry()
             .as_ref()

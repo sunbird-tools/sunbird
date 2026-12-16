@@ -403,6 +403,49 @@ const ROLE_COLOR: &str = r"
       ) END
    ORDER BY position DESC, length(id), id LIMIT 1";
 
+/// A session's preloaded settings, without falling back to another account.
+/// Check the signed-in user and read the settings in one SQLite snapshot.
+#[cfg(feature = "sqlite")]
+#[must_use]
+pub fn preloaded_for(files: &Path, owner: u64) -> Option<Vec<u8>> {
+   #[derive(serde::Deserialize)]
+   struct Me {
+      id: Id,
+   }
+   #[derive(serde::Deserialize)]
+   #[serde(untagged)]
+   enum Id {
+      Text(String),
+      Number(u64),
+   }
+   let database = files
+      .join("store")
+      .join(owner.to_string())
+      .join("cache.sqlite");
+   let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+   let conn = Connection::open_with_flags(database, flags).ok()?;
+   // A gateway callback may run while Phoenix is writing the database.
+   conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+   let mut stmt = conn
+      .prepare(
+         "SELECT m.v, s.v FROM meta m, user_settings_proto s
+       WHERE m.k = 'me' AND s.k = 'settings.preloaded' AND length(s.v) <= 2097152 LIMIT 2",
+      )
+      .ok()?;
+   let mut rows = stmt.query([]).ok()?;
+   let row = rows.next().ok()??;
+   let me: Me = serde_json::from_slice(row.get_ref(0).ok()?.as_bytes().ok()?).ok()?;
+   let matches = match me.id {
+      Id::Text(id) => id == owner.to_string(),
+      Id::Number(id) => id == owner,
+   };
+   if !matches || owner == 0 {
+      return None;
+   }
+   let settings = row.get::<_, Vec<u8>>(1).ok()?;
+   rows.next().ok()?.is_none().then_some(settings)
+}
+
 /// Runs `sql` with `args` bound to its `?`s.
 pub fn query(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    crate::platform()
@@ -480,6 +523,43 @@ mod tests {
       fs::create_dir_all(files.join("store").join("2")).unwrap();
       assert_eq!(caches(&files).unwrap(), [account.join("cache.sqlite")]);
       let _ = fs::remove_dir_all(&files);
+   }
+
+   #[test]
+   #[cfg(feature = "sqlite")]
+   fn settings_verify_the_session_and_follow_native_changes() {
+      let files = std::env::temp_dir().join(format!("voice-settings-{}", std::process::id()));
+      let dir = files.join("store").join("11");
+      fs::create_dir_all(&dir).unwrap();
+      let path = dir.join("cache.sqlite");
+      let db = Connection::open(&path).unwrap();
+      db.execute_batch(
+         r#"CREATE TABLE meta(k TEXT PRIMARY KEY, v BLOB);
+            CREATE TABLE user_settings_proto(k TEXT PRIMARY KEY, v BLOB);
+            INSERT INTO meta VALUES('me','{"id":"11"}');
+            INSERT INTO user_settings_proto VALUES('settings.preloaded',X'0102');"#,
+      )
+      .unwrap();
+      assert_eq!(preloaded_for(&files, 11), Some(vec![1, 2]));
+      assert_eq!(preloaded_for(&files, 12), None);
+      #[cfg(windows)]
+      {
+         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+         assert_eq!(preloaded_for(&files, 11), None);
+         db.execute_batch("ROLLBACK").unwrap();
+         assert_eq!(preloaded_for(&files, 11), Some(vec![1, 2]));
+      }
+      db.execute_batch("UPDATE user_settings_proto SET v=X'03'")
+         .unwrap();
+      assert_eq!(preloaded_for(&files, 11), Some(vec![3]));
+      db.execute_batch(r#"UPDATE meta SET v='{"id":12}'"#)
+         .unwrap();
+      assert_eq!(preloaded_for(&files, 11), None);
+      drop(db);
+      fs::remove_file(path).unwrap();
+      fs::remove_dir(dir).unwrap();
+      fs::remove_dir(files.join("store")).unwrap();
+      fs::remove_dir(files).unwrap();
    }
 
    #[test]

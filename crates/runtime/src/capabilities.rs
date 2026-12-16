@@ -102,6 +102,8 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::QuickReactions(_)
          | Tweak::SoundVolume(_)
          | Tweak::IdleTimeout(_)
+         | Tweak::PreserveVoiceVolume
+         | Tweak::NativeVoiceVolume(_)
          | Tweak::SpotifyKeepPlayingInVoice
          | Tweak::SpotifyKeepActivityWhenIdle
          | Tweak::SpotifyFreeListenAlong
@@ -147,6 +149,11 @@ impl Tweak {
          },
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
          Self::MiddleClickAutoscroll | Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
+         Self::PreserveVoiceVolume | Self::NativeVoiceVolume(_)
+            if os != "windows" || arch != "x86_64" =>
+         {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoHaptics => Err(UiRefusal::NotOnThisPlatform),

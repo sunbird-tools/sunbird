@@ -123,6 +123,11 @@ pub fn pane_client(pane: usize) -> Option<usize> {
    held.next().is_none().then_some(client)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn single_client() -> bool {
+   kept() && KEPT.lock().unwrap_or_else(PoisonError::into_inner).len() == 1
+}
+
 /// How far into a client's `ArcInner` its session is looked for. 2.0.100825
 /// keeps it at 0x338 on Linux.
 const SESSION_SPAN: usize = 0x800;

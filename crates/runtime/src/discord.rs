@@ -245,6 +245,36 @@ fn unescaped(path: &str) -> String {
    String::from_utf8_lossy(&out).to_ascii_lowercase()
 }
 
+/// Whether `path` targets Discord's preloaded user settings endpoint after
+/// percent-decoding and segment normalization.
+#[must_use]
+pub fn is_voice_settings_path(path: &str) -> bool {
+   let route = path.split(['?', '#']).next().unwrap_or(path);
+   let decoded = unescaped(route);
+   let mut segments = Vec::new();
+   for segment in decoded.split(['/', '\\']) {
+      match segment {
+         "" | "." => {},
+         ".." => {
+            segments.pop();
+         },
+         part => segments.push(part),
+      }
+   }
+   let without_api = segments.strip_prefix(&["api"]).unwrap_or(&segments);
+   let tail = match without_api {
+      [ver, rest @ ..]
+         if ver.starts_with('v')
+            && ver.len() > 1
+            && ver[1..].bytes().all(|byte| byte.is_ascii_digit()) =>
+      {
+         rest
+      },
+      rest => rest,
+   };
+   tail == ["users", "@me", "settings-proto", "1"]
+}
+
 /// Whether an `onRequest` hook may send a request for `from` to `to` under
 /// the same API base instead.
 ///
@@ -644,6 +674,7 @@ static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Mutex::default);
 
 /// A request whose response `onResponse` hooks wait for.
 pub struct InFlight {
+   voice_owner: Option<u64>,
    method:  String,
    path:    String,
    hooks:   Vec<u64>,
@@ -909,6 +940,7 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
          at: Instant::now(),
          logged: None,
          awaited: Vec::new(),
+         voice_owner: None,
          spotify,
       });
    }
@@ -925,8 +957,16 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
       .into_iter()
       .map(|awaited| awaited.status)
       .collect::<Vec<_>>();
-   (!hooks.is_empty() || !awaited.is_empty()).then(|| {
+   let voice_owner = if is_voice_settings_path(bare)
+      && (method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("PATCH"))
+   {
+      crate::platform().and_then(crate::Platform::voice_settings_owner)
+   } else {
+      None
+   };
+   (!hooks.is_empty() || !awaited.is_empty() || voice_owner.is_some()).then(|| {
       InFlight {
+         voice_owner,
          method: method.to_owned(),
          path: path.to_owned(),
          hooks,
@@ -959,6 +999,7 @@ pub fn watch_logged(
    };
    let mut in_flight = watched.unwrap_or_else(|| {
       InFlight {
+         voice_owner: None,
          method:  method.to_owned(),
          path:    path.to_owned(),
          hooks:   Vec::new(),
@@ -1010,6 +1051,21 @@ pub fn take_response(id: u64) -> Option<InFlight> {
 /// body to deliver, the originals when they take longer than 4 seconds. Blocks.
 #[must_use]
 pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
+   let owner = in_flight.voice_owner;
+   let snapshot = owner.is_some() && in_flight.method.eq_ignore_ascii_case("GET");
+   let (effective, body) = run_hooks(in_flight, status, body);
+   if let Some(owner) = owner
+      && (200..300).contains(&status)
+      && (200..300).contains(&effective)
+      && let Some(updated) =
+         crate::platform().and_then(|p| p.merge_voice_response(owner, snapshot, &body))
+   {
+      return (effective, updated);
+   }
+   (effective, body)
+}
+
+fn run_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
    if let Some(id) = in_flight.logged {
       crate::traffic::finish(id, status, &body, in_flight.at.elapsed());
    }

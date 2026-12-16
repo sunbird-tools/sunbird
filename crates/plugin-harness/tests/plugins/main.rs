@@ -95,3 +95,4 @@ mod valid_user;
 mod view_icons;
 mod view_raw;
 mod voice_indicator;
+mod volume_booster;

@@ -111,6 +111,9 @@ struct Manifest {
    author:      Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    platform:    Option<Vec<String>>,
+   /// Select keys with numeric, evenly spaced choices.
+   #[serde(skip_serializing_if = "Vec::is_empty")]
+   sliders:     Vec<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    enabled:     Option<bool>,
    /// Shown on the site before installing.
@@ -159,6 +162,14 @@ impl Parse for Plugin {
             "description" => manifest.description = Some(input.parse::<LitStr>()?.value()),
             "version" => manifest.version = Some(input.parse::<LitStr>()?.value()),
             "author" => manifest.author = Some(input.parse::<LitStr>()?.value()),
+            "sliders" => {
+               let content;
+               bracketed!(content in input);
+               manifest.sliders = Punctuated::<LitStr, Token![,]>::parse_terminated(&content)?
+                  .iter()
+                  .map(LitStr::value)
+                  .collect();
+            },
             "platform" => {
                let values = if input.peek(syn::token::Bracket) {
                   let content;
@@ -192,7 +203,7 @@ impl Parse for Plugin {
                return Err(syn::Error::new(
                   key.span(),
                   "expected tags, settings, grants, description, version, author, enabled, \
-                   platform, warning, unlisted, restart, min_sunbird or min_discord",
+                   platform, sliders, warning, unlisted, restart, min_sunbird or min_discord",
                ));
             },
          }
