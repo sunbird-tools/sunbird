@@ -43,10 +43,11 @@ struct Guild {
 #[derive(Default)]
 struct State {
    decorator: Option<Decorator>,
-   /// `None` is a server the cache has no row for.
+   /// The server of each channel seen on screen. `None` is one the cache has
+   /// no row for, or that is not in a server.
    guilds:    HashMap<u64, Option<Guild>>,
-   /// The server the last draw was for, whose row is read again when another
-   /// one comes on screen so a transfer of the server shows.
+   /// The channel the last draw was for, whose server is read again when
+   /// another one comes on screen so a transfer of the server shows.
    shown:     Option<u64>,
 }
 
@@ -62,10 +63,19 @@ fn text(cell: &Cell) -> Option<String> {
    }
 }
 
-/// Reads the server's owner and whether it is large from the client's cache,
-/// whose keys are the id zero-padded to 20 digits. Its rows have no `large`, so
-/// a server is large from Discord's threshold of 250 members.
-async fn read(guild: u64) -> Option<Guild> {
+/// Reads the owner and size of the server `channel` is in from the client's
+/// cache, whose keys are the id zero-padded to 20 digits. The place has no
+/// server on Desktop, and the guild rows have no `large`, so a server is large
+/// from Discord's threshold of 250 members.
+async fn read(channel: u64) -> Option<Guild> {
+   let rows = sql(
+      "SELECT json_extract(CAST(v AS TEXT), '$.guild_id') FROM channels WHERE k LIKE ? LIMIT 1"
+         .to_owned(),
+      vec![format!("%:{channel:020}")],
+   )
+   .await
+   .ok()?;
+   let guild: u64 = text(rows.rows.first()?.first()?)?.parse().ok()?;
    let rows = sql(
       "SELECT json_extract(CAST(v AS TEXT), '$.properties.owner_id'), json_extract(CAST(v AS \
        TEXT), '$.member_count') FROM guilds WHERE k = ? LIMIT 1"
@@ -100,15 +110,15 @@ impl Plugin for ForceOwnerCrown {
    }
 
    fn render(tag: Hook, id: u64) -> Option<Rendered> {
-      let guild = current_place().guild?;
+      let channel = current_place().channel?;
       let known = STATE.with_borrow_mut(|state| {
-         if state.shown.replace(guild) != Some(guild) {
-            state.guilds.remove(&guild);
+         if state.shown.replace(channel) != Some(channel) {
+            state.guilds.remove(&channel);
          }
-         let known = state.guilds.get(&guild).copied();
+         let known = state.guilds.get(&channel).copied();
          if known.is_none() {
-            state.guilds.insert(guild, None);
-            defer(tag.into(), guild);
+            state.guilds.insert(channel, None);
+            defer(tag.into(), channel);
          }
          known
       })??;
@@ -128,10 +138,10 @@ impl Plugin for ForceOwnerCrown {
       })
    }
 
-   async fn deferred(_tag: Hook, guild: u64) {
-      let found = read(guild).await;
+   async fn deferred(_tag: Hook, channel: u64) {
+      let found = read(channel).await;
       STATE.with_borrow_mut(|state| {
-         state.guilds.insert(guild, found);
+         state.guilds.insert(channel, found);
          if let Some(decorator) = &state.decorator {
             decorator.invalidate(None);
          }
