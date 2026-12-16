@@ -24,6 +24,8 @@ use sunbird::plugin::{
 };
 use sunbird_sdk::Decoration;
 
+/// Members past which Discord counts a server as large.
+const LARGE: i64 = 250;
 const GOLD: u32 = 0xFFF0_B232;
 const CROWN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 18h14l1.5-9-4.5 3.5L12 6 8 12.5 3.5 9zM5 20h14v2H5z"/></svg>"#;
 
@@ -61,11 +63,12 @@ fn text(cell: &Cell) -> Option<String> {
 }
 
 /// Reads the server's owner and whether it is large from the client's cache,
-/// whose keys are the id zero-padded to 20 digits.
+/// whose keys are the id zero-padded to 20 digits. Its rows have no `large`, so
+/// a server is large from Discord's threshold of 250 members.
 async fn read(guild: u64) -> Option<Guild> {
    let rows = sql(
       "SELECT json_extract(CAST(v AS TEXT), '$.properties.owner_id'), json_extract(CAST(v AS \
-       TEXT), '$.large') FROM guilds WHERE k = ? LIMIT 1"
+       TEXT), '$.member_count') FROM guilds WHERE k = ? LIMIT 1"
          .to_owned(),
       vec![format!("{guild:020}")],
    )
@@ -74,7 +77,7 @@ async fn read(guild: u64) -> Option<Guild> {
    let row = rows.rows.first()?;
    Some(Guild {
       owner: text(row.first()?)?.parse().ok()?,
-      large: matches!(row.get(1), Some(Cell::Integer(1))),
+      large: matches!(row.get(1), Some(Cell::Integer(count)) if *count > LARGE),
    })
 }
 

@@ -475,8 +475,11 @@ impl Discord {
             properties:   cache::Properties {
                owner_id: server.owner.unwrap_or(ACCOUNT).to_string(),
             },
-            large:        server.large,
-            member_count: u32::try_from(server.members.len()).unwrap_or(u32::MAX),
+            member_count: if server.large {
+               300
+            } else {
+               u32::try_from(server.members.len()).unwrap_or(u32::MAX)
+            },
             joined_at_ms: 0,
          })?);
          for (user, member) in &server.members {

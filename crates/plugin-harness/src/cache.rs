@@ -149,7 +149,6 @@ pub struct Properties {
 #[derive(Serialize, Deserialize)]
 pub struct Guild {
    pub properties:   Properties,
-   pub large:        bool,
    pub member_count: u32,
    pub joined_at_ms: u64,
 }
