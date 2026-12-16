@@ -33,6 +33,7 @@ use std::{
       PoisonError,
       atomic::{
          AtomicBool,
+         AtomicU64,
          Ordering,
       },
       mpsc::{
@@ -138,6 +139,8 @@ enum Press {
    ToggleChannel,
    /// Whether the install page leaves out the plugins that are already on.
    ToggleHideInstalled,
+   /// A plugin's row under Sunbird's in Discord's Settings list, by its id.
+   PluginEntry(u64),
    Back,
 }
 
@@ -378,6 +381,58 @@ fn open_discord_update() {
       let _ = worker.send(Job::Press(Press::OpenMain));
       let _ = worker.send(Job::Press(Press::OpenDiscordUpdate));
    }
+}
+
+/// A plugin's row under Sunbird's in Discord's Settings list
+/// (`phoenix.ui.addSettingsEntry`).
+struct PluginEntry {
+   id:     u64,
+   plugin: String,
+   label:  String,
+   icon:   String,
+}
+
+static ENTRIES: Mutex<Vec<PluginEntry>> = Mutex::new(Vec::new());
+
+/// Adds `plugin`'s row, shown from the next time Settings opens. Returns its
+/// id, which its presses carry.
+pub fn add_entry(plugin: String, label: String, icon: Option<String>) -> u64 {
+   static NEXT: AtomicU64 = AtomicU64::new(1);
+   let id = NEXT.fetch_add(1, Ordering::Relaxed);
+   ENTRIES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .push(PluginEntry {
+         id,
+         plugin,
+         label,
+         icon: icon.unwrap_or_else(|| ICON_PLUGIN.to_owned()),
+      });
+   id
+}
+
+pub fn remove_entry(id: u64) {
+   ENTRIES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .retain(|entry| entry.id != id);
+}
+
+pub fn forget_entries(plugin: &str) {
+   ENTRIES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .retain(|entry| entry.plugin != plugin);
+}
+
+/// The rows plugins added, as `(id, label, icon)` in the order they came.
+fn plugin_entries() -> Vec<(u64, String, String)> {
+   ENTRIES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .map(|entry| (entry.id, entry.label.clone(), entry.icon.clone()))
+      .collect()
 }
 
 /// Rebuilds the open pages, for state that changed outside them.

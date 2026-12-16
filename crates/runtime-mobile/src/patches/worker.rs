@@ -223,6 +223,11 @@ pub enum Job {
    },
    /// Unmount a raw JS-built subtree.
    Unmount(u32),
+   /// Redraw a raw JS-built subtree in place.
+   Remount {
+      id:   u32,
+      node: MountNode,
+   },
    /// Run callback `callback` for raw JS mount `mount`.
    MountCallback {
       mount:    u32,
@@ -263,6 +268,7 @@ pub fn queue(job: Job) {
 
 /// Runs `job`'s plugin calls, then returns the ops it leaves for the screen.
 /// The engine and the patch state are never held together.
+#[expect(clippy::too_many_lines, reason = "one arm per job, each a call or two")]
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().redraw(target),
@@ -359,6 +365,7 @@ pub fn run(job: Job) -> Vec<Op> {
          node,
       } => patches().open_mount(id, parent, before, node),
       Job::Unmount(id) => mount::close(id),
+      Job::Remount { id, node } => mount::redrawn(id, node),
       Job::MountCallback {
          mount,
          callback: id,

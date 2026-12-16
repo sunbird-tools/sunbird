@@ -176,6 +176,65 @@ pub enum RequestAction {
    Replace(Vec<u8>),
    /// Answer the request with this status and body instead of sending it.
    Respond { status: u16, body: Vec<u8> },
+   /// Send the request to `path` under the same API base, with `body`.
+   Rewrite { path: String, body: Vec<u8> },
+}
+
+/// The longest path an `onRequest` hook may send a request to.
+const MAX_REWRITE: usize = 2048;
+
+/// `path` with its `%XX` escapes decoded, for checks a server would make
+/// after decoding.
+fn unescaped(path: &str) -> String {
+   let bytes = path.as_bytes();
+   let mut out = Vec::with_capacity(bytes.len());
+   let mut at = 0;
+   while at < bytes.len() {
+      let escaped = (bytes[at] == b'%')
+         .then(|| bytes.get(at + 1..at + 3))
+         .flatten()
+         .and_then(|hex| u8::from_str_radix(str::from_utf8(hex).ok()?, 16).ok());
+      if let Some(byte) = escaped {
+         out.push(byte);
+         at += 3;
+      } else {
+         out.push(bytes[at]);
+         at += 1;
+      }
+   }
+   String::from_utf8_lossy(&out).to_ascii_lowercase()
+}
+
+/// Whether an `onRequest` hook may send a request for `from` to `to` under
+/// the same API base instead.
+///
+/// `to` must be an absolute path with no host, fragment, backslash, white
+/// space, dot segment or escaped slash, and neither path a private one. The
+/// host stays the API's, whatever the path holds.
+#[must_use]
+pub fn rewrite_allowed(from: &str, to: &str) -> bool {
+   let route = to.split('?').next().unwrap_or(to);
+   let plain = unescaped(route);
+   to.len() <= MAX_REWRITE
+      && route.starts_with('/')
+      && !route.starts_with("//")
+      && !to.contains(|char: char| {
+         matches!(char, '#' | '\\') || char.is_whitespace() || char.is_control()
+      })
+      && !plain.contains('\\')
+      && plain.matches('/').count() == route.matches('/').count()
+      && !plain
+         .split('/')
+         .any(|segment| matches!(segment, "." | ".."))
+      && !private(&unescaped(from))
+      && !private(&plain)
+}
+
+/// `url` with its path under the API base swapped for `path`, or `None` when
+/// `url` is not an API URL.
+#[must_use]
+pub fn rewritten_url(url: &str, path: &str) -> Option<String> {
+   Some(format!("{}{path}", api_base(url)?))
 }
 
 /// How long a request waits for `onRequest` promises before it is dropped.
@@ -905,6 +964,48 @@ mod tests {
          later.poll(Waker::noop()),
          Some(RequestAction::Drop)
       ));
+   }
+
+   #[test]
+   fn a_hook_may_send_a_request_to_another_api_path() {
+      let from = "/channels/1/messages/2/reactions/%F0%9F%91%8D/@me";
+      for to in [
+         "/channels/3/messages/2/reactions/%F0%9F%91%8D/@me",
+         "/channels/3/messages/2/reactions/blob:4/@me",
+         "/channels/3/messages?limit=50",
+      ] {
+         assert!(rewrite_allowed(from, to), "{to}");
+      }
+      for to in [
+         "channels/3",
+         "//evil.example/channels/3",
+         "/channels/3#x",
+         "/channels/3/../../users/@me",
+         "/channels/3/%2E%2E/users/@me",
+         "/channels/3%2Fmessages",
+         "/channels\\3",
+         "/channels/3 /messages",
+         "/channels/3\n",
+         "/auth/login",
+         "/%61uth/login",
+         "/OAuth2/authorize",
+      ] {
+         assert!(!rewrite_allowed(from, to), "{to}");
+      }
+      assert!(!rewrite_allowed("/auth/login", "/channels/3/messages"));
+      assert!(!rewrite_allowed(
+         from,
+         &format!("/{}", "a".repeat(MAX_REWRITE))
+      ));
+      assert_eq!(
+         rewritten_url(
+            "https://discord.com/api/v9/channels/1/messages",
+            "/channels/3/messages"
+         )
+         .as_deref(),
+         Some("https://discord.com/api/v9/channels/3/messages")
+      );
+      assert_eq!(rewritten_url("https://example.com/x", "/channels/3"), None);
    }
 
    const BASE: &str = "https://discord.com/api/v9";

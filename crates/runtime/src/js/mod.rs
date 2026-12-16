@@ -53,6 +53,7 @@ use rquickjs::{
    Ctx,
    Exception,
    Function,
+   IntoJs,
    JsLifetime,
    Object,
    Runtime,
@@ -994,6 +995,21 @@ fn camel_case(name: &str) -> String {
       .collect()
 }
 
+/// `phoenix.here()`: the open channel, its server and the signed-in user, as
+/// the platform reads them from Discord's own store. Ids stay strings, since
+/// snowflakes do not fit a JS number.
+fn here_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
+   let here = crate::platform().map_or_default(<dyn crate::Platform>::here);
+   let out = Object::new(ctx.clone())?;
+   let id = |value: Option<String>| -> rquickjs::Result<Value<'js>> {
+      value.map_or_else(|| Ok(Value::new_null(ctx.clone())), |id| id.into_js(ctx))
+   };
+   out.set("channelId", id(here.channel)?)?;
+   out.set("guildId", id(here.guild)?)?;
+   out.set("userId", id(here.me)?)?;
+   Ok(out)
+}
+
 /// The `phoenix` object one plugin receives, holding only what `permissions`
 /// grants.
 fn api<'js>(
@@ -1029,6 +1045,10 @@ fn api<'js>(
       api.set("native", native)?;
    }
    api.set("platform", PLATFORM)?;
+   api.set(
+      "here",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| here_object(&ctx))?,
+   )?;
    api.set("log", log_object(ctx, plugin)?)?;
    api.set("storage", storage(ctx, plugin)?)?;
    api.set("settings", settings_object(ctx, plugin)?)?;
@@ -1294,6 +1314,22 @@ mod tests {
          .install("p", "throw new Error('disabled code ran');".into(), true)
          .unwrap();
       assert!(matches!(engine.plugins["p"].state, PluginState::Off));
+   }
+
+   #[test]
+   fn here_reads_ids_as_strings_or_null() {
+      let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+      let here = engine.with(|ctx| {
+         let here = here_object(&ctx).expect("here runs without a platform");
+         ctx.json_stringify(here)
+            .ok()
+            .flatten()
+            .and_then(|json| json.to_string().ok())
+      });
+      assert_eq!(
+         here.as_deref(),
+         Some(r#"{"channelId":null,"guildId":null,"userId":null}"#)
+      );
    }
 
    #[test]

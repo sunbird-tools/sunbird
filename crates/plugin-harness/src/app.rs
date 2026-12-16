@@ -1193,7 +1193,7 @@ impl App {
       self.session.wait().expect("the plugin settles");
       match action {
          RequestAction::Pass => Some(body),
-         RequestAction::Replace(body) => Some(body),
+         RequestAction::Replace(body) | RequestAction::Rewrite { body, .. } => Some(body),
          RequestAction::Drop | RequestAction::Respond { .. } => None,
       }
    }

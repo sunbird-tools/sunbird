@@ -250,7 +250,8 @@ impl Settings {
             | Press::PickTheme
             | Press::OpenSite
             | Press::Measure
-            | Press::CheckUpdates,
+            | Press::CheckUpdates
+            | Press::PluginEntry(_),
          ) => Vec::new(),
          Job::Refresh
          | Job::Press(

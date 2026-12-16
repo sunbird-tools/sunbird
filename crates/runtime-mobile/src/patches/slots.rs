@@ -50,10 +50,10 @@ impl Patches {
                   self.trees.remove(&page);
                   queue(Job::ClosePage(page));
                },
-               SlotKind::Target(_)
-               | SlotKind::Suggestions
-               | SlotKind::Banner(_)
-               | SlotKind::Mounted(_) => {},
+               SlotKind::Mounted(mount) => {
+                  self.mounted.remove(&mount);
+               },
+               SlotKind::Target(_) | SlotKind::Suggestions | SlotKind::Banner(_) => {},
             }
             self.forget_slot(&slot);
             orphans.extend(slot.all);

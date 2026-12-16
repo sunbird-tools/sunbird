@@ -44,6 +44,8 @@ use crate::{
       ROOT_ID,
       SlotKind,
       aids,
+      colors,
+      held::overlay,
       patches,
       profile::profile_user,
       props::apply_prop_patch,
@@ -200,7 +202,8 @@ impl Sink for PatchSink {
       }
       let restored = restore_originals(&mut ops)
          | (has_badge_uri && unwrap_badge_uris(&mut ops))
-         | (no_haptics && phoenix_ui_mobile::strip_haptic_props(&mut ops));
+         | (no_haptics && phoenix_ui_mobile::strip_haptic_props(&mut ops))
+         | colors::apply(&mut ops);
       let rewritten = if active {
          patches().rewrite(ops, restored)
       } else {
@@ -241,6 +244,7 @@ impl Patches {
             self.note_root_ready();
          }
          extra_deletes = self.drop_deleted(&deleted);
+         self.drop_held(&deleted);
          self.track_texts(&ops, &created, &deleted);
 
          let mut named = created
@@ -445,7 +449,12 @@ impl Patches {
          .slots
          .iter()
          .any(|slot| slot.kind == SlotKind::Target(Target::GifPicker));
+      let held = self.holds_anything()
+         && ops.iter().any(
+            |op| matches!(op, Op::Update { id, props } if self.held_over(*id, props).is_some()),
+         );
       unhides_hidden
+         || held
          || updates_list_on
          || rewrites_children
          || recolors
@@ -453,6 +462,10 @@ impl Patches {
          || switches_expressions
    }
 
+   #[expect(
+      clippy::too_many_lines,
+      reason = "one arm per kind of op the rewriter changes, read top to bottom"
+   )]
    fn splice(&self, op: Op, splice: &mut Splice, out: &mut Vec<Op>) {
       match op {
          Op::Create {
@@ -536,6 +549,15 @@ impl Patches {
          Op::Delete { mut ids } if !splice.extra_deletes.is_empty() => {
             ids.append(&mut splice.extra_deletes);
             out.push(Op::Delete { ids });
+         },
+         Op::Update { id, mut props }
+            if let Some(held) = self
+               .holds_anything()
+               .then(|| self.held_over(id, &props))
+               .flatten() =>
+         {
+            overlay(&mut props, &held);
+            out.push(Op::Update { id, props });
          },
          Op::Create { id, kind, props } if let Some(color) = self.tint_of(id) => {
             out.push(Op::Create {

@@ -216,6 +216,7 @@ fn press(pressed: Press) {
          #[cfg(target_os = "android")]
          crate::discord_update::start();
       },
+      Press::PluginEntry(id) => crate::js::settings_entry_pressed(id),
       Press::OpenMain
       | Press::OpenThemes
       | Press::OpenConsole

@@ -13,9 +13,11 @@
 mod aids;
 pub mod double_tap;
 pub mod banners;
+pub mod colors;
 pub mod commands;
 mod emoji;
 pub mod events;
+pub mod held;
 pub mod hidden;
 pub mod menu;
 pub mod mentions;
@@ -243,6 +245,8 @@ struct PropPatch {
    props:    Props,
    add_on:   Vec<String>,
    once:     bool,
+   /// Held over Phoenix's later updates too, not only applied on creation.
+   sticky:   bool,
    deadline: Option<Instant>,
 }
 
@@ -484,6 +488,10 @@ struct Patches {
    banner_actions: HashMap<u32, BannerAction>,
    /// The tree drawn on each open wasm page, by page.
    trees:          HashMap<u32, pages::Shown>,
+   /// Props plugins hold on single nodes (`phoenix.ui.holdProps`).
+   holds:          Vec<held::Hold>,
+   /// The views of each mounted subtree as last sent, by mount id.
+   mounted:        HashMap<u32, pages::Placed>,
 }
 
 static ROOT_ID: AtomicI32 = AtomicI32::new(0);
@@ -774,6 +782,7 @@ impl Patches {
 
 /// Drops everything `plugin` added.
 pub fn forget(plugin: &str) {
+   colors::forget(plugin);
    let mut state = patches();
    let targets = state
       .contributions
@@ -824,6 +833,7 @@ pub fn forget(plugin: &str) {
       .iter()
       .any(|patch| patch.plugin == plugin && patch.target == PatchTarget::List);
    state.prop_rules.retain(|patch| patch.plugin != plugin);
+   state.forget_holds(plugin);
    drop(state);
    if !unhidden.is_empty() {
       queue(Job::RefreshHidden);
