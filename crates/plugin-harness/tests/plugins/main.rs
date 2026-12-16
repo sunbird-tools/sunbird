@@ -24,6 +24,7 @@ mod emoji_spam;
 mod favorite_anything;
 mod fix_embeds;
 mod font_changer;
+mod force_owner_crown;
 mod game_activity_toggle;
 mod gif_names;
 mod gif_paste;

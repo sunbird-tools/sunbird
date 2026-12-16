@@ -538,6 +538,7 @@ impl Platform for Recorder {
    fn here(&self) -> Here {
       Here {
          channel: self.with(|state| state.discord.open().map(|channel| channel.to_string())),
+         guild: self.with(|state| state.discord.open_server().map(|server| server.to_string())),
          ..Here::default()
       }
    }

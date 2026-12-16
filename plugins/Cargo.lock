@@ -186,6 +186,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "force-owner-crown"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "game-activity-toggle"
 version = "1.2.0"
 dependencies = [

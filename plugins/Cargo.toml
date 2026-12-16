@@ -21,6 +21,7 @@ members  = [
   "favorite-anything",
   "fix-embeds",
   "font-changer",
+  "force-owner-crown",
   "game-activity-toggle",
   "gif-names",
   "gif-paste",

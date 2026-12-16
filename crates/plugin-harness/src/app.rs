@@ -1608,6 +1608,20 @@ impl Server {
       self
    }
 
+   /// Owned by `user` instead of the account.
+   #[must_use]
+   pub fn owned_by(self, user: User) -> Self {
+      RECORDER.discord(|discord| discord.set_owner(self.0, user.0));
+      self
+   }
+
+   /// Large, as Discord counts servers, which hides the crown by its owner.
+   #[must_use]
+   pub fn large(self) -> Self {
+      RECORDER.discord(|discord| discord.set_large(self.0, true));
+      self
+   }
+
    #[must_use]
    pub const fn id(self) -> u64 {
       self.0

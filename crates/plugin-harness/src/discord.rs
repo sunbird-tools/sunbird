@@ -45,6 +45,10 @@ struct Server {
    members:  Vec<(u64, Member)>,
    /// How many members it has, and how many of them are online.
    counts:   (u64, u64),
+   /// Who owns it, the account unless set.
+   owner:    Option<u64>,
+   /// Whether Discord counts it as large, which hides the crown by its owner.
+   large:    bool,
 }
 
 #[derive(Default)]
@@ -218,6 +222,16 @@ impl Discord {
       self.open
    }
 
+   /// The server the channel on screen is in.
+   pub fn open_server(&self) -> Option<u64> {
+      let open = self.open?;
+      self
+         .servers
+         .iter()
+         .find(|(_, server)| server.channels.contains(&open))
+         .map(|(id, _)| *id)
+   }
+
    /// Makes `user` a friend who is online.
    pub fn befriend(&mut self, user: u64) {
       self.online.push(user);
@@ -377,8 +391,22 @@ impl Discord {
          channels: Vec::new(),
          members:  Vec::new(),
          counts:   (0, 0),
+         owner:    None,
+         large:    false,
       }));
       id
+   }
+
+   pub fn set_owner(&mut self, server: u64, owner: u64) {
+      if let Some((_, server)) = self.servers.iter_mut().find(|(id, _)| *id == server) {
+         server.owner = Some(owner);
+      }
+   }
+
+   pub fn set_large(&mut self, server: u64, large: bool) {
+      if let Some((_, server)) = self.servers.iter_mut().find(|(id, _)| *id == server) {
+         server.large = large;
+      }
    }
 
    pub fn add_user(&mut self) -> u64 {
@@ -444,7 +472,10 @@ impl Discord {
       }
       for (id, server) in &self.servers {
          rows.push(Row::new(Table::Guilds, cache::key(*id), &cache::Guild {
-            properties:   cache::Properties {},
+            properties:   cache::Properties {
+               owner_id: server.owner.unwrap_or(ACCOUNT).to_string(),
+            },
+            large:        server.large,
             member_count: u32::try_from(server.members.len()).unwrap_or(u32::MAX),
             joined_at_ms: 0,
          })?);
@@ -1072,7 +1103,7 @@ impl Discord {
          id:                            id.to_string(),
          name:                          &server.name,
          icon:                          None,
-         owner_id:                      ACCOUNT.to_string(),
+         owner_id:                      server.owner.unwrap_or(ACCOUNT).to_string(),
          afk_timeout:                   300,
          system_channel_flags:          0,
          verification_level:            0,
@@ -1126,7 +1157,7 @@ impl Discord {
          stickers: [],
          member_count: server.members.len() + 1,
          joined_at: STAMP,
-         large: false,
+         large: server.large,
          lazy: true,
          data_mode: "full",
          version: 1,

@@ -142,11 +142,14 @@ pub struct Me {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Properties {}
+pub struct Properties {
+   pub owner_id: String,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Guild {
    pub properties:   Properties,
+   pub large:        bool,
    pub member_count: u32,
    pub joined_at_ms: u64,
 }
