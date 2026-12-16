@@ -52,6 +52,7 @@ pub mod favorites;
 pub mod fetch;
 pub mod gateway;
 pub mod highlight;
+pub mod image;
 pub mod initial_plugins;
 pub mod installer;
 pub mod js;

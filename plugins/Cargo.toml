@@ -67,6 +67,7 @@ members  = [
   "translate",
   "typing-indicator",
   "unsuppress-embeds",
+  "usrbg",
   "valid-user",
   "view-icons",
   "view-raw",

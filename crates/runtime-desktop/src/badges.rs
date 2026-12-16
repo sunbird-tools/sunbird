@@ -1,17 +1,20 @@
-//! Native custom badge URL unwrapping for Desktop Phoenix.
+//! Native custom image URL unwrapping for Desktop Phoenix.
 //!
 //! Plugins like `global-badges` inject custom badges into `/users/{id}/profile`
 //! (as `icon: "phx_u_<hex>"`, which Desktop Phoenix turns into
 //! `{cdn}/badge-icons/phx_u_<hex>.png`) and `/users/{id}/badges` (as
 //! `simple_icon_url: "https://cdn.discordapp.com/badge-icons/phx_u_<hex>.png"`).
+//! `usrbg` does the same for a profile's `banner`, which Phoenix turns into
+//! `{cdn}/banners/{id}/phx_u_<hex>.png`.
 //!
 //! On Desktop Phoenix, image fetches run through `libdiscord_media::fetch`
 //! (building its own `reqwest::RequestBuilder`, separate from
 //! `ReqwestTransport::send`). Hooking `libdiscord_media::fetch` and unwrapping
-//! `/badge-icons/phx_u_<hex>` back to the real `https://` URL makes custom
-//! badges render natively in both profile popouts and the Badge Directory.
+//! `phx_u_<hex>` in the badge and banner paths back to the real `https://` URL
+//! makes those images render natively.
 
 use std::{
+   collections::HashMap,
    ffi::c_void,
    panic::{
       self,
@@ -19,21 +22,126 @@ use std::{
    },
    slice,
    str,
-   sync::OnceLock,
+   sync::{
+      LazyLock,
+      Mutex,
+      OnceLock,
+      PoisonError,
+   },
 };
 
 use phoenix_hook::image::Image;
+use phoenix_runtime::image::{
+   MARKER,
+   unwrap_marker,
+};
 use phoenix_sigs::locate;
-
-use crate::gpui;
-
-const MARKER: &str = "/badge-icons/phx_u_";
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct RawPinnedFuture {
    data:   *mut c_void,
    vtable: *const c_void,
+}
+
+/// A `dyn Future` vtable: drop, size, align and poll.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FutureVtable {
+   drop:  usize,
+   size:  usize,
+   align: usize,
+   /// The inner future's poll slot, whose output type is not this module's.
+   poll:  usize,
+}
+
+/// The patched vtable and the inner future's own drop.
+struct PatchedVtable {
+   vtable: &'static FutureVtable,
+   drop:   Option<unsafe fn(*mut c_void)>,
+}
+
+/// A URL held for the lifetime of the future that borrows it.
+struct GuardedUrl {
+   url:  Box<str>,
+   drop: Option<unsafe fn(*mut c_void)>,
+}
+
+static GUARDED_URLS: LazyLock<Mutex<HashMap<usize, GuardedUrl>>> =
+   LazyLock::new(|| Mutex::new(HashMap::new()));
+/// One patched vtable per future type, not per URL.
+static PATCHED_VTABLES: LazyLock<Mutex<HashMap<usize, &'static FutureVtable>>> =
+   LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Drops the future, then the URL it borrowed.
+unsafe fn drop_guarded(data: *mut c_void) {
+   let guard = {
+      let mut urls = GUARDED_URLS.lock().unwrap_or_else(PoisonError::into_inner);
+      urls.remove(&(data as usize))
+   };
+   let Some(guard) = guard else {
+      return;
+   };
+   if let Some(drop) = guard.drop {
+      // SAFETY: `drop` is the inner future's own drop glue.
+      unsafe { drop(data) };
+   }
+   drop(guard.url);
+}
+
+/// The vtable to hand back for `original`, with its drop replaced.
+unsafe fn patch_vtable(original: *const c_void) -> PatchedVtable {
+   // SAFETY: `original` is the vtable of the boxed future
+   // `libdiscord_media::fetch` returned.
+   let original_vtable = unsafe { &*original.cast::<FutureVtable>() };
+   let vtable = {
+      let mut vtables = PATCHED_VTABLES
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      if let Some(&vtable) = vtables.get(&(original as usize)) {
+         vtable
+      } else {
+         let vtable: &'static FutureVtable = Box::leak(Box::new(FutureVtable {
+            drop:  drop_guarded as *const () as usize,
+            size:  original_vtable.size,
+            align: original_vtable.align,
+            poll:  original_vtable.poll,
+         }));
+         vtables.insert(original as usize, vtable);
+         vtable
+      }
+   };
+   let drop = (original_vtable.drop != 0).then(|| {
+      // SAFETY: a non-zero vtable drop slot is the inner future's drop glue.
+      unsafe { std::mem::transmute::<usize, unsafe fn(*mut c_void)>(original_vtable.drop) }
+   });
+   PatchedVtable { vtable, drop }
+}
+
+/// Makes `url` live until the boxed future `inner` is dropped.
+///
+/// # Safety
+///
+/// `inner` is a live `Pin<Box<dyn Future>>` that borrows `url`.
+unsafe fn hold_url(inner: RawPinnedFuture, url: Box<str>) -> RawPinnedFuture {
+   if inner.data.is_null() || inner.vtable.is_null() {
+      // No future to tie the URL to, so keep it alive.
+      std::mem::forget(url);
+      return inner;
+   }
+   // SAFETY: `inner.vtable` is the boxed future's vtable.
+   let patched = unsafe { patch_vtable(inner.vtable) };
+   {
+      let mut urls = GUARDED_URLS.lock().unwrap_or_else(PoisonError::into_inner);
+      urls.insert(inner.data as usize, GuardedUrl {
+         url,
+         drop: patched.drop,
+      });
+   }
+   RawPinnedFuture {
+      data:   inner.data,
+      vtable: std::ptr::from_ref(patched.vtable).cast(),
+   }
 }
 
 /// Rust-ABI signature of `libdiscord_media::fetch`:
@@ -78,27 +186,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    log::info!("desktop badges: hooked libdiscord_media::fetch @ {func:#x}");
 }
 
-fn decode_hex_url(hex: &str) -> Option<String> {
-   if hex.is_empty() || !hex.len().is_multiple_of(2) {
-      return None;
-   }
-   let mut bytes = Vec::with_capacity(hex.len() / 2);
-   for pair in hex.as_bytes().as_chunks::<2>().0 {
-      let hi = (pair[0] as char).to_digit(16)?;
-      let lo = (pair[1] as char).to_digit(16)?;
-      bytes.push(u8::try_from((hi << 4) | lo).ok()?);
-   }
-   let url = String::from_utf8(bytes).ok()?;
-   url.starts_with("https://").then_some(url)
-}
-
-fn unwrap_badge_url(url: &str) -> Option<String> {
-   let pos = url.find(MARKER)?;
-   let rest = &url[pos + MARKER.len()..];
-   let hex = rest.split(['.', '?', '#']).next().unwrap_or(rest);
-   decode_hex_url(hex)
-}
-
 unsafe fn media_fetch_detour(
    this: *const c_void,
    url_ptr: *const u8,
@@ -119,10 +206,7 @@ unsafe fn media_fetch_detour(
          // `libdiscord_media`.
          let bytes = unsafe { slice::from_raw_parts(url_ptr, url_len) };
          let url = str::from_utf8(bytes).ok()?;
-         let decoded = unwrap_badge_url(url)?;
-         // The returned future borrows `&str` across `.await` points, so intern
-         // it to `'static` lifetime (bounded by distinct badge URLs seen).
-         Some(gpui::intern_str(&decoded))
+         Some(unwrap_marker(url)?.url.into_boxed_str())
       }))
       .ok()
       .flatten()
@@ -130,19 +214,22 @@ unsafe fn media_fetch_detour(
       None
    };
 
-   if let Some(real_url) = rewritten {
-      // SAFETY: `real_url` is a `'static` UTF-8 string slice.
-      return unsafe {
+   if let Some(url) = rewritten {
+      // SAFETY: `url` stays alive through this call and is then held by the
+      // returned future's drop guard.
+      let inner = unsafe {
          orig(
             this,
-            real_url.as_ptr(),
-            real_url.len(),
+            url.as_ptr(),
+            url.len(),
             max_bytes,
             extra0,
             extra1,
             extra2,
          )
       };
+      // SAFETY: `inner` is the boxed future and borrows `url`.
+      return unsafe { hold_url(inner, url) };
    }
    // SAFETY: forward untouched arguments to original `libdiscord_media::fetch`.
    unsafe { orig(this, url_ptr, url_len, max_bytes, extra0, extra1, extra2) }
@@ -150,37 +237,119 @@ unsafe fn media_fetch_detour(
 
 #[cfg(test)]
 mod tests {
-   use std::fmt::Write;
+   use std::{
+      future::Future,
+      pin::Pin,
+      sync::Arc,
+      task::{
+         Context,
+         Poll,
+         Waker,
+      },
+   };
 
    use super::*;
 
-   #[test]
-   fn unwraps_valid_https_badge_urls() {
-      let real = "https://badges.equicord.org/icon.png";
-      let hex = real.bytes().fold(String::new(), |mut hex, b| {
-         let _ = write!(hex, "{b:02x}");
-         hex
-      });
-      let wrapped = format!("https://cdn.discordapp.com/badge-icons/phx_u_{hex}.png?size=64");
-      assert_eq!(unwrap_badge_url(&wrapped).as_deref(), Some(real));
+   #[expect(
+      clippy::transmute_undefined_repr,
+      reason = "a boxed trait object is its data and vtable pointers"
+   )]
+   fn raw<F: Future<Output = usize> + 'static>(future: F) -> RawPinnedFuture {
+      let boxed: Box<dyn Future<Output = usize>> = Box::new(future);
+      let raw: *mut dyn Future<Output = usize> = Box::into_raw(boxed);
+      // SAFETY: a boxed trait object is its data and vtable pointers.
+      let (data, vtable) = unsafe {
+         std::mem::transmute::<*mut dyn Future<Output = usize>, (*mut c_void, *const c_void)>(raw)
+      };
+      RawPinnedFuture { data, vtable }
+   }
+
+   fn pinned(inner: RawPinnedFuture) -> Pin<Box<dyn Future<Output = usize>>> {
+      // SAFETY: `inner` is a boxed future with its own or a patched vtable.
+      unsafe {
+         Pin::new_unchecked(Box::from_raw(std::mem::transmute::<
+            RawPinnedFuture,
+            *mut dyn Future<Output = usize>,
+         >(inner)))
+      }
+   }
+
+   struct Borrowed<'a> {
+      url: &'a str,
+   }
+
+   impl Future for Borrowed<'_> {
+      type Output = usize;
+
+      fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+         Poll::Ready(self.url.len())
+      }
+   }
+
+   struct Holds<'a> {
+      url:    &'a str,
+      _token: Arc<()>,
+   }
+
+   impl Future for Holds<'_> {
+      type Output = usize;
+
+      fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+         Poll::Ready(self.url.len())
+      }
    }
 
    #[test]
-   fn rejects_non_https_or_malformed_badge_urls() {
-      let http = "http://example.com/a.png";
-      let hex = http.bytes().fold(String::new(), |mut hex, b| {
-         let _ = write!(hex, "{b:02x}");
-         hex
-      });
-      let wrapped = format!("https://cdn.discordapp.com/badge-icons/phx_u_{hex}.png");
-      assert_eq!(unwrap_badge_url(&wrapped), None);
-      assert_eq!(
-         unwrap_badge_url("https://cdn.discordapp.com/badge-icons/phx_u_zz.png"),
-         None
+   fn keeps_the_url_until_the_future_drops() {
+      let url = Box::<str>::from("https://example.com/image.png");
+      let len = url.len();
+      // SAFETY: the guard below owns `url` and the future is dropped before it.
+      let borrowed: &'static str = unsafe { &*std::ptr::from_ref::<str>(url.as_ref()) };
+      let inner = raw(Borrowed { url: borrowed });
+      let key = inner.data as usize;
+      // SAFETY: the future borrows `url`.
+      let mut future = pinned(unsafe { hold_url(inner, url) });
+
+      let waker = Waker::noop();
+      let mut cx = Context::from_waker(waker);
+      assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(len));
+      assert!(
+         GUARDED_URLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&key)
       );
-      assert_eq!(
-         unwrap_badge_url("https://cdn.discordapp.com/badge-icons/normal.png"),
-         None
+      drop(future);
+      assert!(
+         !GUARDED_URLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&key)
+      );
+   }
+
+   #[test]
+   fn still_drops_the_wrapped_future() {
+      let url = Box::<str>::from("https://example.com/image.png");
+      // SAFETY: the guard below owns `url` and the future is dropped before it.
+      let borrowed: &'static str = unsafe { &*std::ptr::from_ref::<str>(url.as_ref()) };
+      let token = Arc::new(());
+      let inner = raw(Holds {
+         url:    borrowed,
+         _token: Arc::clone(&token),
+      });
+      let key = inner.data as usize;
+      // SAFETY: the future borrows `url`.
+      let future = pinned(unsafe { hold_url(inner, url) });
+
+      assert_eq!(Arc::strong_count(&token), 2);
+      drop(future);
+      assert_eq!(Arc::strong_count(&token), 1);
+      assert!(
+         !GUARDED_URLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&key)
       );
    }
 }

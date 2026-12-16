@@ -70,6 +70,7 @@ mod text_replace;
 mod translate;
 mod typing_indicator;
 mod unsuppress_embeds;
+mod usrbg;
 mod valid_user;
 mod view_icons;
 mod view_raw;
