@@ -35,6 +35,7 @@ mod member_count;
 mod message_latency;
 mod message_tags;
 mod more_quick_reactions;
+mod music_rich_presence;
 mod native_titlebar;
 mod new_guild_settings;
 mod no_accidental_calls;

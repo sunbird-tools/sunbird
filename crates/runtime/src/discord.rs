@@ -82,6 +82,8 @@ pub enum DiscordError {
    NoWindow,
    #[error("{path}: Discord did not send it")]
    NotSent { path: &'static str },
+   #[error("activity: {message}")]
+   Activity { message: String },
 }
 
 /// Rust-side filter for `phoenix.discord.onRequest` and `onResponse` so

@@ -959,6 +959,25 @@ pub trait Platform: Sync {
       Err(DiscordError::NotOnThisPlatform)
    }
 
+   /// Shows `activity`, a Discord activity as JSON, as `plugin`'s activity for the app
+   /// `client_id` through Discord's local RPC server, or clears it with `None`. Desktop
+   /// only. `session` identifies the plugin run that made the request, and `closed` is
+   /// set when that run stops, so a worker finishing after the run stopped cannot revive
+   /// its activity.
+   fn set_activity(
+      &self,
+      _plugin: &str,
+      _session: u64,
+      _closed: &std::sync::atomic::AtomicBool,
+      _client_id: u64,
+      _activity: Option<&str>,
+   ) -> Result<(), DiscordError> {
+      Err(DiscordError::NotOnThisPlatform)
+   }
+
+   /// Clears whatever activity `plugin`'s run `session` shows. Desktop only.
+   fn clear_activity(&self, _plugin: &str, _session: u64) {}
+
    /// The account in front, on a platform that keeps several signed in at
    /// once. Plugin hooks ask from Discord's own threads, so it reads only
    /// what the platform already holds and never calls into Discord.

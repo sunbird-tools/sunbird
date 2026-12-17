@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+mod activity;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
@@ -919,6 +920,21 @@ impl Platform for Desktop {
    #[cfg(any(x86_desktop, target_os = "macos"))]
    fn voice(&self, action: phoenix_runtime::VoiceAction) -> Result<(), DiscordError> {
       voice::run(action)
+   }
+
+   fn set_activity(
+      &self,
+      plugin: &str,
+      session: u64,
+      closed: &std::sync::atomic::AtomicBool,
+      client_id: u64,
+      activity: Option<&str>,
+   ) -> Result<(), DiscordError> {
+      activity::set(plugin, session, closed, client_id, activity)
+   }
+
+   fn clear_activity(&self, plugin: &str, session: u64) {
+      activity::clear(plugin, session);
    }
 
    fn front_account(&self) -> FrontAccount {

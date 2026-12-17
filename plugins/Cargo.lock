@@ -340,6 +340,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "music-rich-presence"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "native-titlebar"
 version = "0.1.0"
 dependencies = [

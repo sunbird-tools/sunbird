@@ -330,6 +330,16 @@ fn token() -> u64 {
    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Closes a retired running session and clears the activity its run showed.
+fn end_session(name: &str, old: Lifecycle) {
+   if let Lifecycle::Running { session, .. } = old {
+      session.close();
+      if let Some(platform) = crate::platform() {
+         platform.clear_activity(name, session.id());
+      }
+   }
+}
+
 #[derive(Clone)]
 pub(super) enum Source {
    File { path: PathBuf, sha256: [u8; 32] },
@@ -828,6 +838,7 @@ impl Host {
       let session = Arc::new(Session::new(
          Arc::clone(&plugin.shared),
          Arc::downgrade(plugin),
+         token,
       ));
       let guest = Guest {
          plugin:   Arc::clone(&plugin.shared),
@@ -1095,17 +1106,19 @@ impl Host {
       let Some(plugin) = self.plugin(name) else {
          return;
       };
-      let token = token();
-      let old = {
+      let (token, old) = {
          let mut state = lock(&plugin.state);
          if matches!(*state, Lifecycle::Off | Lifecycle::Unsupported { .. }) {
             return;
          }
-         std::mem::replace(&mut *state, Lifecycle::Starting { token, traps: 0 })
+         // Allocate under the lifecycle lock so a concurrent reload cannot
+         // install a newer run and then be replaced by this older token.
+         let token = token();
+         let old = std::mem::replace(&mut *state, Lifecycle::Starting { token, traps: 0 });
+         drop(state);
+         (token, old)
       };
-      if let Lifecycle::Running { session, .. } = old {
-         session.close();
-      }
+      end_session(name, old);
       // The new session loads its native libraries again, whose `init` runs
       // on the same image and expects the old hooks gone.
       crate::native::unload(name);
@@ -1223,9 +1236,7 @@ impl Plugin {
    /// Moves to `next`, dropping the running store.
    fn stop(&self, next: Lifecycle) {
       let old = std::mem::replace(&mut *lock(&self.state), next);
-      if let Lifecycle::Running { session, .. } = old {
-         session.close();
-      }
+      end_session(&self.shared.name, old);
       crate::native::unload(&self.shared.name);
    }
 
@@ -1247,9 +1258,7 @@ impl Plugin {
       log::error!("[{}] {message}", self.shared.name);
       let old = std::mem::replace(&mut *state, Lifecycle::Failed(message));
       drop(state);
-      if let Lifecycle::Running { session, .. } = old {
-         session.close();
-      }
+      end_session(&self.shared.name, old);
       crate::native::unload(&self.shared.name);
    }
 
@@ -1272,9 +1281,7 @@ impl Plugin {
             Lifecycle::Failed(format!("trapped {traps} times, last: {err:#}")),
          );
          drop(state);
-         if let Lifecycle::Running { session, .. } = old {
-            session.close();
-         }
+         end_session(name, old);
          crate::native::unload(name);
          return;
       };
@@ -1282,9 +1289,7 @@ impl Plugin {
       let token = token();
       let old = std::mem::replace(&mut *state, Lifecycle::Backoff { token, traps });
       drop(state);
-      if let Lifecycle::Running { session, .. } = old {
-         session.close();
-      }
+      end_session(name, old);
       crate::native::unload(name);
       let (Some(exec), Some(host)) = (session::exec(), host()) else {
          return;

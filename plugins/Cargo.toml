@@ -32,6 +32,7 @@ members  = [
   "message-latency",
   "message-tags",
   "more-quick-reactions",
+  "music-rich-presence",
   "native-titlebar",
   "new-guild-settings",
   "no-accidental-calls",

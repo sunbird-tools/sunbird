@@ -33,6 +33,7 @@ use sunbird::plugin::{
 use sunbird_sdk::{
    Decoration,
    Event,
+   url_encode,
 };
 
 #[derive(Clone, Copy, sunbird_sdk::Choice)]
@@ -289,19 +290,6 @@ async fn translate(
          }
       },
    }
-}
-
-fn url_encode(value: &str) -> String {
-   let mut out = String::with_capacity(value.len());
-   for byte in value.as_bytes() {
-      match *byte {
-         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-            out.push(*byte as char)
-         },
-         _ => out.push_str(&format!("%{byte:02X}")),
-      }
-   }
-   out
 }
 
 fn show_under(id: u64, text: String) {

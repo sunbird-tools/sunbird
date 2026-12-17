@@ -3,6 +3,7 @@
 
 use std::{
    collections::{
+      BTreeMap,
       BTreeSet,
       VecDeque,
    },
@@ -76,6 +77,7 @@ use rquickjs::{
    Ctx,
    Object,
 };
+use serde_json::Value;
 
 use crate::{
    app::Api,
@@ -123,7 +125,17 @@ struct State {
    buttons:  Vec<(MountSlot, ButtonSpec, u64)>,
    /// The keys the user holds down.
    held:     HeldKeys,
-   discord:  Discord,
+   /// Activities set on Discord's profile, oldest first; `None` for a clear.
+   activity:        Vec<Option<Value>>,
+   /// The session and app id that own each plugin's current activity.
+   activity_owners: BTreeMap<String, ActivityOwner>,
+   discord:         Discord,
+}
+
+#[derive(Clone, Copy)]
+struct ActivityOwner {
+   session:   u64,
+   client_id: Option<u64>,
 }
 
 impl State {
@@ -247,7 +259,9 @@ impl Recorder {
             picks:    VecDeque::new(),
             buttons:  Vec::new(),
             held:     HeldKeys::default(),
-            discord:  Discord::default(),
+            activity:        Vec::new(),
+            activity_owners: BTreeMap::new(),
+            discord:         Discord::default(),
          }
       }))
    }
@@ -328,6 +342,10 @@ impl Recorder {
 
    pub fn looks(&self) -> Vec<Look> {
       self.with(|state| state.looks.iter().map(|(_, look)| look.clone()).collect())
+   }
+
+   pub fn activity(&self) -> Vec<Option<Value>> {
+      self.with(|state| state.activity.clone())
    }
 
    pub fn banners(&self) -> Vec<(String, String)> {
@@ -514,6 +532,101 @@ impl Platform for Recorder {
       self.asked(format!("voice {action:?}"), |host| {
          host.desktop().then_some(()).ok_or(DiscordError::NotOnThisPlatform)
       })
+   }
+
+   fn set_activity(
+      &self,
+      plugin: &str,
+      session: u64,
+      closed: &std::sync::atomic::AtomicBool,
+      client_id: u64,
+      activity: Option<&str>,
+   ) -> Result<(), DiscordError> {
+      let line = format!(
+         "set_activity {plugin} {client_id} {}",
+         activity.unwrap_or("null")
+      );
+      self.with(|state| {
+         let outcome = (|| -> Result<(), DiscordError> {
+            let value = if session == 0 || client_id == 0 {
+               return Err(DiscordError::Activity {
+                  message: "the activity has no session or application id".to_owned(),
+               });
+            } else if let Some(text) = activity {
+               let value: Value = serde_json::from_str(text).map_err(|err| {
+                  DiscordError::Activity {
+                     message: format!("not JSON: {err}"),
+                  }
+               })?;
+               if !value.is_object() {
+                  return Err(DiscordError::Activity {
+                     message: "an activity must be a JSON object".to_owned(),
+                  });
+               }
+               Some(value)
+            } else {
+               None
+            };
+            if closed.load(std::sync::atomic::Ordering::Acquire) {
+               return Err(DiscordError::Activity {
+                  message: "the plugin stopped".to_owned(),
+               });
+            }
+            if !state.host.desktop() {
+               return Err(DiscordError::NotOnThisPlatform);
+            }
+            if state
+               .activity_owners
+               .get(plugin)
+               .is_some_and(|owner| owner.session > session)
+            {
+               return Err(DiscordError::Activity {
+                  message: "the plugin stopped".to_owned(),
+               });
+            }
+            match value {
+               Some(activity) => {
+                  state.activity_owners.insert(plugin.to_owned(), ActivityOwner {
+                     session,
+                     client_id: Some(client_id),
+                  });
+                  state.activity.push(Some(activity));
+               },
+               None => {
+                  if let Some(owner) = state.activity_owners.get_mut(plugin)
+                     && owner.session == session
+                     && owner.client_id == Some(client_id)
+                  {
+                     owner.client_id = None;
+                     state.activity.push(None);
+                  }
+               },
+            }
+            Ok(())
+         })();
+         state.trace.push(if outcome.is_ok() {
+            line
+         } else {
+            format!("{line} refused")
+         });
+         outcome
+      })
+   }
+
+   fn clear_activity(&self, plugin: &str, session: u64) {
+      self.with(|state| {
+         state.trace.push(format!("clear_activity {plugin}"));
+         if session != 0
+            && let Some(owner) = state.activity_owners.get(plugin)
+            && owner.session <= session
+         {
+            let had_activity = owner.client_id.is_some();
+            state.activity_owners.remove(plugin);
+            if had_activity {
+               state.activity.push(None);
+            }
+         }
+      });
    }
 
    fn front_account(&self) -> FrontAccount {
@@ -936,5 +1049,122 @@ impl Platform for Recorder {
 
    fn host(&self) -> (&'static str, &'static str) {
       self.with(|state| state.host.names())
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use std::sync::{
+      Mutex,
+      atomic::AtomicBool,
+   };
+
+   use phoenix_runtime::Platform;
+
+   use super::Recorder;
+
+   fn fresh() -> Recorder {
+      Recorder(Mutex::new(None))
+   }
+
+   #[test]
+   fn mismatched_client_clear_keeps_recorded_activity() {
+      let recorder = fresh();
+      let open = AtomicBool::new(false);
+      recorder
+         .set_activity("demo", 1, &open, 7, Some(r#"{"type":0}"#))
+         .expect("set activity");
+      recorder
+         .set_activity("demo", 1, &open, 8, None)
+         .expect("clear another app is a no-op");
+      assert_eq!(recorder.activity().len(), 1);
+      assert!(recorder.activity()[0].is_some());
+      recorder
+         .set_activity("demo", 1, &open, 7, None)
+         .expect("clear owner");
+      let activity = recorder.activity();
+      assert_eq!(activity.len(), 2);
+      assert!(activity[1].is_none());
+   }
+
+   #[test]
+   fn old_session_cleanup_keeps_a_newer_activity() {
+      let recorder = fresh();
+      let open = AtomicBool::new(false);
+      recorder
+         .set_activity("demo", 10, &open, 7, Some(r#"{"type":0}"#))
+         .expect("old session");
+      recorder
+         .set_activity("demo", 12, &open, 7, Some(r#"{"type":1}"#))
+         .expect("new session");
+      recorder.clear_activity("demo", 10);
+      assert_eq!(recorder.activity().len(), 2);
+      assert!(recorder.activity()[1].is_some());
+      recorder.clear_activity("demo", 12);
+      let activity = recorder.activity();
+      assert_eq!(activity.len(), 3);
+      assert!(activity[2].is_none());
+      assert_eq!(
+         recorder
+            .trace()
+            .iter()
+            .filter(|line| line.as_str() == "clear_activity demo")
+            .count(),
+         2
+      );
+   }
+
+   #[test]
+   fn older_session_clear_is_rejected() {
+      let recorder = fresh();
+      let open = AtomicBool::new(false);
+      recorder
+         .set_activity("demo", 12, &open, 7, Some(r#"{"type":1}"#))
+         .expect("new session");
+      let err = recorder
+         .set_activity("demo", 10, &open, 7, None)
+         .expect_err("older clear is refused");
+      assert!(err.to_string().contains("the plugin stopped"));
+      assert_eq!(recorder.activity().len(), 1);
+      assert!(recorder.activity()[0].is_some());
+      assert!(recorder.trace().iter().any(|line| {
+         line.as_str() == "set_activity demo 7 null refused"
+      }));
+   }
+
+   #[test]
+   fn explicit_clear_keeps_the_session_watermark() {
+      let recorder = fresh();
+      let open = AtomicBool::new(false);
+      recorder
+         .set_activity("demo", 12, &open, 7, Some(r#"{"type":1}"#))
+         .expect("set session");
+      recorder
+         .set_activity("demo", 12, &open, 7, None)
+         .expect("clear owner");
+      assert_eq!(recorder.activity().len(), 2);
+      assert!(recorder.activity()[1].is_none());
+      let err = recorder
+         .set_activity("demo", 10, &open, 7, Some(r#"{"type":0}"#))
+         .expect_err("older pending set is refused");
+      assert!(err.to_string().contains("the plugin stopped"));
+      assert_eq!(recorder.activity().len(), 2);
+      recorder
+         .set_activity("demo", 12, &open, 7, None)
+         .expect("repeated clear is a no-op");
+      assert_eq!(recorder.activity().len(), 2);
+      recorder.clear_activity("demo", 12);
+      assert_eq!(recorder.activity().len(), 2);
+   }
+
+   #[test]
+   fn closed_session_is_rejected_without_recording() {
+      let recorder = fresh();
+      let closed = AtomicBool::new(true);
+      let err = recorder
+         .set_activity("demo", 1, &closed, 7, Some("{}"))
+         .expect_err("closed session is refused");
+      assert!(err.to_string().contains("the plugin stopped"));
+      assert_eq!(recorder.activity().len(), 0);
    }
 }
