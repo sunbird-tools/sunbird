@@ -16,6 +16,7 @@ mod clear_urls;
 mod collapse_channels;
 mod copy_user_urls;
 mod ctrl_enter_send;
+mod custom_idle;
 mod dearrow;
 mod desktop_themes;
 mod disable_call_idle;

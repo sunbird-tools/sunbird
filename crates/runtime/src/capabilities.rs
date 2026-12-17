@@ -77,6 +77,7 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::NativeTitlebar
          | Tweak::QuickReactions(_)
          | Tweak::SoundVolume(_)
+         | Tweak::IdleTimeout(_)
          | Tweak::SpotifyKeepPlayingInVoice
          | Tweak::SpotifyKeepActivityWhenIdle
          | Tweak::SpotifyFreeListenAlong
@@ -94,6 +95,10 @@ impl Tweak {
    /// before the take.
    pub const MAX_QUICK_REACTIONS: u8 = 20;
 
+   /// Discord goes idle after this many minutes on its own, and a plugin can
+   /// only put that off.
+   pub const DISCORD_IDLE_MINUTES: u16 = 10;
+
    pub fn check_desktop(self, (os, arch): (&str, &str)) -> Result<(), UiRefusal> {
       match self {
          Self::WheelLineHeight if os != "linux" || arch != "x86_64" => {
@@ -109,6 +114,10 @@ impl Tweak {
             Err(UiRefusal::Failed)
          },
          Self::SoundVolume(percent) if percent > 100 => Err(UiRefusal::Failed),
+         Self::IdleTimeout(_) if os != "windows" => Err(UiRefusal::NotOnThisPlatform),
+         Self::IdleTimeout(minutes) if (1..Self::DISCORD_IDLE_MINUTES).contains(&minutes) => {
+            Err(UiRefusal::Failed)
+         },
          _ => Ok(()),
       }
    }
