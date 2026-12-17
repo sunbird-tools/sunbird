@@ -21,6 +21,7 @@ mod desktop_themes;
 mod disable_call_idle;
 mod double_click_voice_channel;
 mod emoji_spam;
+mod fake_profile_themes;
 mod favorite_anything;
 mod fix_embeds;
 mod font_changer;
