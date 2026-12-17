@@ -336,14 +336,16 @@ impl Choice {
       }
    }
 
-   /// Records `index` unless the dialog already answered.
-   pub fn pick(&self, index: i32) {
+   /// Only the first answer, including a dismissal, wins.
+   fn pick(&self, index: i32) -> bool {
       let mut picked = self.picked.lock().unwrap_or_else(PoisonError::into_inner);
-      if picked.is_none() {
-         *picked = Some(index);
+      if picked.is_some() {
+         return false;
       }
+      *picked = Some(index);
       drop(picked);
       self.done.notify_all();
+      true
    }
 
    /// Waits for the picked index, or `None` when `timeout` passes first.
@@ -487,6 +489,7 @@ enum ActiveModal {
       spec:   PageModalSpec,
       choice: Arc<Choice>,
       under:  Option<(u64, PageModalSpec)>,
+      picker: bool,
    },
    CodeEditor(CodeEditorModal),
    InstallUrl(InstallUrlModal),
@@ -497,7 +500,7 @@ enum ActiveModal {
 enum Snapshot {
    /// A page and its own id, which a page replacing it does not share.
    Page(u64, PageModalSpec),
-   Choice(PageModalSpec),
+   Choice(PageModalSpec, bool),
    CodeEditor(CodeEditorModal),
    InstallUrl(InstallUrlModal),
 }
@@ -906,6 +909,19 @@ impl ModalState {
       true
    }
 
+   /// Claim the active dialog under the same lock as dismissal. A button can
+   /// outlive its frame or arrive after a worker already answered.
+   fn finish_choice(&mut self, choice: &Arc<Choice>, index: i32) -> bool {
+      if !matches!(
+         &self.active,
+         Some(ActiveModal::Choice { choice: active, .. }) if Arc::ptr_eq(active, choice)
+      ) || !choice.pick(index)
+      {
+         return false;
+      }
+      self.close(Instant::now())
+   }
+
    fn render_frame(&mut self, now: Instant) -> Option<RenderFrame> {
       // A page that was replaced or uncovered rather than faded out leaves
       // no closing snapshot, so nothing can draw its queued keys again and
@@ -958,7 +974,7 @@ impl ModalState {
 fn snapshot_modal(modal: &mut ActiveModal, take_init: bool) -> Snapshot {
    match modal {
       ActiveModal::Page { id, spec } => Snapshot::Page(*id, spec.clone()),
-      ActiveModal::Choice { spec, .. } => Snapshot::Choice(spec.clone()),
+      ActiveModal::Choice { spec, picker, .. } => Snapshot::Choice(spec.clone(), *picker),
       ActiveModal::CodeEditor(ed) => {
          Snapshot::CodeEditor(CodeEditorModal {
             plugin:       ed.plugin.clone(),
@@ -1713,6 +1729,7 @@ pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> 
 enum ModalAction {
    Close,
    PageButton(Arc<dyn Fn() + Send + Sync>),
+   ChoiceButton(OnPress),
    Switch(Arc<dyn Fn(bool) + Send + Sync>),
    /// A native `Select`'s options, picked by index.
    Select(Vec<OnPress>),
@@ -2296,6 +2313,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
    match action {
       ModalAction::Close => close_active(),
       ModalAction::PageButton(cb) => page_work(move || cb()),
+      ModalAction::ChoiceButton(cb) => cb(),
       ModalAction::Switch(_) | ModalAction::Select(_) | ModalAction::Thumb(_) => {},
       ModalAction::CopyCode => {
          if let Some(code) = read_field(app, FieldSlot::Code) {
@@ -2473,6 +2491,15 @@ pub fn open_choice(
    body: Option<ModalSection>,
    options: Vec<ChoiceOption>,
 ) -> Arc<Choice> {
+   open_choice_with(title, body, options, None)
+}
+
+pub fn open_choice_with(
+   title: String,
+   body: Option<ModalSection>,
+   options: Vec<ChoiceOption>,
+   on_pick: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+) -> Arc<Choice> {
    let choice = Arc::new(Choice::new());
    if ORIG_OVERLAY_RENDER.get().is_none() {
       choice.pick(-1);
@@ -2489,6 +2516,7 @@ pub fn open_choice(
       _ => None,
    };
 
+   let picker = on_pick.is_some();
    let mut sections = Vec::with_capacity(2);
    if let Some(body) = body {
       sections.push(body);
@@ -2496,9 +2524,10 @@ pub fn open_choice(
    if !options.is_empty() {
       let buttons = options
          .into_iter()
+         .zip(std::iter::repeat(on_pick))
          .enumerate()
-         .map(|(index, option)| {
-            let picked = Arc::clone(&choice);
+         .map(|(index, (option, on_pick))| {
+            let dialog_choice = Arc::clone(&choice);
             ModalButton {
                label:    option.label,
                icon:     None,
@@ -2506,7 +2535,12 @@ pub fn open_choice(
                danger:   option.danger,
                primary:  false,
                on_press: Arc::new(move || {
-                  finish_choice(&picked, i32::try_from(index).unwrap_or(-1));
+                  if let Ok(answer) = i32::try_from(index)
+                     && finish_choice(&dialog_choice, answer)
+                     && let Some(on_pick) = &on_pick
+                  {
+                     on_pick(index);
+                  }
                }),
             }
          })
@@ -2524,6 +2558,7 @@ pub fn open_choice(
       },
       choice: Arc::clone(&choice),
       under,
+      picker,
    });
    choice
 }
@@ -2548,19 +2583,13 @@ pub fn dismiss_choice(choice: &Arc<Choice>) {
    finish_choice(choice, -1);
 }
 
-/// Answers `choice` with `index` and closes its dialog, leaving any dialog
-/// that already replaced it open.
-fn finish_choice(choice: &Arc<Choice>, index: i32) {
-   let mut guard = active_modal();
-   let current = matches!(guard.active.as_ref(), Some(ActiveModal::Choice { choice: active, .. }) if Arc::ptr_eq(active, choice));
-   choice.pick(index);
-   if current {
-      guard.close(Instant::now());
-   }
-   drop(guard);
-   if current {
+/// Release the modal lock before redrawing or running the winning callback.
+fn finish_choice(choice: &Arc<Choice>, index: i32) -> bool {
+   let won = active_modal().finish_choice(choice, index);
+   if won {
       refresh_overlays();
    }
+   won
 }
 
 /// Answers any open choose dialog with -1 before it is replaced.
@@ -4116,7 +4145,7 @@ pub unsafe fn draw_page_body(
    app: *mut c_void,
 ) -> Option<RawDiv> {
    let _scope = scope_actions(page);
-   build_page_body(MODAL_SYM.get()?, spec, page, width, window, app)
+   build_page_body(MODAL_SYM.get()?, spec, page, width, false, window, app)
 }
 
 /// `root`'s nodes drawn outside a body, in a floating panel's header,
@@ -4158,6 +4187,7 @@ fn build_page_body(
    page: u64,
    // How wide the body is drawn, which a slider's track maps a drag to.
    width: BodyWidth,
+   picker: bool,
    window: *mut c_void,
    app: *mut c_void,
 ) -> Option<RawDiv> {
@@ -4204,7 +4234,11 @@ fn build_page_body(
                      &b.label,
                      variant,
                      size,
-                     ModalAction::PageButton(Arc::clone(&b.on_press)),
+                     if picker {
+                        ModalAction::ChoiceButton(Arc::clone(&b.on_press))
+                     } else {
+                        ModalAction::PageButton(Arc::clone(&b.on_press))
+                     },
                   )
                };
             }
@@ -5754,6 +5788,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             &spec,
             page,
             BodyWidth::Fitted(PAGE_WIDTH),
+            false,
             window,
             app,
          );
@@ -5818,14 +5853,15 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          });
          (spec.title, subtitle, size, body, footer)
       },
-      Snapshot::Choice(spec) => {
+      Snapshot::Choice(spec, picker) => {
          // A dialog's options are its footer buttons, the first one rightmost
          // like Discord's own confirms. A picker keeps its list in the body.
          // Either closes from the header's X.
-         let dialog = spec
-            .sections
-            .iter()
-            .any(|section| matches!(section, ModalSection::Text { .. }));
+         let dialog = !picker
+            && spec
+               .sections
+               .iter()
+               .any(|section| matches!(section, ModalSection::Text { .. }));
          let mut sections = Vec::with_capacity(spec.sections.len());
          let mut footer = Vec::new();
          for section in spec.sections {
@@ -5855,8 +5891,15 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             sections,
             frames: Vec::new(),
          };
-         let body =
-            build_page_body(msym, &spec, instance_id, BodyWidth::Fitted(PAGE_WIDTH), window, app);
+         let body = build_page_body(
+            msym,
+            &spec,
+            instance_id,
+            BodyWidth::Fitted(PAGE_WIDTH),
+            picker,
+            window,
+            app,
+         );
          (spec.title, None, 2, body, footer)
       },
       Snapshot::CodeEditor(ed) => {
@@ -6101,6 +6144,51 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn a_picker_accepts_only_the_first_press_on_the_active_choice() {
+      use std::{
+         sync::Arc,
+         time::{
+            Duration,
+            Instant,
+         },
+      };
+
+      use super::{
+         ActiveModal,
+         Choice,
+         ModalState,
+         PageModalSpec,
+      };
+
+      let mut state = ModalState::empty();
+      let show = |choice: &Arc<Choice>| {
+         ActiveModal::Choice {
+            spec:   PageModalSpec {
+               title:    String::new(),
+               sections: Vec::new(),
+               frames:   Vec::new(),
+            },
+            choice: Arc::clone(choice),
+            under:  None,
+            picker: true,
+         }
+      };
+      let old = Arc::new(Choice::new());
+      state.open(show(&old), Instant::now());
+      // Dismissal can record its answer before the dialog is replaced.
+      assert!(old.pick(-1));
+      assert!(!state.finish_choice(&old, 0));
+      assert_eq!(old.wait(Duration::ZERO), Some(-1));
+
+      let current = Arc::new(Choice::new());
+      state.open(show(&current), Instant::now());
+      assert!(!state.finish_choice(&Arc::new(Choice::new()), 0));
+      assert!(state.finish_choice(&current, 1));
+      assert!(!state.finish_choice(&current, 2));
+      assert_eq!(current.wait(Duration::ZERO), Some(1));
+   }
+
    #[test]
    fn an_update_retires_only_the_sliders_it_dropped() {
       use phoenix_runtime::{

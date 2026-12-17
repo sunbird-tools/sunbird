@@ -36,6 +36,11 @@ pub(super) const SERVER_INVITE: &str = "https://discord.gg/HuJbSbZctZ";
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
+   #[cfg(target_os = "macos")]
+   if crate::modal::hooked() {
+      root = heading(b, root, "Links");
+      root = b.push_div(root, links_card(b));
+   }
    root = heading(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
    root
@@ -121,6 +126,23 @@ fn developer_card(b: &Builder) -> RawDiv {
       ),
    );
    dev_card
+}
+
+#[cfg(target_os = "macos")]
+fn links_card(b: &Builder) -> RawDiv {
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   b.push_div(
+      card,
+      b.action_row(
+         "sunbird-external-browser",
+         "Open external links in",
+         "Choose a browser for web links opened by Discord.",
+         "Choose Browser",
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ChooseExternalBrowser,
+      ),
+   )
 }
 
 /// How the launcher starts Sunbird (`launcher.conf`), and what failed to hook.
