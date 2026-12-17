@@ -19,6 +19,7 @@ use wit_parser::{
    Type,
    TypeDefKind,
    TypeId,
+   World,
    WorldKey,
 };
 
@@ -47,17 +48,7 @@ pub fn run(released: &Path, current: &Path) -> misstep::Result<()> {
          broken.push(format!("world {world} is gone"));
          continue;
       };
-      let imports = new.worlds[new_id]
-         .imports
-         .keys()
-         .map(|key| new.name_world_key(key))
-         .collect::<Vec<_>>();
-      for key in old.worlds[old_id].imports.keys() {
-         let import = old.name_world_key(key);
-         if !imports.contains(&import) {
-            broken.push(format!("world {world} no longer imports {import}"));
-         }
-      }
+      pair.check_world(&old.worlds[old_id], &new.worlds[new_id], &mut broken);
    }
    // A component must provide every function of an interface it exports, so
    // those interfaces may not grow either.
@@ -116,6 +107,24 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
+   fn check_world(&self, old: &World, new: &World, broken: &mut Vec<String>) {
+      for (direction, before, after) in [
+         ("imports", &old.imports, &new.imports),
+         ("exports", &old.exports, &new.exports),
+      ] {
+         let names = after
+            .keys()
+            .map(|key| self.new.name_world_key(key))
+            .collect::<Vec<_>>();
+         for key in before.keys() {
+            let name = self.old.name_world_key(key);
+            if !names.contains(&name) {
+               broken.push(format!("world {} no longer {direction} {name}", old.name));
+            }
+         }
+      }
+   }
+
    fn same_function(&self, old: &Function, new: &Function) -> bool {
       discriminant(&old.kind) == discriminant(&new.kind)
          && old.params.len() == new.params.len()
@@ -197,4 +206,27 @@ impl Pair<'_> {
          _ => false,
       }
    }
+}
+
+#[test]
+fn detects_a_removed_world_export() {
+   let load = |exports: &str| {
+      let mut resolve = Resolve::default();
+      let source =
+         format!("package test:plugin; interface suggestions {{}} world plugin {{ {exports} }}");
+      let package = resolve.push_str("plugin.wit", &source).unwrap();
+      let world = resolve.packages[package].worlds["plugin"];
+      (resolve, world)
+   };
+   let (old, before) = load("export suggestions;");
+   let (new, after) = load("export extra: func();");
+   let mut broken = Vec::new();
+   Pair {
+      old: &old,
+      new: &new,
+   }
+   .check_world(&old.worlds[before], &new.worlds[after], &mut broken);
+   assert_eq!(broken, [
+      "world plugin no longer exports test:plugin/suggestions"
+   ]);
 }
