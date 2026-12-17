@@ -3,6 +3,7 @@
 
 pub mod commands;
 pub mod fonts;
+mod gif_actions;
 pub mod native;
 pub mod themes;
 pub mod ui;
@@ -26,6 +27,7 @@ use crate::{
    holds,
    js::{
       commands::Registered,
+      gif_actions::DesktopGifAction,
       ui::{
          DesktopAccessory,
          DesktopAction,
@@ -109,6 +111,8 @@ pub struct Desktop<'js> {
    pub channels:         RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addMessageAction` callbacks.
    pub actions:          RefCell<Vec<DesktopAction<'js>>>,
+   /// `phoenix.ui.addGifAction` callbacks and native menu registrations.
+   pub gif_actions:      RefCell<Vec<DesktopGifAction<'js>>>,
    /// Active `phoenix.ui.openPage` button callbacks, keyed by button ID.
    pub page_buttons:     RefCell<HashMap<u64, (u64, String, Function<'js>)>>,
    /// The handler of a page's or floating panel's track, switch, field or
@@ -180,7 +184,7 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
 }
 
 /// Drops the accessories, member decorations, server tooltip lines, context
-/// menu actions, open page callbacks, banners, emoji pick handlers, hidden
+/// menu and GIF actions, open page callbacks, banners, emoji pick handlers, hidden
 /// counts, call idle holds, avatar viewer unlocks, sidebar collapses, forward
 /// stays, header, composer and server list buttons and shortcuts `name`
 /// registered and redraws Discord without them.
@@ -219,6 +223,8 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       context_menu::sync_actions(meta);
    }
    drop(actions);
+
+   registry.gif_actions.borrow_mut().retain(|entry| entry.plugin != name);
 
    registry
       .page_buttons
