@@ -41,7 +41,6 @@ const ORDINAL_FLAG_64: u64 = 1 << 63;
 static BLOCKED: AtomicBool = AtomicBool::new(false);
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static NOTIFY_REGISTERED: AtomicBool = AtomicBool::new(false);
-static LOGGED_BLOCK: AtomicBool = AtomicBool::new(false);
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
 static NOTIFY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -86,7 +85,10 @@ pub fn install() {
 
 /// Updates whether `amfrt64.dll` loads are blocked, lazily hooking on first enable.
 pub fn set_blocked(blocked: bool) {
-   BLOCKED.store(blocked, Ordering::Release);
+   {
+      let _guard = PATCH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      BLOCKED.store(blocked, Ordering::Release);
+   }
    if blocked {
       ensure_hooked();
    }
@@ -187,7 +189,8 @@ unsafe extern "system" fn dll_notification(
    // SAFETY: `name.buffer` holds `units` UTF-16 code units.
    let slice = unsafe { slice::from_raw_parts(name.buffer, units) };
    if eq_ascii_wide(slice, b"discord_media_core.dll") {
-      hook_media_core(loaded.dll_base.addr(), Some(loaded.size_of_image as usize));
+      let base = pinned_media_core().unwrap_or_else(|| loaded.dll_base.addr());
+      hook_media_core(base, Some(loaded.size_of_image as usize));
    }
 }
 
@@ -204,16 +207,15 @@ fn hook_media_core(base: usize, known_size: Option<usize>) {
          return;
       },
    };
+   if !BLOCKED.load(Ordering::Acquire) {
+      return;
+   }
    // SAFETY: each slot is an aligned IAT entry in `discord_media_core.dll` replaced
    // with a detour of matching `extern "system"` ABI.
    match unsafe { swap_words(&slots) } {
       Ok(_) => {
          HOOKED.store(true, Ordering::Release);
          health::record("amd_amf", Kind::Feature, Ok(()));
-         log::info!(
-            "amd-amf: hooked {} LoadLibrary IAT slot(s) in discord_media_core.dll",
-            slots.len()
-         );
       },
       Err(err) => health::record("amd_amf", Kind::Feature, Err(format!("failed to patch IAT: {err}"))),
    }
@@ -328,12 +330,10 @@ unsafe fn find_load_library_iat_slots(
    Ok(slots)
 }
 
-fn note_blocked() {
-   if !LOGGED_BLOCK.swap(true, Ordering::AcqRel) {
-      log::info!("amd-amf: blocked amfrt64.dll load so Discord falls back to wmf-dx11");
-   }
+fn reject_amf_load() -> *mut c_void {
    // SAFETY: Win32 thread-local error code setter.
    unsafe { SetLastError(ERROR_MOD_NOT_FOUND) };
+   ptr::null_mut()
 }
 
 unsafe extern "system" fn detour_load_library_ex_w(
@@ -345,8 +345,7 @@ unsafe extern "system" fn detour_load_library_ex_w(
       // SAFETY: caller passed a NUL-terminated UTF-16 string.
       let slice = unsafe { wide_slice(name) };
       if is_amf_runtime_w(slice) {
-         note_blocked();
-         return ptr::null_mut();
+         return reject_amf_load();
       }
    }
    // SAFETY: forwarding caller arguments to kernel32.
@@ -358,8 +357,7 @@ unsafe extern "system" fn detour_load_library_w(name: *const u16) -> *mut c_void
       // SAFETY: caller passed a NUL-terminated UTF-16 string.
       let slice = unsafe { wide_slice(name) };
       if is_amf_runtime_w(slice) {
-         note_blocked();
-         return ptr::null_mut();
+         return reject_amf_load();
       }
    }
    // SAFETY: forwarding caller arguments to kernel32.
@@ -375,8 +373,7 @@ unsafe extern "system" fn detour_load_library_ex_a(
       // SAFETY: caller passed a NUL-terminated ANSI string.
       let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
       if is_amf_runtime_a(bytes) {
-         note_blocked();
-         return ptr::null_mut();
+         return reject_amf_load();
       }
    }
    // SAFETY: forwarding caller arguments to kernel32.
@@ -388,8 +385,7 @@ unsafe extern "system" fn detour_load_library_a(name: *const c_char) -> *mut c_v
       // SAFETY: caller passed a NUL-terminated ANSI string.
       let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
       if is_amf_runtime_a(bytes) {
-         note_blocked();
-         return ptr::null_mut();
+         return reject_amf_load();
       }
    }
    // SAFETY: forwarding caller arguments to kernel32.
