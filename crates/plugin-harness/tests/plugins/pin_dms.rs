@@ -121,6 +121,24 @@ scenario!(pins_and_unpins_dms_and_group_dms, |app| {
    assert_eq!(app.dm_list().unwrap().sections[1].channels, [0u64; 0]);
 });
 
+scenario!(pins_dms_only_the_rest_of_the_session_names, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   app.change(Change::SignedIn);
+   let (alice, bob) = (app.user(), app.user());
+   let dm = app.dm_with(alice);
+   let group = app.group_dm(&[alice, bob]);
+   assert!(!user_action(app, "Pin DMs").shown_on(alice));
+   assert!(!channel_action(app, "Pin DMs").shown_on(group));
+
+   app.change(Change::Presences);
+   assert!(channel_action(app, "Pin DMs").shown_on(group));
+   create_cat(app, alice, "Best Friends", None);
+
+   assert_eq!(app.dm_list().unwrap().sections[0].channels, [dm.id()]);
+});
+
 scenario!(
    collapse_survives_a_restart_and_the_layout_leaves_with_the_plugin,
    |app| {

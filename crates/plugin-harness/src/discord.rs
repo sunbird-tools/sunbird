@@ -245,6 +245,16 @@ impl Discord {
       self.online.clone()
    }
 
+   /// The id, type and recipients of each DM and group DM.
+   pub fn private_channels(&self) -> Vec<(u64, u8, Vec<u64>)> {
+      self
+         .channels
+         .iter()
+         .filter(|(_, channel)| matches!(channel.kind, 1 | 3))
+         .map(|(id, channel)| (*id, channel.kind, channel.recipients.clone()))
+         .collect()
+   }
+
    pub const fn shows_game(&self) -> bool {
       !self.hidden
    }

@@ -131,6 +131,7 @@ struct SavedState {
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
    Ready,
+   ReadySupplemental,
    ChannelCreate,
    ChannelUpdate,
    ChannelDelete,
@@ -630,6 +631,19 @@ async fn load_cached_channels() {
    });
 }
 
+/// Takes in the DMs and group DMs a session starts with. Discord can leave them
+/// out of READY and send them with READY_SUPPLEMENTAL, and its cache can miss a
+/// new one.
+fn ingest_private_channels(state: &mut State, json: &Value, me: Option<u64>) {
+   for key in ["private_channels", "lazy_private_channels"] {
+      if let Some(list) = json.get(key) {
+         for ch in list.items() {
+            ingest_channel_json(state, &ch, me);
+         }
+      }
+   }
+}
+
 fn ingest_channel_json(state: &mut State, obj: &Value, me: Option<u64>) {
    let (Some(ch_id), Some(kind)) = (
       obj.get("id").and_then(|v| parse_value_id(&v)),
@@ -934,7 +948,7 @@ struct PinDms;
    grants: [gateway],
    platform: "desktop",
    description: "Pin private channels and group DMs into collapsible colored categories",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "Based on Vencord's PinDMs by Ven and Aria",
 )]
 impl Plugin for PinDms {
@@ -953,6 +967,7 @@ impl Plugin for PinDms {
       };
       for (tag, ev) in [
          (Hook::Ready, GatewayEvent::Ready),
+         (Hook::ReadySupplemental, GatewayEvent::ReadySupplemental),
          (Hook::ChannelCreate, GatewayEvent::ChannelCreate),
          (Hook::ChannelUpdate, GatewayEvent::ChannelUpdate),
          (Hook::ChannelDelete, GatewayEvent::ChannelDelete),
@@ -1042,13 +1057,10 @@ impl Plugin for PinDms {
                if state.user_key != new_key {
                   state.reset_account(new_key);
                }
-               if let Some(list) = json.get("private_channels") {
-                  for ch in list.items() {
-                     ingest_channel_json(state, &ch, me);
-                  }
-               }
+               ingest_private_channels(state, &json, me);
                state.sync_layout();
             },
+            Hook::ReadySupplemental => ingest_private_channels(state, &json, me),
             Hook::ChannelCreate | Hook::ChannelUpdate => ingest_channel_json(state, &json, me),
             Hook::ChannelDelete => {
                if let Some(ch_id) = json.get("id").and_then(|v| parse_value_id(&v)) {

@@ -381,7 +381,7 @@ pub enum Change {
    /// The account no longer blocks or ignores `user`.
    Forgiven { user: u64 },
    /// The rest of the session arrives, with the presences of the friends
-   /// [`User::befriend`] made.
+   /// [`User::befriend`] made and the account's DMs and group DMs.
    Presences,
    /// The account's settings change, as [`App::hide_game_activity`] makes
    /// them.
@@ -420,7 +420,15 @@ struct Merged {
 
 #[derive(Serialize)]
 struct Supplemental {
-   merged_presences: Merged,
+   merged_presences:      Merged,
+   lazy_private_channels: Vec<LazyChannel>,
+}
+
+#[derive(Serialize)]
+struct LazyChannel {
+   id:            String,
+   r#type:        u8,
+   recipient_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -603,8 +611,20 @@ impl Change {
                   }
                })
                .collect();
+            let lazy_private_channels = RECORDER
+               .discord(|discord| discord.private_channels())
+               .into_iter()
+               .map(|(id, kind, recipients)| {
+                  LazyChannel {
+                     id:            id.to_string(),
+                     r#type:        kind,
+                     recipient_ids: recipients.iter().map(u64::to_string).collect(),
+                  }
+               })
+               .collect();
             let supplemental = Supplemental {
                merged_presences: Merged { friends },
+               lazy_private_channels,
             };
             ("READY_SUPPLEMENTAL", serde_json::to_string(&supplemental))
          },
