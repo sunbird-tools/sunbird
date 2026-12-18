@@ -32,6 +32,10 @@ pub struct LauncherConfig {
    /// Unlocks unsupported developer tools (like installing any Discord build
    /// from manifests on Windows) and marks `/debug` reports accordingly.
    pub developer_mode:     bool,
+   /// Blocks `amfrt64.dll` in `discord_media_core.dll` on Windows so Go Live
+   /// skips the AMD/AMF DX11 encoder and falls back to Media Foundation
+   /// (`wmf-dx11`).
+   pub disable_amd_amf:    bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:            Channel,
@@ -46,6 +50,7 @@ impl Default for LauncherConfig {
          auto_update:        true,
          patch_build_expiry: true,
          developer_mode:     false,
+         disable_amd_amf:    false,
          channel:            Channel::Stable,
       }
    }
@@ -76,6 +81,7 @@ impl LauncherConfig {
             "auto_update" => config.auto_update = value,
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
+            "disable_amd_amf" => config.disable_amd_amf = value,
             _ => {},
          }
       }
@@ -85,13 +91,14 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\ndisable_amd_amf={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
          self.auto_update,
          self.patch_build_expiry,
-         self.developer_mode
+         self.developer_mode,
+         self.disable_amd_amf
       );
       text.push_str("channel=");
       text.push_str(self.channel.name());
@@ -218,6 +225,7 @@ mod tests {
             && defaults.auto_update
             && defaults.patch_build_expiry
             && !defaults.developer_mode
+            && !defaults.disable_amd_amf
             && defaults.channel == Channel::Stable
       );
    }
@@ -231,6 +239,7 @@ mod tests {
          auto_update:        false,
          patch_build_expiry: false,
          developer_mode:     true,
+         disable_amd_amf:    true,
          channel:            Channel::Prerelease,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
