@@ -212,8 +212,20 @@ impl Platform for Mobile {
       // The shell is a saved setting here, so it comes back on at launch.
       phoenix_runtime::remote::ensure_started();
       #[cfg(target_os = "android")]
-      if let Some(state) = phoenix_runtime::state() {
-         loader::forget_update(&state.files_dir());
+      {
+         if let Some(state) = phoenix_runtime::state() {
+            loader::forget_update(&state.files_dir());
+         }
+         // Non-in-app installs cannot switch loader channels, so keep the
+         // update check on the running build's own channel.
+         if !self.loader_updates().in_app() {
+            let build = phoenix_runtime::update::Channel::of_build();
+            if phoenix_runtime::update::channel() != build
+               && let Err(err) = phoenix_runtime::update::select_channel(build)
+            {
+               log::warn!("update channel: resetting to {}: {err}", build.name());
+            }
+         }
       }
       std::thread::spawn(|| {
          match host::load() {
@@ -404,9 +416,13 @@ impl Platform for Mobile {
       match notice {
          Notice::UpdateAvailable(update) => {
             // The IPA is signed, so iOS takes a new loader only from a
-            // reinstall, and applying one in-app can only say so.
-            let action = if cfg!(target_os = "ios") && update.loader.is_some() {
-               BannerAction::OpenSite
+            // reinstall, and non-in-app Android installs cannot self-repatch.
+            let action = if update.loader.is_some() && !self.loader_updates().in_app() {
+               if cfg!(target_os = "ios") {
+                  BannerAction::OpenSite
+               } else {
+                  BannerAction::None
+               }
             } else {
                BannerAction::ApplyUpdate
             };

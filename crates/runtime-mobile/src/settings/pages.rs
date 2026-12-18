@@ -169,12 +169,22 @@ fn sunbird_item() -> Option<Tree> {
       || "Plugin updates".to_owned(),
       |version| format!("Sunbird {version}"),
    );
-   // The IPA is signed, so iOS takes a new loader only from a reinstall.
-   let reinstall = cfg!(target_os = "ios") && update.loader.is_some();
+   let in_app = phoenix_runtime::platform()
+      .is_some_and(|platform| platform.loader_updates().in_app());
+   let by_hand = update.loader.is_some() && !in_app;
    let subtitle = if busy {
       status.unwrap_or_else(|| "Updating...".to_owned())
-   } else if reinstall {
-      "Patch a new IPA on the site and install it over this one".to_owned()
+   } else if by_hand {
+      phoenix_runtime::platform().map_or_else(
+         || "Install a newer loader build".to_owned(),
+         |platform| {
+            let hint = platform.loader_update_hint();
+            let mut chars = hint.chars();
+            chars.next().map_or_else(String::new, |first| {
+               first.to_uppercase().collect::<String>() + chars.as_str()
+            })
+         },
+      )
    } else {
       let plugins = summary(&update.plugins);
       match (&update.loader, plugins) {
@@ -184,21 +194,21 @@ fn sunbird_item() -> Option<Tree> {
       }
    };
    let trailing = if busy {
-      label("Updating", 14.0, 700, BLURPLE)
-   } else if reinstall {
-      pill("Site", Press::OpenSite)
+      Some(label("Updating", 14.0, 700, BLURPLE))
+   } else if by_hand {
+      cfg!(target_os = "ios").then(|| pill("Site", Press::OpenSite))
    } else {
-      pill("Update", Press::ApplyUpdate)
+      Some(pill("Update", Press::ApplyUpdate))
    };
    let mut kids = vec![heading(
       badge(GREEN, 44.0, ICON_RELOAD),
       &title,
       &subtitle,
-      Some(trailing),
+      trailing,
    )];
-   // Plugins update in place, so the site's full download is only for a
-   // loader.
-   if update.loader.is_some() && !busy && !reinstall {
+   // Plugins update in place, so the site's full download is only for an
+   // in-app loader install.
+   if update.loader.is_some() && !busy && !by_hand {
       kids.push(row(8.0, vec![
          grow(label(
             "Or get the full download from the site",
@@ -223,7 +233,9 @@ fn channel_section() -> Option<Tree> {
       self,
       Channel,
    };
-   if !cfg!(target_os = "android") {
+   let in_app = phoenix_runtime::platform()
+      .is_some_and(|platform| platform.loader_updates().in_app());
+   if !cfg!(target_os = "android") || !in_app {
       return None;
    }
    let chosen = update::channel();
