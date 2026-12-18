@@ -28,6 +28,17 @@ scenario!(ignores_no_server_channel, |app| {
    ]);
 });
 
+scenario!(declares_what_the_command_takes, |app| {
+   let _dm = app.dm().open();
+   drop(app.command("ignorecalls", "lst"));
+   drop(app.command("ignorecalls", "list"));
+
+   assert_eq!(app.toasts(), [
+      "/ignorecalls: action takes one of list, clear",
+      "No calls are ignored from here yet",
+   ]);
+});
+
 scenario!(takes_a_dm_off_the_list_when_run_again, |app| {
    let _dm = app.dm().open();
    drop(app.command("ignorecalls", ""));

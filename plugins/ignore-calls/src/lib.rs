@@ -15,8 +15,12 @@ use exports::sunbird::plugin::{
 };
 use sunbird::plugin::{
    commands::{
+      Choice as OptionChoice,
+      ChoiceValue,
       Command,
-      register,
+      CommandOption,
+      CommandShape,
+      declare_command,
    },
    gateway::{
       Filter,
@@ -349,7 +353,7 @@ struct IgnoreCalls;
    settings: Options,
    grants: [rewrite],
    description: "Silences incoming calls from people or DMs you pick, or every call",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "Prarambha369, based on Equicord's IgnoreCalls by TheArmagan and thororen",
 )]
 impl Plugin for IgnoreCalls {
@@ -361,18 +365,27 @@ impl Plugin for IgnoreCalls {
       subscribe(&mut hooks, Hook::CallDelete, Event::CallDelete.name())?;
       subscribe(&mut hooks, Hook::Voice, Event::VoiceStateUpdate.name())?;
       subscribe(&mut hooks, Hook::Voice, Event::VoiceStateUpdateBatch.name())?;
-      let command = register(
+      let command = declare_command(
          Hook::Command.into(),
          "ignorecalls",
-         "Ignore calls in this DM, or stop. Add list or clear to see or empty the list",
+         "Ignore calls in this DM, or stop",
          None,
+         // Desktop passes on only what a declared option holds.
+         &CommandShape::Options(vec![CommandOption {
+            name: "action".to_owned(),
+            description: "See or empty the ignore list instead".to_owned(),
+            choices: ["list", "clear"]
+               .map(|action| {
+                  OptionChoice {
+                     name:  action.to_owned(),
+                     value: ChoiceValue::Text(action.to_owned()),
+                  }
+               })
+               .into(),
+            ..Default::default()
+         }]),
       )
-      .map_err(|err| {
-         write(
-            Level::Warn,
-            &format!("ignore-calls: no command: {}", err.name()),
-         )
-      })
+      .map_err(|err| write(Level::Warn, &format!("ignore-calls: no command: {err:?}")))
       .ok();
       let rows = [
          row(Hook::Ignore, "Ignore Calls"),
@@ -459,7 +472,7 @@ impl Plugin for IgnoreCalls {
    }
 
    async fn command(_tag: Hook, args: String, place: Place) -> Outcome {
-      match args.trim() {
+      match args.as_str() {
          "list" => {
             let listed = STATE
                .with_borrow(|state| state.ignored.iter().map(u64::to_string).collect::<Vec<_>>());
@@ -480,7 +493,7 @@ impl Plugin for IgnoreCalls {
                still_silenced()
             ))
          },
-         "" => {
+         _ => {
             match (place.guild, place.channel) {
                (None, Some(channel)) => {
                   let now = !ignored(channel);
@@ -496,7 +509,6 @@ impl Plugin for IgnoreCalls {
                _ => Outcome::Reply("Open a DM or group DM to ignore its calls".to_owned()),
             }
          },
-         _ => Outcome::Reply("Use /ignorecalls alone in a DM, or with list or clear".to_owned()),
       }
    }
 
