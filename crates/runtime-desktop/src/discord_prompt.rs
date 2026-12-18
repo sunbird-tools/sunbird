@@ -17,6 +17,8 @@ use std::{
    },
 };
 
+use phoenix_runtime::i18n;
+
 use crate::{
    discord_pins::{
       SUNBIRD,
@@ -43,7 +45,6 @@ use crate::{
 /// notification that asked before kept `discord-update.prompted`, and could
 /// go unseen, so the dialog keeps its own record.
 const PROMPTED: &str = "discord-update.asked";
-const WHERE: &str = "User Settings -> Sunbird -> Updater";
 /// How long a start's dialog waits for Discord's window to draw.
 const WINDOW_WAIT: Duration = Duration::from_secs(60);
 /// How long a dialog stays open unanswered before it counts as closed.
@@ -128,28 +129,36 @@ pub fn fetch(distro: Distro) {
 /// Offers `distro` unless it or a newer build was offered before. Blocks
 /// until it is answered.
 pub fn offer(distro: &Distro) {
-   let title = format!("Discord update for Sunbird {SUNBIRD}");
-   let body = format!(
-      "Discord {} is ready to download ({:.0} MB). Sunbird is tested with this build, and the \
+   let title = i18n::args("Discord update for Sunbird {}", &[SUNBIRD]);
+   let body = i18n::args(
+      "Discord {} is ready to download ({} MB). Sunbird is tested with this build, and the \
        next restart installs it.",
-      distro.version,
-      mb(distro.size)
+      &[&distro.version, &format!("{:.0}", mb(distro.size))],
    );
    // Recorded only once a dialog can draw, so a start that shows none asks
    // again next time.
    if !window_ready() || !once_per_pin(PROMPTED, &distro.version) {
       return;
    }
-   match ask(&title, &body, &["Download", "Later"]) {
+   match ask(&title, &body, &[i18n::t("Download"), i18n::t("Later")]) {
       Answer::Pressed(0) => {
          follow();
          discord_update::download();
          banner(
-            &format!("Downloading Discord {}", distro.version),
-            &format!("Its progress shows in {WHERE}."),
+            &i18n::args("Downloading Discord {}", &[&distro.version]),
+            &i18n::args(
+               "Its progress shows in {}.",
+               &[i18n::t("User Settings -> Sunbird -> Updater")],
+            ),
          );
       },
-      Answer::NotShown => banner(&title, &format!("{body} Download it from {WHERE}.")),
+      Answer::NotShown => banner(
+         &title,
+         &i18n::args(
+            "{} Download it from {}.",
+            &[&body, i18n::t("User Settings -> Sunbird -> Updater")],
+         ),
+      ),
       Answer::Pressed(_) | Answer::Closed => {},
    }
 }
@@ -162,20 +171,31 @@ pub fn changed(state: &State) {
    match state {
       State::Ready(label) => {
          FOLLOWING.store(false, Ordering::Relaxed);
-         let title = format!("{label} is ready");
+         let title = i18n::args("{} is ready", &[label.as_str()]);
          // Asking blocks, and this runs on the download's thread.
          thread::spawn(move || {
             let body =
                if phoenix_runtime::update::found().is_some_and(|found| found.loader.is_some()) {
-                  "Restart Discord to install it with the Sunbird update. Later installs both the \
-                   next time Discord starts."
+                  i18n::t(
+                     "Restart Discord to install it with the Sunbird update. Later installs both \
+                      the next time Discord starts.",
+                  )
                } else {
-                  "Restart Discord to install it. Later installs it the next time Discord starts."
+                  i18n::t(
+                     "Restart Discord to install it. Later installs it the next time Discord \
+                      starts.",
+                  )
                };
-            match ask(&title, body, &["Restart", "Later"]) {
+            match ask(&title, body, &[i18n::t("Restart"), i18n::t("Later")]) {
                Answer::Pressed(0) => discord_update::restart(),
                Answer::NotShown => {
-                  banner(&title, &format!("Restart Discord from {WHERE} to install it."));
+                  banner(
+                     &title,
+                     &i18n::args(
+                        "Restart Discord from {} to install it.",
+                        &[i18n::t("User Settings -> Sunbird -> Updater")],
+                     ),
+                  );
                },
                Answer::Pressed(_) | Answer::Closed => {},
             }
@@ -183,7 +203,7 @@ pub fn changed(state: &State) {
       },
       State::Failed(err) => {
          FOLLOWING.store(false, Ordering::Relaxed);
-         banner("Discord update failed", err);
+         banner(i18n::t("Discord update failed"), err);
       },
       // Canceled from the Updater row, which offers it again.
       State::Available(_) => FOLLOWING.store(false, Ordering::Relaxed),

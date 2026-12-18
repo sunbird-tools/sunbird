@@ -48,6 +48,7 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+use phoenix_runtime::language;
 use phoenix_sigs::{
    Found,
    index::Isa,
@@ -82,6 +83,7 @@ const MAX_CLOSURE: usize = 0x40;
 /// The Sunbird category's key and label in the sidebar.
 const SECTION_KEY: &CStr = c"SUNBIRD_SETTINGS_SECTION";
 const SECTION_TEXT: &CStr = c"Sunbird Settings";
+const SECTION_TEXT_RU: &CStr = c"Настройки Sunbird";
 
 /// `host::section`'s render shape.
 type RenderFn = unsafe extern "C" fn(
@@ -724,8 +726,7 @@ fn hook_header(
 
 /// Sunbird's name, as Discord's own page names are built.
 fn sunbird_title(sret: *mut c_void, title: &Title) -> *mut c_void {
-   // No translation has these keys, so the title falls back to its English
-   // name.
+   // Discord has no translation for these keys, so the title uses Sunbird's label.
    const HASH: u64 = 0x5355_4E42_4952_4400;
    let tab = gpui::selected_tab();
    let key = tab.id();
@@ -1059,13 +1060,18 @@ unsafe extern "C" fn push_detour(list: *mut c_void, entry: *mut u8) {
 /// styling.
 fn push_sunbird(push: VecPusher, list: *mut c_void, rows: &Rows) {
    if let Some(group) = &rows.group {
+      let title = if language::language() == language::Language::Russian {
+         SECTION_TEXT_RU
+      } else {
+         SECTION_TEXT
+      };
       let mut entry = Scratch::<MAX_ENTRY>::zeroed();
       let heading = Heading {
          kind:     group.kind,
          key:      SECTION_KEY.as_ptr().cast(),
          key_len:  SECTION_KEY.count_bytes(),
-         text:     SECTION_TEXT.as_ptr().cast(),
-         text_len: SECTION_TEXT.count_bytes(),
+         text:     title.as_ptr().cast(),
+         text_len: title.count_bytes(),
          hash:     0x5355_4E42_4752_4F55,
       };
       // SAFETY: the native constructor fills an entry-sized slot from static
@@ -1102,7 +1108,9 @@ fn push_page(
    let id = tab.id();
    let mut entry = Scratch::<MAX_ENTRY>::zeroed();
    let closure = Scratch::<MAX_CLOSURE>::zeroed();
-   let label = SharedString::from_static(tab.title());
+   // A single sidebar entry has no category above it to identify Sunbird.
+   let name = if rows.group.is_some() { tab.title() } else { "Sunbird" };
+   let label = SharedString::from_static(name);
    let open = OPEN.load(Ordering::Acquire) && (rows.group.is_none() || gpui::selected_tab() == tab);
    // SAFETY: the constructor fills the entry (at most `MAX_ENTRY` bytes) and
    // moves in the static label and the closure's `size` zero bytes, boxed with

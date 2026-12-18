@@ -25,9 +25,13 @@ use std::{
    },
 };
 
-use phoenix_runtime::update::{
-   self,
-   Listed,
+use phoenix_runtime::{
+   i18n,
+   language,
+   update::{
+      self,
+      Listed,
+   },
 };
 use phoenix_sigs::{
    layout,
@@ -553,13 +557,14 @@ impl Tab {
       Self::Updater,
    ];
 
-   pub(crate) const fn title(self) -> &'static str {
+   pub(crate) fn title(self) -> &'static str {
       match self {
+         Self::General if language::language() == language::Language::Russian => "Основные",
          Self::General => "Sunbird",
-         Self::Plugins => "Plugins",
-         Self::Themes => "Themes",
-         Self::Catalog => "Plugin Catalog",
-         Self::Updater => "Updater",
+         Self::Plugins => i18n::t("Plugins"),
+         Self::Themes => i18n::t("Themes"),
+         Self::Catalog => i18n::t("Plugin Catalog"),
+         Self::Updater => i18n::t("Updater"),
       }
    }
 
@@ -603,16 +608,23 @@ enum PluginFilter {
    Disabled,
 }
 
+/// The open plugin or catalog filter dropdown. Only one opens at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterMenu {
+   Plugins,
+   Catalog,
+}
+
 #[derive(Clone)]
 struct UiState {
-   tab:                 Tab,
-   filter:              PluginFilter,
-   filter_open:         bool,
-   catalog_filter:      Option<CatalogGroup>,
-   catalog_filter_open: bool,
-   catalog_installed:   Installed,
+   tab:               Tab,
+   filter:            PluginFilter,
+   open_filter:       Option<FilterMenu>,
+   catalog_filter:    Option<CatalogGroup>,
+   catalog_installed: Installed,
+   language_open:     bool,
    #[cfg(any(windows, target_os = "linux"))]
-   manifest_open:       bool,
+   manifest_open:     bool,
 }
 
 /// The release this build belongs to. `update::VERSION` is the build stamp
@@ -637,14 +649,14 @@ enum CatalogGroup {
 impl Default for UiState {
    fn default() -> Self {
       Self {
-         tab:                 Tab::General,
-         filter:              PluginFilter::All,
-         filter_open:         false,
-         catalog_filter:      None,
-         catalog_filter_open: false,
-         catalog_installed:   Installed::Shown,
+         tab:               Tab::General,
+         filter:            PluginFilter::All,
+         open_filter:       None,
+         catalog_filter:    None,
+         catalog_installed: Installed::Shown,
+         language_open:     false,
          #[cfg(any(windows, target_os = "linux"))]
-         manifest_open:       false,
+         manifest_open:     false,
       }
    }
 }
@@ -670,6 +682,9 @@ enum Action {
    ToggleCatalogFilterMenu,
    /// The catalog's Hide Installed tick box, with what a press sets.
    SetCatalogInstalled(Installed),
+   /// The UI language, `None` to follow Discord's.
+   SetLanguage(Option<phoenix_runtime::language::Language>),
+   ToggleLanguageMenu,
    OpenPlugin(String),
    ToggleStaff,
    ToggleDeveloperMode,
@@ -873,20 +888,45 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetFilter(filter) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.filter = filter;
-            ui.filter_open = false;
+            ui.open_filter = None;
          },
          Action::ToggleFilterMenu => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.filter_open = !ui.filter_open;
+            ui.open_filter = if ui.open_filter == Some(FilterMenu::Plugins) {
+               None
+            } else {
+               Some(FilterMenu::Plugins)
+            };
          },
          Action::SetCatalogFilter(group) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.catalog_filter = group;
-            ui.catalog_filter_open = false;
+            ui.open_filter = None;
          },
          Action::ToggleCatalogFilterMenu => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.catalog_filter_open = !ui.catalog_filter_open;
+            ui.open_filter = if ui.open_filter == Some(FilterMenu::Catalog) {
+               None
+            } else {
+               Some(FilterMenu::Catalog)
+            };
+         },
+         Action::SetLanguage(language) => {
+            phoenix_runtime::language::set_choice(language);
+            UI_STATE
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .language_open = false;
+            if language.is_none() {
+               std::thread::spawn(crate::detect_language);
+            }
+            crate::settings::refresh();
+         },
+         Action::ToggleLanguageMenu => {
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            ui.language_open = !ui.language_open;
+            drop(ui);
+            crate::settings::refresh();
          },
          Action::SetCatalogInstalled(installed) => {
             UI_STATE
@@ -922,12 +962,18 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::RemoveRepository(url) => {
             if let Err(err) = phoenix_runtime::repos::remove(&url) {
                log::warn!("sunbird settings: remove repository {url}: {err}");
-               phoenix_ui_desktop::toast(&format!("Could not remove repository: {err}"));
+               phoenix_ui_desktop::toast(&i18n::args(
+                  "Could not remove repository: {}",
+                  &[&err.to_string()],
+               ));
             }
          },
          Action::EditPluginCode(name) => {
             let Some(source) = phoenix_runtime::source(&name) else {
-               phoenix_ui_desktop::toast(&format!("Could not read source for {name}"));
+               phoenix_ui_desktop::toast(&i18n::args(
+                  "Could not read source for {}",
+                  &[&name],
+               ));
                return;
             };
             crate::modal::open_code_editor(name, source);
@@ -943,12 +989,15 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                match phoenix_runtime::install_file(&file_name, bytes) {
                   Ok(installed) => {
                      log::info!("sunbird settings: {installed} from {file_name}");
-                     phoenix_ui_desktop::toast(&installed.to_string());
+                     phoenix_ui_desktop::toast(&i18n::installed(&installed));
                      crate::settings::refresh();
                   },
                   Err(err) => {
                      log::warn!("sunbird settings: install file {file_name}: {err}");
-                     phoenix_ui_desktop::toast(&format!("Install failed: {err}"));
+                     phoenix_ui_desktop::toast(&i18n::args(
+                        "Install failed: {}",
+                        &[&err.to_string()],
+                     ));
                   },
                }
             });
@@ -978,7 +1027,10 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
 /// Asks for a plugin repository to add to the catalog.
 fn open_add_repository() {
    crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
+      title:     i18n::t(
+         "Plugin repository: an https:// index URL or a GitHub owner/repo",
+      )
+      .to_owned(),
       on_submit: Arc::new(confirm_repository),
    });
 }
@@ -994,20 +1046,15 @@ fn confirm_repository(text: String) {
 
    let page_id = Arc::new(OnceLock::<u64>::new());
    let close_id = Arc::clone(&page_id);
-   let body = format!(
-      "Plugins from {text} run inside Discord as you: they can read your messages, send messages \
-       and change your account. Sunbird does not review them.\n\nAdd it only if you trust whoever \
-       runs it."
-   );
    let id = crate::modal::open_page(PageModalSpec {
-      title:    "Add this repository?".to_owned(),
+      title:    i18n::t("Add this repository?").to_owned(),
       sections: vec![
          ModalSection::Text {
-            title: Some("Unreviewed plugins".to_owned()),
-            text:  body,
+            title: Some(i18n::t("Unreviewed plugins").to_owned()),
+            text:  i18n::repository_warning(&text, "\n\n"),
          },
          ModalSection::Footer(vec![ModalButton {
-            label:    "Add Repository".to_owned(),
+            label:    i18n::t("Add Repository").to_owned(),
             icon:     None,
             size:     None,
             danger:   true,
@@ -1021,11 +1068,14 @@ fn confirm_repository(text: String) {
                   match phoenix_runtime::repos::add(&text) {
                      Ok(url) => {
                         let label = phoenix_runtime::repos::label(&url);
-                        phoenix_ui_desktop::toast(&format!("Added repository {label}"));
+                        phoenix_ui_desktop::toast(&i18n::args("Added repository {}", &[&label]));
                      },
                      Err(err) => {
                         log::warn!("sunbird settings: add repository: {err}");
-                        phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
+                        phoenix_ui_desktop::toast(&i18n::args(
+                           "Could not add repository: {}",
+                           &[&err.to_string()],
+                        ));
                      },
                   }
                });
@@ -1040,7 +1090,10 @@ fn confirm_repository(text: String) {
 /// Installs plugin `name` as repository `repo` last listed it.
 fn install_from_repo(repo: &str, name: &str) {
    let Some(item) = phoenix_runtime::repos::find(repo, name) else {
-      phoenix_ui_desktop::toast(&format!("{name} is no longer in that repository"));
+      phoenix_ui_desktop::toast(&i18n::args(
+         "{} is no longer in that repository",
+         &[name],
+      ));
       return;
    };
    announce_install(name, update::install_item(&item));
@@ -1054,11 +1107,14 @@ fn announce_install(
    match result {
       Ok(installed) => {
          log::info!("sunbird settings: {installed}");
-         phoenix_ui_desktop::toast(&installed.to_string());
+         phoenix_ui_desktop::toast(&i18n::installed(&installed));
       },
       Err(err) => {
          log::warn!("sunbird settings: install {name}: {err}");
-         phoenix_ui_desktop::toast(&format!("Install failed: {err}"));
+         phoenix_ui_desktop::toast(&i18n::args(
+            "Install failed: {}",
+            &[&err.to_string()],
+         ));
       },
    }
 }
@@ -2979,11 +3035,11 @@ impl DesktopCompat {
       }
    }
 
-   const fn tag(self) -> Option<&'static str> {
+   fn tag(self) -> Option<&'static str> {
       match self {
          Self::Full => None,
-         Self::Partial => Some("Partial Desktop"),
-         Self::Unsupported => Some("Unsupported"),
+         Self::Partial => Some(i18n::t("Partial Desktop")),
+         Self::Unsupported => Some(i18n::t("Unsupported")),
       }
    }
 
@@ -3027,11 +3083,11 @@ pub fn render_sunbird_page(
 }
 
 impl PluginFilter {
-   const fn label(self) -> &'static str {
+   fn label(self) -> &'static str {
       match self {
-         Self::All => "Show All",
-         Self::Enabled => "Show Enabled",
-         Self::Disabled => "Show Disabled",
+         Self::All => i18n::t("Show All"),
+         Self::Enabled => i18n::t("Show Enabled"),
+         Self::Disabled => i18n::t("Show Disabled"),
       }
    }
 
@@ -3045,12 +3101,12 @@ impl PluginFilter {
 }
 
 impl CatalogGroup {
-   const fn label(group: Option<Self>) -> &'static str {
+   fn label(group: Option<Self>) -> &'static str {
       match group {
-         None => "Show All",
-         Some(Self::Desktop) => "Desktop Ready",
-         Some(Self::Partial) => "Partial Desktop Support",
-         Some(Self::Other) => "Unsupported",
+         None => i18n::t("Show All"),
+         Some(Self::Desktop) => i18n::t("Desktop Ready"),
+         Some(Self::Partial) => i18n::t("Partial Desktop Support"),
+         Some(Self::Other) => i18n::t("Unsupported"),
       }
    }
 

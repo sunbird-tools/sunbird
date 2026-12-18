@@ -6,6 +6,7 @@ use phoenix_runtime::{
    Chosen,
    Control,
    PluginInfo,
+   i18n,
    installer::Installed,
    repos::{
       self,
@@ -26,7 +27,6 @@ use crate::settings::{
    Job,
    LOG_QUEUED,
    Press,
-   TITLE,
    WORKER,
    settings,
    theme::Color,
@@ -52,7 +52,7 @@ pub fn act(job: &Job) {
          let result = match picked {
             Ok(Some((file, bytes))) => crate::themes::looks::import(file, bytes),
             Ok(None) => return,
-            Err(err) => Err(format!("The file picker failed: {err}")),
+            Err(err) => Err(i18n::args("The file picker failed: {}", &[err])),
          };
          theme_status(result);
       },
@@ -66,7 +66,7 @@ pub fn act(job: &Job) {
             Err(err) => {
                log::error!("file picker: {err}");
                settings().install_status = Some((
-                  format!("The file picker failed: {err}"),
+                  i18n::args("The file picker failed: {}", &[err]),
                   Color::Error.argb(),
                ));
             },
@@ -209,9 +209,8 @@ fn press(pressed: Press) {
             log::error!("opening {}: {err}", phoenix_runtime::update::SITE);
          }
       },
-      Press::ToggleStaff => {
-         phoenix_runtime::set_staff_enabled(!phoenix_runtime::staff_enabled());
-      },
+      Press::SetLanguage(language) => set_language(language),
+      Press::ToggleStaff => phoenix_runtime::set_staff_enabled(!phoenix_runtime::staff_enabled()),
       Press::ToggleRemoteShell => {
          phoenix_runtime::set_remote_shell_enabled(!phoenix_runtime::remote_shell_enabled());
       },
@@ -240,20 +239,30 @@ fn press(pressed: Press) {
    }
 }
 
+/// Saves the language pick, and starts following Discord again when the pick
+/// is Follow.
+fn set_language(language: Option<phoenix_runtime::language::Language>) {
+   phoenix_runtime::language::set_choice(language);
+   if language.is_none() {
+      crate::language::detect_now();
+      crate::language::watch();
+   }
+}
+
 fn export_list() {
    let copied = phoenix_runtime::plugin_list::export()
       .map_err(|err| err.to_string())
       .and_then(|json| crate::picker::copy(&json));
    match copied {
       Ok(()) => {
-         phoenix_runtime::toast(&format!(
+         phoenix_runtime::toast(&i18n::args(
             "Copied your plugin list, save it as {} to share it",
-            phoenix_runtime::plugin_list::FILE_NAME
+            &[phoenix_runtime::plugin_list::FILE_NAME],
          ));
       },
       Err(err) => {
          log::error!("export plugin list: {err}");
-         phoenix_runtime::toast(&format!("Export failed: {err}"));
+         phoenix_runtime::toast(&i18n::args("Export failed: {}", &[&err]));
       },
    }
 }
@@ -265,7 +274,7 @@ fn import_list(picked: crate::picker::Picked) {
          phoenix_runtime::plugin_list::import(&bytes).map_err(|err| err.to_string())
       },
       Ok(None) => return,
-      Err(err) => Err(format!("the file picker failed: {err}")),
+      Err(err) => Err(i18n::args("The file picker failed: {}", &[&err])),
    };
    match imported {
       Ok(Some(done)) => {
@@ -275,7 +284,7 @@ fn import_list(picked: crate::picker::Picked) {
       Ok(None) => {},
       Err(err) => {
          log::error!("import plugin list: {err}");
-         phoenix_runtime::toast(&format!("Import failed: {err}"));
+         phoenix_runtime::toast(&i18n::args("Import failed: {}", &[&err]));
       },
    }
 }
@@ -378,7 +387,10 @@ fn toggle_channel() {
       Ok(()) => update::check_now(),
       Err(err) => {
          log::error!("switching to {}: {err}", next.name());
-         let _ = crate::picker::toast(&format!("Couldn't switch channels: {err}"));
+         let _ = crate::picker::toast(&i18n::args(
+            "Couldn't switch channels: {}",
+            &[&err],
+         ));
       },
    }
 }
@@ -453,14 +465,14 @@ fn remove_repo(index: usize) {
    let status = match repos::remove(&repo.url) {
       Ok(()) => {
          (
-            format!("Removed repository {}.", repo.label()),
+            i18n::args("Removed repository {}.", &[&repo.label()]),
             Color::String.argb(),
          )
       },
       Err(err) => {
          log::error!("removing repository {}: {err}", repo.url);
          (
-            format!("Could not remove the repository: {err}"),
+            i18n::args("Could not remove repository: {}", &[&err.to_string()]),
             Color::Error.argb(),
          )
       },
@@ -492,7 +504,7 @@ fn add_repo(draft: String) {
          return;
       }
       settings().install_status =
-         Some(("Adding the repository...".to_owned(), Color::Muted.argb()));
+         Some((i18n::t("Adding the repository...").to_owned(), Color::Muted.argb()));
       if let Some(worker) = WORKER.get() {
          let _ = worker.send(Job::Refresh);
       }
@@ -505,13 +517,13 @@ fn add_repo(draft: String) {
       state.install_status = Some(match added {
          Ok(url) => {
             (
-               format!("Added repository {}.", repos::label(&url)),
+               i18n::args("Added repository {}.", &[&repos::label(&url)]),
                Color::String.argb(),
             )
          },
          Err(err) => {
             let status = (
-               format!("Could not add the repository: {err}"),
+               i18n::args("Could not add repository: {}", &[&err.to_string()]),
                Color::Error.argb(),
             );
             state.drafts.entry(Field::Repository).or_insert(draft);
@@ -541,18 +553,15 @@ fn confirm_repo(input: &str) -> bool {
       }
    };
    let body = SheetBody {
-      text:      format!(
-         "Plugins from {input} run inside Discord as you: they can read your messages, send \
-          messages and change your account. Sunbird does not review them. Add it only if you \
-          trust whoever runs it."
-      ),
+      text:      i18n::repository_warning(input, " "),
       monospace: false,
       highlight: false,
    };
-   show(Some("Add this repository?".to_owned()), Some(body), vec![
-      item("Add repository", true),
-      item("Cancel", false),
-   ]) == Some(0)
+   show(
+      Some(i18n::t("Add this repository?").to_owned()),
+      Some(body),
+      vec![item(i18n::t("Add repository"), true), item(i18n::t("Cancel"), false)],
+   ) == Some(0)
 }
 
 /// Runs `install` for plugin `name` off the worker, so the page shows the
@@ -585,15 +594,20 @@ fn uninstall_listed(name: &str) {
             Color::String.argb(),
          )
       },
-      Err(err) => (format!("Uninstall failed: {err}"), Color::Error.argb()),
+      Err(err) => (
+         i18n::args("Uninstall failed: {}", &[&err.to_string()]),
+         Color::Error.argb(),
+      ),
    };
    settings().install_status = Some(status);
 }
 
 fn uninstalled(name: &str, outcome: phoenix_runtime::Uninstalled) -> String {
    match outcome {
-      phoenix_runtime::Uninstalled::Removed => format!("Uninstalled {name}"),
-      phoenix_runtime::Uninstalled::RestoredBundled => format!("Restored the bundled {name}"),
+      phoenix_runtime::Uninstalled::Removed => i18n::args("Uninstalled {}", &[name]),
+      phoenix_runtime::Uninstalled::RestoredBundled => {
+         i18n::args("Restored the bundled {}", &[name])
+      },
    }
 }
 
@@ -602,14 +616,18 @@ fn installed(result: Result<Installed, phoenix_runtime::Error>, from: &str) {
    let status = match result {
       Ok(installed) => {
          log::info!("{installed} from {from}");
+         let done = i18n::installed(&installed);
          (
-            format!("{installed}. It is on the {TITLE} page now."),
+            i18n::args("{}. It is on the Sunbird page now.", &[&done]),
             Color::String.argb(),
          )
       },
       Err(err) => {
          log::error!("install failed: {err}");
-         (format!("Install failed: {err}"), Color::Error.argb())
+         (
+            i18n::args("Install failed: {}", &[&err.to_string()]),
+            Color::Error.argb(),
+         )
       },
    };
    settings().install_status = Some(status);

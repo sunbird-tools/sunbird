@@ -86,12 +86,18 @@ pub fn restart_without_plugins() {
       return;
    };
    if let Err(err) = std::fs::write(home.join(ASKED_FILE), "") {
-      phoenix_ui_desktop::toast(&format!("Couldn't restart without plugins: {err}"));
+      phoenix_ui_desktop::toast(&phoenix_runtime::i18n::args(
+         "Couldn't restart without plugins: {}",
+         &[&err.to_string()],
+      ));
       return;
    }
    if let Err(err) = crate::recovery::restart() {
       let _ = std::fs::remove_file(home.join(ASKED_FILE));
-      phoenix_ui_desktop::toast(&format!("Couldn't restart without plugins: {err}"));
+      phoenix_ui_desktop::toast(&phoenix_runtime::i18n::args(
+         "Couldn't restart without plugins: {}",
+         &[&err],
+      ));
    }
 }
 

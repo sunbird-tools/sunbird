@@ -275,6 +275,9 @@ struct Choices<'a> {
    staff:        bool,
    #[serde(default)]
    remote_shell: bool,
+   /// The selected UI language code, or `None` to follow Discord's language.
+   #[serde(default)]
+   language:     Option<String>,
 }
 
 impl Default for Choices<'_> {
@@ -285,6 +288,7 @@ impl Default for Choices<'_> {
          settings:     Cow::Owned(BTreeMap::new()),
          staff:        false,
          remote_shell: false,
+         language:     None,
       }
    }
 }
@@ -820,6 +824,7 @@ impl Engine {
             settings,
             staff: crate::staff_enabled(),
             remote_shell,
+            language: crate::language::saved().map(str::to_owned),
          })
       });
       let path = state().choices_path();
@@ -1214,6 +1219,7 @@ pub fn load_plugins(
    };
    crate::STAFF.store(choices.staff, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
+   crate::language::load(choices.language.as_deref());
    if let Some(platform) = crate::platform() {
       platform.staff(&state.image);
    }

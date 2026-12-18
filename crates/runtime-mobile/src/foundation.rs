@@ -140,6 +140,22 @@ pub fn force_engine() {
    unsafe { objc_autoreleasePoolPop(pool) };
 }
 
+/// The system's locale identifier, like `es_ES`, or `None` when Foundation
+/// reports none.
+pub fn locale() -> Option<String> {
+   // SAFETY: popped below on the same thread.
+   let pool = unsafe { objc_autoreleasePoolPush() };
+   let current = send!(class(c"NSLocale"), "currentLocale"; Id);
+   let identifier = if current.is_null() {
+      String::new()
+   } else {
+      text(send!(current, "localeIdentifier"; Id))
+   };
+   // SAFETY: the pool pushed above.
+   unsafe { objc_autoreleasePoolPop(pool) };
+   (!identifier.is_empty()).then_some(identifier)
+}
+
 pub fn send(request: &Request) -> Result<Response, FetchError> {
    if !request.url.starts_with("https://") && !request.url.starts_with("http://") {
       return Err(FetchError::NotHttp {

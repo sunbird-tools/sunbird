@@ -20,6 +20,7 @@ use crate::{
    Control,
    PluginInfo,
    ShortcutSpec,
+   i18n,
    update::Catalog,
 };
 
@@ -182,19 +183,18 @@ pub struct Imported {
 
 impl fmt::Display for Imported {
    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-      let plural = if self.applied == 1 { "" } else { "s" };
-      write!(f, "Imported {} plugin{plural}", self.applied)?;
+      f.write_str(&i18n::args("Imported {}", &[&i18n::plugin_count(self.applied)]))?;
       if !self.installed.is_empty() {
-         write!(f, ", installed {}", self.installed.join(", "))?;
+         f.write_str(&i18n::args(", installed {}", &[&self.installed.join(", ")]))?;
       }
       if !self.missing.is_empty() {
-         write!(f, ". Not in the catalog: {}", self.missing.join(", "))?;
+         f.write_str(&i18n::args(". Not in the catalog: {}", &[&self.missing.join(", ")]))?;
       }
       if !self.failed.is_empty() {
-         write!(f, ". Could not install {}", self.failed.join(", "))?;
+         f.write_str(&i18n::args(". Could not install {}", &[&self.failed.join(", ")]))?;
       }
       if self.skipped > 0 {
-         write!(f, ". Skipped {} settings", self.skipped)?;
+         f.write_str(&i18n::args(". Skipped {} settings", &[&self.skipped.to_string()]))?;
       }
       Ok(())
    }
@@ -277,23 +277,26 @@ pub fn import(bytes: &[u8]) -> Result<Option<Imported>, ListError> {
 /// `install`. A platform with no dialog goes ahead, as its user just picked
 /// the file.
 fn confirmed(count: usize, install: &[&crate::update::Listed]) -> bool {
-   let mut message =
-      format!("Sets the switches and settings of the {count} plugins the list names to match it.");
+   let mut message = i18n::args(
+      "Sets the switches and settings of the {} plugins the list names to match it.",
+      &[&count.to_string()],
+   );
    if !install.is_empty() {
       let names = install
          .iter()
          .map(|item| item.name.as_str())
          .collect::<Vec<_>>()
          .join(", ");
-      message = format!("{message} Installs {names} from Sunbird's catalog.");
+      message.push(' ');
+      message.push_str(&i18n::args("Installs {} from Sunbird's catalog.", &[&names]));
    }
    let choices = [
-      ChoiceSpec::new("Import", false),
-      ChoiceSpec::new("Cancel", false),
+      ChoiceSpec::new(i18n::t("Import"), false),
+      ChoiceSpec::new(i18n::t("Cancel"), false),
    ];
    crate::platform().is_none_or(|platform| {
       !platform
-         .choose(Some("Import plugin list?"), Some(&message), &choices)
+         .choose(Some(i18n::t("Import plugin list?")), Some(&message), &choices)
          .is_ok_and(|picked| picked != Some(0))
    })
 }

@@ -141,6 +141,10 @@ use std::{
       LazyLock,
       Mutex,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
    },
    time::{
       Duration,
@@ -204,6 +208,7 @@ use phoenix_runtime::{
    },
    store::{
       self,
+      Cell,
       Rows,
       StoreError,
    },
@@ -1560,6 +1565,9 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
+      if phoenix_runtime::language::follows_discord() {
+         std::thread::spawn(detect_language);
+      }
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),
@@ -1969,6 +1977,141 @@ impl Platform for Desktop {
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
       redecorate(decorator.decoration, id);
    }
+}
+
+/// How often following asks Discord for its locale, so a change in Discord's
+/// own settings reaches Sunbird without a restart.
+const LANGUAGE_PROBE: Duration = Duration::from_secs(10);
+/// The newest watcher; starting one retires the rest, so a quick Follow,
+/// English, Follow leaves exactly one thread.
+static LANGUAGE_WATCH: AtomicU32 = AtomicU32::new(0);
+/// Serializes a watcher's check that it is still the newest with the publish
+/// that follows, so a retired watcher cannot overwrite a newer one's locale.
+static LANGUAGE_PUBLISH: Mutex<()> = Mutex::new(());
+
+/// Keeps the UI in Discord's language while the user follows it: retries
+/// until a client answers (the first start runs before sign-in) and re-reads
+/// the locale so a change in Discord's settings applies. An explicit pick is
+/// authoritative, and re-selecting Follow starts a new watcher.
+fn detect_language() {
+   // Held while the watcher number moves so an in-flight publish cannot land
+   // between a newer watcher's increment and its first check: a publish that
+   // starts first finishes before the increment, and one that starts after it
+   // sees the change in its own re-check.
+   let watch = {
+      let _publish = LANGUAGE_PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+      LANGUAGE_WATCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+   };
+   let mut seen = None;
+   let mut noted = false;
+   loop {
+      if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+         || phoenix_runtime::language::choice().is_some()
+      {
+         return;
+      }
+      match discord_locale() {
+         Some(locale) => {
+            let language = phoenix_runtime::language::Language::from_locale(&locale);
+            let publish = LANGUAGE_PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+            if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+               || phoenix_runtime::language::choice().is_some()
+            {
+               return;
+            }
+            if seen != Some(language) {
+               log::info!(
+                  "sunbird language: Discord is set to {locale}, Sunbird draws in {language:?}"
+               );
+               seen = Some(language);
+            }
+            noted = false;
+            let changed = phoenix_runtime::language::set_detected(language);
+            drop(publish);
+            if changed {
+               settings::refresh();
+            }
+         },
+         None => {
+            if !noted {
+               log::info!("sunbird language: waiting for Discord's settings");
+               noted = true;
+            }
+         },
+      }
+      // Sleep in slices so a pick or a newer watcher stops this one promptly.
+      for _ in 0..LANGUAGE_PROBE.as_millis() / 250 {
+         if LANGUAGE_WATCH.load(Ordering::Acquire) != watch
+            || phoenix_runtime::language::choice().is_some()
+         {
+            return;
+         }
+         std::thread::sleep(Duration::from_millis(250));
+      }
+   }
+}
+
+/// Discord's in-app language, read from the settings its cache keeps so it
+/// works whether or not the client answers commands.
+fn discord_locale() -> Option<String> {
+   let files = phoenix_runtime::state()?.files_dir();
+   let db = store::database(&files).ok()?;
+   let rows = store::query(
+      &db,
+      "SELECT v FROM user_settings_proto WHERE k = 'settings.preloaded'",
+      &[],
+   )
+   .ok()?;
+   let Cell::Blob(settings) = rows.first("v")? else {
+      return None;
+   };
+   settings_locale(settings).map(str::to_owned)
+}
+
+/// `localization.locale` of `PreloadedUserSettings`, like `en-US`.
+fn settings_locale(settings: &[u8]) -> Option<&str> {
+   let localization = proto_message(settings, 12)?;
+   let language = proto_message(localization, 1)?;
+   std::str::from_utf8(proto_message(language, 1)?).ok()
+}
+
+/// The last length-delimited field `number` of `proto`, the one a reader
+/// keeps.
+fn proto_message(proto: &[u8], number: u64) -> Option<&[u8]> {
+   let mut rest = proto;
+   let mut found = None;
+   while let Some(key) = proto_varint(&mut rest) {
+      match key & 7 {
+         0 => {
+            proto_varint(&mut rest)?;
+         },
+         1 => rest = rest.get(8..)?,
+         5 => rest = rest.get(4..)?,
+         2 => {
+            let len = usize::try_from(proto_varint(&mut rest)?).ok()?;
+            let (bytes, tail) = rest.split_at_checked(len)?;
+            if key >> 3 == number {
+               found = Some(bytes);
+            }
+            rest = tail;
+         },
+         _ => return None,
+      }
+   }
+   found
+}
+
+fn proto_varint(proto: &mut &[u8]) -> Option<u64> {
+   let mut value = 0u64;
+   for shift in (0..64).step_by(7) {
+      let (&byte, rest) = proto.split_first()?;
+      *proto = rest;
+      value |= u64::from(byte & 0x7F) << shift;
+      if byte < 0x80 {
+         return Some(value);
+      }
+   }
+   None
 }
 
 /// Forgets what was drawn at `decoration` for `id`, or for every item.
@@ -2426,4 +2569,23 @@ fn open_url(url: &str) -> Result<(), UiRefusal> {
 /// window messages.
 pub fn open_profile(id: u64) {
    std::thread::spawn(move || open_url(&format!("discord://-/users/{id}")));
+}
+
+#[cfg(test)]
+mod tests {
+   use super::settings_locale;
+
+   #[test]
+   fn reads_the_locale_of_the_settings_proto() {
+      // localization { language { locale: "es-ES" } } under field 12.
+      let proto = [
+         0x62, 0x09, 0x0A, 0x07, 0x0A, 0x05, b'e', b's', b'-', b'E', b'S',
+      ];
+      assert_eq!(settings_locale(&proto), Some("es-ES"));
+      let mut updated = proto.to_vec();
+      updated.extend_from_slice(b"\x62\x09\x0a\x07\x0a\x05ru-RU");
+      assert_eq!(settings_locale(&updated), Some("ru-RU"));
+      assert_eq!(settings_locale(&proto[..8]), None);
+      assert_eq!(settings_locale(&[0x0A, 0x00]), None);
+   }
 }

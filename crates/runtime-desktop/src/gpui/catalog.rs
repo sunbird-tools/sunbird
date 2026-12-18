@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use phoenix_runtime::{
+   i18n,
    repos::{
       self,
       Fetch,
@@ -23,6 +24,7 @@ use super::{
    Builder,
    CatalogGroup,
    DesktopCompat,
+   FilterMenu,
    Installed,
    RawDiv,
    SWITCH_FN_VTBL,
@@ -48,7 +50,7 @@ pub(super) fn render_tab(
    ];
    let dropdown = super::page::Dropdown {
       label:   CatalogGroup::label(ui.catalog_filter),
-      open:    ui.catalog_filter_open,
+      open:    ui.open_filter == Some(FilterMenu::Catalog),
       toggle:  Action::ToggleCatalogFilterMenu,
       options: GROUPS
          .into_iter()
@@ -67,13 +69,13 @@ pub(super) fn render_tab(
       (
          "sunbird-catalog-add-repo",
          "PlusLarge",
-         "Add Repository",
+         i18n::t("Add Repository"),
          Action::AddRepository,
       ),
       (
          "sunbird-catalog-refresh",
          "Refresh",
-         "Refresh",
+         i18n::t("Refresh"),
          Action::RefreshCatalog,
       ),
    ] {
@@ -123,9 +125,9 @@ pub(super) fn render_tab(
       root,
       super::plugins::grid(
          b,
-         "Plugin Catalog",
+         phoenix_runtime::i18n::t("Plugin Catalog"),
          cards,
-         "No plugins match the current filters.",
+         phoenix_runtime::i18n::t("No plugins match the current filters."),
          None,
       ),
    )
@@ -142,7 +144,7 @@ fn hide_installed(b: &Builder, row: RawDiv, installed: Installed) -> RawDiv {
    if b.sym.div_push_any.is_some()
       && let Some(mut tick) = super::hosted::checkbox(
          ID,
-         "Hide Installed",
+         i18n::t("Hide Installed"),
          hidden,
          &raw const SWITCH_FN_VTBL,
          register_action(press.clone()),
@@ -157,9 +159,9 @@ fn hide_installed(b: &Builder, row: RawDiv, installed: Installed) -> RawDiv {
       row,
       ID,
       if hidden {
-         "Show Installed"
+         i18n::t("Show Installed")
       } else {
-         "Hide Installed"
+         i18n::t("Hide Installed")
       },
       BtnVariant::Secondary,
       BtnSize::Small,
@@ -180,8 +182,8 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
          message = b.push_div(
             message,
             b.text_block(
-               "Fetching catalog...",
-               "Loading official plugins from assets.sunbird.tools.",
+               phoenix_runtime::i18n::t("Fetching catalog..."),
+               phoenix_runtime::i18n::t("Loading official plugins from assets.sunbird.tools."),
             ),
          );
          (b.push_div(root, message), Vec::new())
@@ -192,9 +194,9 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
             message,
             b.action_row(
                "sunbird-catalog-retry",
-               "Could not reach catalog",
+               phoenix_runtime::i18n::t("Could not reach catalog"),
                &err,
-               "Retry",
+               phoenix_runtime::i18n::t("Retry"),
                BtnVariant::Primary,
                BtnSize::Small,
                Action::RefreshCatalog,
@@ -213,25 +215,23 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
    card = b.push_div(
       card,
       b.text_block(
-         "Plugin Repositories",
-         "Sunbird does not review plugins from these. Install only from people you trust.",
+         phoenix_runtime::i18n::t("Plugin Repositories"),
+         phoenix_runtime::i18n::t(
+            "Sunbird does not review plugins from these. Install only from people you trust.",
+         ),
       ),
    );
    for (index, repo) in added.iter().enumerate() {
       let label = repo.label();
       let (status, color) = match &repo.state {
-         Fetch::Unfetched | Fetch::Loading => ("Loading...".to_owned(), b.theme.muted),
-         Fetch::Loaded(items) => {
-            (
-               format!(
-                  "{} plugin{}",
-                  items.len(),
-                  if items.len() == 1 { "" } else { "s" }
-               ),
-               b.theme.muted,
-            )
+         Fetch::Unfetched | Fetch::Loading => {
+            (phoenix_runtime::i18n::t("Loading...").to_owned(), b.theme.muted)
          },
-         Fetch::Failed(err) => (format!("Could not load: {err}"), b.theme.danger),
+         Fetch::Loaded(items) => (phoenix_runtime::i18n::plugin_count(items.len()), b.theme.muted),
+         Fetch::Failed(err) => (
+            phoenix_runtime::i18n::args("Could not load: {}", &[err]),
+            b.theme.danger,
+         ),
       };
       let mut text = b.v_stack(2.0);
       match (
@@ -253,7 +253,7 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
       if let Some(mut remove) = b.tool_button(
          &format!("sunbird-repo-remove-{index}"),
          "Trash",
-         "Remove Repository",
+         i18n::t("Remove Repository"),
          b.theme.danger,
          Action::RemoveRepository(repo.url.clone()),
       ) {
@@ -270,13 +270,16 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
 fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    let mut desc = item.description.clone();
    if let Some(note) = item.warning.as_deref().filter(|note| !note.is_empty()) {
-      desc.push_str(" · Note: ");
+      desc.push_str(phoenix_runtime::i18n::t(" · Note: "));
       desc.push_str(note);
    }
 
    let compat = b.compat_badge(DesktopCompat::of(&item.name, &item.platform));
    let unofficial = item.repo.as_deref().map(|repo| {
-      let label = format!("Unofficial repository: {}", repos::label(repo));
+      let label = phoenix_runtime::i18n::args(
+         "Unofficial repository: {}",
+         &[&repos::label(repo)],
+      );
       let chip = b.chip(&label, b.theme.danger, 0.16);
       // Without the styled line, the description carries the warning.
       if chip.is_none() {
@@ -305,7 +308,11 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
       controls = b.push_button(
          controls,
          &format!("sunbird-cat-{}", item.name),
-         if installed { "Reinstall" } else { "Install" },
+         if installed {
+            phoenix_runtime::i18n::t("Reinstall")
+         } else {
+            phoenix_runtime::i18n::t("Install")
+         },
          variant,
          BtnSize::Small,
          item.repo.as_ref().map_or_else(

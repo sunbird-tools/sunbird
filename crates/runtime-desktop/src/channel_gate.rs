@@ -23,7 +23,10 @@ use std::{
    time::Duration,
 };
 
-use phoenix_runtime::update::Channel;
+use phoenix_runtime::{
+   i18n,
+   update::Channel,
+};
 
 use crate::{
    discord_pins::{
@@ -104,9 +107,10 @@ pub fn decide(
    let pins = match (target, pins) {
       (Channel::Stable, Err(_)) => return Verdict::Switch,
       (Channel::Prerelease, Err(err)) => {
-         return Verdict::Refuse(format!(
-            "Couldn't check which Discord build {label} needs ({err}). Sunbird stays on Stable; \
-             try again when you're online."
+         return Verdict::Refuse(i18n::args(
+            "Couldn't check which Discord build {} needs ({}). Sunbird stays on Stable; try \
+             again when you're online.",
+            &[label, err],
          ));
       },
       (_, Ok(pins)) => pins,
@@ -117,9 +121,10 @@ pub fn decide(
    let Some(pinned) = parts(&pin.version) else {
       return match target {
          Channel::Stable => Verdict::Switch,
-         Channel::Prerelease => {
-            Verdict::Refuse(format!("{label}'s discord.json has no valid Discord version."))
-         },
+         Channel::Prerelease => Verdict::Refuse(i18n::args(
+            "{}'s discord.json has no valid Discord version.",
+            &[label],
+         )),
       };
    };
    let installed_parts = installed.and_then(parts);
@@ -134,10 +139,10 @@ pub fn decide(
       };
    }
    let Some(installed_parts) = installed_parts else {
-      return Verdict::Refuse(format!(
+      return Verdict::Refuse(i18n::args(
          "Sunbird can't read which Discord build is installed, so it can't check it against \
-          Discord {}, which {label} needs.",
-         pin.version
+          Discord {}, which {} needs.",
+         &[&pin.version, label],
       ));
    };
    if installed_parts >= pinned {
@@ -159,19 +164,16 @@ pub fn decide(
 /// Why a Discord Sunbird can't download has to be updated by hand first.
 fn update_first(updater: Updater, version: &str) -> String {
    match updater {
-      Updater::Unmanaged => {
-         format!(
-            "Prerelease needs Discord {version}, and Sunbird can only update a Discord that \
-             install-discord.sh installed. Update this one to {version} first, or install it \
-             with `{INSTALL_DISCORD}`."
-         )
-      },
-      Updater::Discord | Updater::Sunbird => {
-         format!(
-            "Prerelease needs Discord {version}. Update Discord to {version} or newer first \
-             (Discord's own updater does), then turn this on again."
-         )
-      },
+      Updater::Unmanaged => i18n::args(
+         "Prerelease needs Discord {}, and Sunbird can only update a Discord that \
+          install-discord.sh installed. Update this one to {} first, or install it with `{}`.",
+         &[version, version, INSTALL_DISCORD],
+      ),
+      Updater::Discord | Updater::Sunbird => i18n::args(
+         "Prerelease needs Discord {}. Update Discord to {} or newer first (Discord's own \
+          updater does), then turn this on again.",
+         &[version, version],
+      ),
    }
 }
 
@@ -300,7 +302,8 @@ pub fn request(target: Channel) {
    #[cfg(any(windows, target_os = "linux"))]
    if crate::discord_update::busy() {
       start(Gate::Refused(
-         "A Discord download is running. Turn this on again once it's done.".to_owned(),
+         i18n::t("A Discord download is running. Turn this on again once it's done.")
+            .to_owned(),
       ));
       return;
    }
@@ -337,7 +340,12 @@ fn apply(generation: u64, target: Channel, verdict: Verdict) {
       Verdict::SwitchStaged { pin } => {
          let gate = crate::config::save_channel(target).map_or_else(
             |err| Gate::Refused(not_saved(&err)),
-            |()| Gate::Note(format!("Discord {pin} is downloaded. Restart Discord to install it.")),
+            |()| {
+               Gate::Note(i18n::args(
+                  "Discord {} is downloaded. Restart Discord to install it.",
+                  &[&pin],
+               ))
+            },
          );
          advance(generation, gate);
       },
@@ -361,14 +369,15 @@ fn apply(generation: u64, target: Channel, verdict: Verdict) {
 }
 
 fn not_saved(err: &str) -> String {
-   format!("Couldn't save the channel: {err}")
+   i18n::args("Couldn't save the channel: {}", &[err])
 }
 
 fn untested_stable(pin: &str) -> String {
    let installed = crate::discord_version::installed().unwrap_or_else(|| "?".to_owned());
-   format!(
-      "Stable is tested with Discord {pin}, older than the installed {installed}, so some \
-       features may be off until Stable catches up. Sunbird never downgrades Discord."
+   i18n::args(
+      "Stable is tested with Discord {}, older than the installed {}, so some features may be \
+       off until Stable catches up. Sunbird never downgrades Discord.",
+      &[pin, &installed],
    )
 }
 
@@ -378,11 +387,14 @@ fn untested_stable(pin: &str) -> String {
 pub fn offer_text(pin: &Pin) -> (String, String) {
    let installed = crate::discord_version::installed().unwrap_or_else(|| "?".to_owned());
    (
-      format!("Prerelease needs Discord {} ({:.0} MB)", pin.version, pin.mb()),
-      format!(
-         "Discord {installed} is installed. Sunbird stays on Stable until Discord {} is \
-          downloaded and checked, and the next restart installs both.",
-         pin.version
+      i18n::args(
+         "Prerelease needs Discord {} ({} MB)",
+         &[&pin.version, &format!("{:.0}", pin.mb())],
+      ),
+      i18n::args(
+         "Discord {} is installed. Sunbird stays on Stable until Discord {} is downloaded and \
+          checked, and the next restart installs both.",
+         &[&installed, &pin.version],
       ),
    )
 }
@@ -396,7 +408,11 @@ fn ask_download(title: &str, body: &str) {
    let title = title.to_owned();
    let body = body.to_owned();
    thread::spawn(move || {
-      match crate::discord_prompt::ask(&title, &body, &["Download", "Cancel"]) {
+      match crate::discord_prompt::ask(
+         &title,
+         &body,
+         &[i18n::t("Download"), i18n::t("Cancel")],
+      ) {
          Answer::Pressed(0) => download(),
          Answer::Pressed(_) => cancel(),
          Answer::Closed | Answer::NotShown => {},
@@ -422,7 +438,10 @@ pub fn download() {
       if !crate::discord_update::download_distro(distro) {
          advance(
             generation,
-            Gate::Refused("A Discord download is running. Try again once it's done.".to_owned()),
+            Gate::Refused(
+               i18n::t("A Discord download is running. Try again once it's done.")
+                  .to_owned(),
+            ),
          );
       }
    }
@@ -452,23 +471,27 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
       Ok(()) => {
          match crate::config::save_channel(channel) {
             Ok(()) => {
-               Gate::Note(format!(
-                  "Discord {version} is downloaded. Restart Discord to install it with Sunbird {}.",
-                  channel.label()
+               Gate::Note(i18n::args(
+                  "Discord {} is downloaded. Restart Discord to install it with Sunbird {}.",
+                  &[version, channel.label()],
                ))
             },
             Err(err) => {
                // Installing it without the channel would put the stable
                // loader on a build it isn't tested with.
                discard_staged();
-               Gate::Refused(format!("{} The download was removed.", not_saved(&err)))
+               Gate::Refused(i18n::args(
+                  "{} The download was removed.",
+                  &[&not_saved(&err)],
+               ))
             },
          }
       },
       Err(_) if canceled => Gate::Idle,
       Err(err) => {
-         Gate::Refused(format!(
-            "Discord {version} didn't download: {err}. Sunbird stays on Stable."
+         Gate::Refused(i18n::args(
+            "Discord {} didn't download: {}. Sunbird stays on Stable.",
+            &[version, err],
          ))
       },
    };
@@ -594,48 +617,58 @@ fn sticky(title: &str, body: &str, actions: Vec<NoticeAction>) -> Notice {
 fn show(notice: Notice) {
    let (title, body) = (notice.title.clone(), notice.body.clone());
    if notices::show_when_ready(notice, BANNER_WAIT).is_none() {
-      let body = format!(
+      let body = i18n::args(
          "{} Open User Settings -> Sunbird -> Updater.",
-         body.unwrap_or_default()
+         &[&body.unwrap_or_default()],
       );
       phoenix_ui_desktop::notify(&title, Some(&body));
    }
 }
 
 fn older_notice(pin: &Pin, installed: &str) -> Notice {
-   let switch_back = NoticeAction::new("Switch to Stable", false, switch_to_stable);
+   let switch_back = NoticeAction::new(
+      i18n::t("Switch to Stable"),
+      false,
+      switch_to_stable,
+   );
    let updater = updater();
    if updater == Updater::Sunbird && is_staged(&pin.version) {
       return sticky(
-         &format!("Sunbird Prerelease needs Discord {}", pin.version),
-         "It's downloaded. Restart Discord to install it, or switch back to Stable.",
-         vec![NoticeAction::new("Restart", true, restart_for_discord), switch_back],
+         &i18n::args("Sunbird Prerelease needs Discord {}", &[&pin.version]),
+         i18n::t(
+            "It's downloaded. Restart Discord to install it, or switch back to Stable.",
+         ),
+         vec![
+            NoticeAction::new(i18n::t("Restart"), true, restart_for_discord),
+            switch_back,
+         ],
       );
    }
    if updater != Updater::Sunbird {
       return sticky(
-         &format!("Sunbird Prerelease needs Discord {}", pin.version),
-         &format!(
-            "Discord {installed} is installed. {} Or switch back to Stable.",
-            update_first(updater, &pin.version)
+         &i18n::args("Sunbird Prerelease needs Discord {}", &[&pin.version]),
+         &i18n::args(
+            "Discord {} is installed. {} Or switch back to Stable.",
+            &[installed, &update_first(updater, &pin.version)],
          ),
          vec![switch_back],
       );
    }
    let download = {
       let pin = pin.clone();
-      NoticeAction::new("Download", true, move || download_for_start(pin.clone()))
+      NoticeAction::new(i18n::t("Download"), true, move || {
+         download_for_start(pin.clone());
+      })
    };
    sticky(
-      &format!(
-         "Sunbird Prerelease needs Discord {} ({:.0} MB)",
-         pin.version,
-         pin.mb()
+      &i18n::args(
+         "Sunbird Prerelease needs Discord {} ({} MB)",
+         &[&pin.version, &format!("{:.0}", pin.mb())],
       ),
-      &format!(
-         "Discord {installed} is installed, and this prerelease is tested with {}. Download \
-          it, or switch back to Stable.",
-         pin.version
+      &i18n::args(
+         "Discord {} is installed, and this prerelease is tested with {}. Download it, or \
+          switch back to Stable.",
+         &[installed, &pin.version],
       ),
       vec![download, switch_back],
    )
@@ -645,12 +678,18 @@ fn untested_notice(installed: &str, pin: &str) -> Notice {
    let failed = crate::health::snapshot().feature_failures().len();
    let patches = match failed {
       0 => String::new(),
-      1 => " 1 patch is off on this Discord build.".to_owned(),
-      n => format!(" {n} patches are off on this Discord build."),
+      1 => i18n::t(" 1 patch is off on this Discord build.").to_owned(),
+      n => i18n::args(" {} patches are off on this Discord build.", &[&n.to_string()]),
    };
    sticky(
-      &format!("Discord {installed} isn't tested with this prerelease"),
-      &format!("Some features may be off. Sunbird Prerelease is tested with Discord {pin}.{patches}"),
+      &i18n::args(
+         "Discord {} isn't tested with this prerelease",
+         &[installed],
+      ),
+      &i18n::args(
+         "Some features may be off. Sunbird Prerelease is tested with Discord {}.{}",
+         &[pin, &patches],
+      ),
       Vec::new(),
    )
 }
@@ -659,12 +698,12 @@ fn untested_notice(installed: &str, pin: &str) -> Notice {
 fn download_for_start(pin: Pin) {
    use crate::discord_update;
    if discord_update::busy() {
-      phoenix_ui_desktop::toast("A Discord download is already running.");
+      phoenix_ui_desktop::toast(i18n::t("A Discord download is already running."));
       return;
    }
    crate::discord_prompt::follow();
    if !discord_update::download_distro(discord_update::Distro::pinned(pin, None)) {
-      phoenix_ui_desktop::toast("A Discord download is already running.");
+      phoenix_ui_desktop::toast(i18n::t("A Discord download is already running."));
    }
 }
 
@@ -710,9 +749,16 @@ fn switch_from_banner(channel: Channel) {
    show(Notice {
       accent: None,
       ..sticky(
-         &format!("Sunbird switches to {} when Discord restarts", channel.label()),
-         &format!("The launcher brings the {} loader.", channel.label()),
-         vec![NoticeAction::new("Restart", true, crate::restart_after_update)],
+         &i18n::args(
+            "Sunbird switches to {} when Discord restarts",
+            &[channel.label()],
+         ),
+         &i18n::args("The launcher brings the {} loader.", &[channel.label()]),
+         vec![NoticeAction::new(
+            i18n::t("Restart"),
+            true,
+            crate::restart_after_update,
+         )],
       )
    });
 }

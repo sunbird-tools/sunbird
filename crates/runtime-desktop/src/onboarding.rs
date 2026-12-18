@@ -19,7 +19,10 @@ use std::{
    },
 };
 
-use phoenix_runtime::discord;
+use phoenix_runtime::{
+   discord,
+   i18n,
+};
 
 use crate::{
    config::{
@@ -89,25 +92,27 @@ fn spec() -> PageModalSpec {
          }
       };
    PageModalSpec {
-      title:    "Welcome to Sunbird".to_owned(),
+      title:    i18n::t("Welcome to Sunbird").to_owned(),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "Sunbird is running inside Discord. Choose how it starts; you can change this \
-                    any time in User Settings -> Sunbird -> General."
-               .to_owned(),
+            text:  i18n::t(
+               "Sunbird is running inside Discord. Choose how it starts; you can change this \
+                any time in User Settings -> Sunbird -> General.",
+            )
+            .to_owned(),
          },
          switch(
             "sunbird-onboard-auto-start",
-            "Start Sunbird on login",
-            "Open Discord with Sunbird when you sign in to your computer.",
+            i18n::t("Start Sunbird on login"),
+            i18n::t("Open Discord with Sunbird when you sign in to your computer."),
             config.auto_start,
             |config, on| config.auto_start = on,
          ),
          switch(
             "sunbird-onboard-auto-update",
-            "Auto-update Sunbird on launch",
-            "Download the newest Sunbird loader each time the launcher starts Discord.",
+            i18n::t("Auto-update Sunbird on launch"),
+            i18n::t("Download the newest Sunbird loader each time the launcher starts Discord."),
             config.auto_update,
             |config, on| config.auto_update = on,
          ),

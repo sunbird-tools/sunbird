@@ -3,6 +3,7 @@
 //! each with its own bar as on the site's patcher, and the failure or the
 //! hand-off to Android's installer.
 
+use phoenix_runtime::i18n;
 use phoenix_ui_mobile::{
    Prop,
    ViewKind,
@@ -50,7 +51,7 @@ pub fn sections() -> Vec<Tree> {
       State::Current => {
          card(vec![heading(
             badge(GREEN, 52.0, "\u{2713}"),
-            "Discord is up to date",
+            i18n::t("Discord is up to date"),
             &installed,
             None,
          )])
@@ -65,30 +66,32 @@ pub fn sections() -> Vec<Tree> {
          let mut kids = vec![
             heading(
                badge(Color::Error.argb(), 52.0, "!"),
-               "Update failed",
-               &format!("Discord {}", build.version_name),
+               i18n::t("Update failed"),
+               &i18n::args("Discord {}", &[&build.version_name]),
                None,
             ),
             line(&error, Color::Muted.argb()),
          ];
          kids.extend(progress.map(|progress| steps(&progress, true)));
-         kids.push(button("Try again", Press::StartDiscordUpdate));
+         kids.push(button(i18n::t("Try again"), Press::StartDiscordUpdate));
          card(kids)
       },
       State::Handed(build) => {
          card(vec![
             heading(
                badge(GREEN, 52.0, "\u{2713}"),
-               "Ready to install",
-               &format!("Discord {}", build.version_name),
+               i18n::t("Ready to install"),
+               &i18n::args("Discord {}", &[&build.version_name]),
                None,
             ),
             line(
-               "Android's installer has the update. Tap Update there, and Discord restarts on the \
-                new version.",
+               i18n::t(
+                  "Android's installer has the update. Tap Update there, and Discord restarts on \
+                   the new version.",
+               ),
                Color::Muted.argb(),
             ),
-            button("Open the installer", Press::StartDiscordUpdate),
+            button(i18n::t("Open the installer"), Press::StartDiscordUpdate),
          ])
       },
    };
@@ -98,30 +101,35 @@ pub fn sections() -> Vec<Tree> {
 fn offer(build: &Build, installed: &str) -> Tree {
    let size = discord_update::download_size(build) >> 20;
    let subtitle = if installed.is_empty() {
-      "A newer Discord is ready".to_owned()
+      i18n::t("A newer Discord is ready").to_owned()
    } else {
-      format!("You have {installed}")
+      i18n::args("You have {}", &[installed])
    };
    card(vec![
       heading(
          badge(BLURPLE, 52.0, ICON_RELOAD),
-         &format!("Discord {}", build.version_name),
+         &i18n::args("Discord {}", &[&build.version_name]),
          &subtitle,
          None,
       ),
       row(8.0, vec![
          chip(&format!("{size} MB")),
-         chip("Signed by Discord"),
-         chip("Login kept"),
+         chip(i18n::t("Signed by Discord")),
+         chip(i18n::t("Login kept")),
       ]),
       column(10.0, vec![
-         label("What Sunbird checked", 13.0, 700, Color::Muted.argb()),
-         check("Discord's own signature on every file"),
-         check("Sunbird's patches and plugin hooks fit this build"),
-         check("Each download matches before it installs"),
+         label(
+            i18n::t("What Sunbird checked"),
+            13.0,
+            700,
+            Color::Muted.argb(),
+         ),
+         check(i18n::t("Discord's own signature on every file")),
+         check(i18n::t("Sunbird's patches and plugin hooks fit this build")),
+         check(i18n::t("Each download matches before it installs")),
       ]),
       button(
-         &format!("Download and install \u{00B7} {size} MB"),
+         &i18n::args("Download and install \u{00B7} {} MB", &[&size.to_string()]),
          Press::StartDiscordUpdate,
       ),
    ])
@@ -135,16 +143,16 @@ fn running(build: &Build, progress: &Progress, installed: &str) -> Tree {
    };
    let pace = progress.pace().map_or_else(String::new, |(speed, left)| {
       let left = if left < 60 {
-         format!("{left} s left")
+         i18n::args("{} s left", &[&left.to_string()])
       } else {
-         format!("{} min left", left.div_ceil(60))
+         i18n::args("{} min left", &[&left.div_ceil(60).to_string()])
       };
       format!("{:.1} MB/s \u{00B7} {left}", speed / f64::from(1 << 20))
    });
    card(vec![
       heading(
          badge(BLURPLE, 52.0, ICON_RELOAD),
-         "Updating Discord",
+         i18n::t("Updating Discord"),
          &versions,
          Some(label(
             &format!("{}%", progress.percent()),
@@ -157,11 +165,10 @@ fn running(build: &Build, progress: &Progress, installed: &str) -> Tree {
          bar(progress.fraction(), 8.0, BLURPLE),
          row(8.0, vec![
             grow(label(
-               &format!(
-                  "{} of {}",
-                  megabytes(progress.done),
-                  megabytes(progress.total)
-               ),
+               &i18n::args("{} of {}", &[
+                  &megabytes(progress.done),
+                  &megabytes(progress.total),
+               ]),
                13.0,
                400,
                Color::Muted.argb(),
@@ -171,7 +178,7 @@ fn running(build: &Build, progress: &Progress, installed: &str) -> Tree {
       ]),
       steps(progress, false),
       line(
-         "Keep Discord open, the installer opens when it is ready.",
+         i18n::t("Keep Discord open, the installer opens when it is ready."),
          Color::Muted.argb(),
       ),
    ])
@@ -187,12 +194,14 @@ fn steps(progress: &Progress, failed: bool) -> Tree {
       .take(progress.at + 1)
       .map(|(index, step)| {
          let (fraction, state, color) = if index < progress.at {
-            let state = step.size.map_or_else(|| "done".to_owned(), tenths);
+            let state = step
+               .size
+               .map_or_else(|| i18n::t("done").to_owned(), tenths);
             (1.0, state, GREEN)
          } else if failed {
             (
                fraction_of(progress, index),
-               "failed".to_owned(),
+               i18n::t("failed").to_owned(),
                Color::Error.argb(),
             )
          } else if let Some(size) = step.size {
@@ -203,7 +212,7 @@ fn steps(progress: &Progress, failed: bool) -> Tree {
                BLURPLE,
             )
          } else {
-            (0.5, "working\u{2026}".to_owned(), BLURPLE)
+            (0.5, i18n::t("working\u{2026}").to_owned(), BLURPLE)
          };
          let state_color = if color == BLURPLE {
             Color::Muted.argb()
