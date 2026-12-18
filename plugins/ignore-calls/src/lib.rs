@@ -45,6 +45,10 @@ use sunbird::plugin::{
       set_raw_json,
    },
    storage,
+   stores::{
+      self,
+      sql,
+   },
    types::Place,
    ui::{
       Action,
@@ -227,6 +231,24 @@ fn set_ignored(id: u64, on: bool) -> bool {
       }
       save(&state.ignored)
    })
+}
+
+/// `id` after the name of the person, or of the DM and who is in it, when
+/// Discord's cache holds one.
+async fn named(id: u64) -> String {
+   let query = format!(
+      "WITH people AS (SELECT k, coalesce(json_extract(CAST(v AS TEXT), '$.global_name'), \
+       json_extract(CAST(v AS TEXT), '$.username')) AS name FROM users) SELECT coalesce((SELECT \
+       name FROM people WHERE k = '{id:020}'), (SELECT coalesce(nullif(json_extract(CAST(c.v AS \
+       TEXT), '$.name'), ''), (SELECT group_concat(people.name, ' & ') FROM json_each(CAST(c.v AS \
+       TEXT), '$.recipient_ids') AS other JOIN people ON people.k = printf('%020d', \
+       other.value))) FROM channels c WHERE c.k LIKE '%{id:020}'))"
+   );
+   let rows = sql(query, Vec::new()).await.map(|rows| rows.rows);
+   match rows.as_deref() {
+      Ok([row]) if let [stores::Cell::Text(name)] = row.as_slice() => format!("{name} ({id})"),
+      _ => id.to_string(),
+   }
 }
 
 /// What else still silences calls once the saved list no longer does.
@@ -474,21 +496,23 @@ impl Plugin for IgnoreCalls {
    async fn command(_tag: Hook, args: String, place: Place) -> Outcome {
       match args.as_str() {
          "list" => {
-            let listed = STATE
-               .with_borrow(|state| state.ignored.iter().map(u64::to_string).collect::<Vec<_>>());
-            if listed.is_empty() {
-               Outcome::Reply("No calls are ignored from here yet".to_owned())
-            } else {
-               Outcome::Reply(format!("Ignoring calls from {}", listed.join(", ")))
+            let ignored = STATE.with_borrow(|state| state.ignored.clone());
+            if ignored.is_empty() {
+               return Outcome::Reply("No calls are ignored from here yet".to_owned());
             }
+            let mut listed = Vec::with_capacity(ignored.len());
+            for id in ignored {
+               listed.push(named(id).await);
+            }
+            Outcome::Reply(format!("Ignoring calls from {}", listed.join(", ")))
          },
          "clear" => {
-            let saved = STATE.with_borrow_mut(|state| {
-               state.ignored.clear();
-               save(&state.ignored)
+            let (count, saved) = STATE.with_borrow_mut(|state| {
+               let count = std::mem::take(&mut state.ignored).len();
+               (count, save(&state.ignored))
             });
             Outcome::Reply(format!(
-               "Cleared the ignore list{}{}",
+               "Cleared the ignore list, {count} removed{}{}",
                unsaved(saved),
                still_silenced()
             ))
