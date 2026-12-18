@@ -233,8 +233,6 @@ fn set_ignored(id: u64, on: bool) -> bool {
    })
 }
 
-/// `id` after the name of the person, or of the DM and who is in it, when
-/// Discord's cache holds one.
 async fn named(id: u64) -> String {
    let query = format!(
       "WITH people AS (SELECT k, coalesce(json_extract(CAST(v AS TEXT), '$.global_name'), \
@@ -244,9 +242,15 @@ async fn named(id: u64) -> String {
        TEXT), '$.recipient_ids') AS other JOIN people ON people.k = printf('%020d', \
        other.value))) FROM channels c WHERE c.k LIKE '%{id:020}'))"
    );
-   let rows = sql(query, Vec::new()).await.map(|rows| rows.rows);
-   match rows.as_deref() {
-      Ok([row]) if let [stores::Cell::Text(name)] = row.as_slice() => format!("{name} ({id})"),
+   let rows = match sql(query, Vec::new()).await {
+      Ok(rows) => rows.rows,
+      Err(err) => {
+         write(Level::Warn, &format!("ignore-calls: reading a name: {err}"));
+         Vec::new()
+      },
+   };
+   match rows.as_slice() {
+      [row] if let [stores::Cell::Text(name)] = row.as_slice() => format!("{name} ({id})"),
       _ => id.to_string(),
    }
 }
@@ -496,12 +500,12 @@ impl Plugin for IgnoreCalls {
    async fn command(_tag: Hook, args: String, place: Place) -> Outcome {
       match args.as_str() {
          "list" => {
-            let ignored = STATE.with_borrow(|state| state.ignored.clone());
-            if ignored.is_empty() {
+            let ignored_ids = STATE.with_borrow(|state| state.ignored.clone());
+            if ignored_ids.is_empty() {
                return Outcome::Reply("No calls are ignored from here yet".to_owned());
             }
-            let mut listed = Vec::with_capacity(ignored.len());
-            for id in ignored {
+            let mut listed = Vec::with_capacity(ignored_ids.len());
+            for id in ignored_ids {
                listed.push(named(id).await);
             }
             Outcome::Reply(format!("Ignoring calls from {}", listed.join(", ")))
