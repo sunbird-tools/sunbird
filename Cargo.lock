@@ -1300,6 +1300,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phoenix-wallpaper"
+version = "0.8.4"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phoenix-wire"
 version = "0.8.5"
 dependencies = [
