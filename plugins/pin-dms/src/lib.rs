@@ -631,9 +631,7 @@ async fn load_cached_channels() {
    });
 }
 
-/// Takes in the DMs and group DMs a session starts with. Discord can leave them
-/// out of READY and send them with READY_SUPPLEMENTAL, and its cache can miss a
-/// new one.
+/// Discord can send DMs in READY_SUPPLEMENTAL alone, before caching them.
 fn ingest_private_channels(state: &mut State, json: &Value, me: Option<u64>) {
    for key in ["private_channels", "lazy_private_channels"] {
       if let Some(list) = json.get(key) {

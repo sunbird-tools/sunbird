@@ -48,6 +48,7 @@ use crate::{
    discord::{
       Device,
       Discord,
+      LazyChannel,
       username,
    },
    recorder::{
@@ -425,13 +426,6 @@ struct Supplemental {
 }
 
 #[derive(Serialize)]
-struct LazyChannel {
-   id:            String,
-   r#type:        u8,
-   recipient_ids: Vec<String>,
-}
-
-#[derive(Serialize)]
 struct VoiceState {
    #[serde(rename = "user_id")]
    user:    String,
@@ -611,20 +605,9 @@ impl Change {
                   }
                })
                .collect();
-            let lazy_private_channels = RECORDER
-               .discord(|discord| discord.private_channels())
-               .into_iter()
-               .map(|(id, kind, recipients)| {
-                  LazyChannel {
-                     id:            id.to_string(),
-                     r#type:        kind,
-                     recipient_ids: recipients.iter().map(u64::to_string).collect(),
-                  }
-               })
-               .collect();
             let supplemental = Supplemental {
-               merged_presences: Merged { friends },
-               lazy_private_channels,
+               merged_presences:      Merged { friends },
+               lazy_private_channels: RECORDER.discord(|discord| discord.lazy_channels()),
             };
             ("READY_SUPPLEMENTAL", serde_json::to_string(&supplemental))
          },

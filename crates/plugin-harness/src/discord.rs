@@ -245,13 +245,19 @@ impl Discord {
       self.online.clone()
    }
 
-   /// The id, type and recipients of each DM and group DM.
-   pub fn private_channels(&self) -> Vec<(u64, u8, Vec<u64>)> {
+   /// Each DM and group DM as `READY_SUPPLEMENTAL` carries it.
+   pub fn lazy_channels(&self) -> Vec<LazyChannel> {
       self
          .channels
          .iter()
          .filter(|(_, channel)| matches!(channel.kind, 1 | 3))
-         .map(|(id, channel)| (*id, channel.kind, channel.recipients.clone()))
+         .map(|(id, channel)| {
+            LazyChannel {
+               id:            id.to_string(),
+               r#type:        channel.kind,
+               recipient_ids: channel.recipients.iter().map(u64::to_string).collect(),
+            }
+         })
          .collect()
    }
 
@@ -869,6 +875,14 @@ struct Versioned {
    entries: [(); 0],
    partial: bool,
    version: u32,
+}
+
+/// A `lazy_private_channels` entry.
+#[derive(Serialize)]
+pub struct LazyChannel {
+   id:            String,
+   r#type:        u8,
+   recipient_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
