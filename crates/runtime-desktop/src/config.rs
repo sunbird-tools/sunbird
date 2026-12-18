@@ -32,9 +32,7 @@ pub struct LauncherConfig {
    /// Unlocks unsupported developer tools (like installing any Discord build
    /// from manifests on Windows) and marks `/debug` reports accordingly.
    pub developer_mode:     bool,
-   /// Blocks `amfrt64.dll` in `discord_media_core.dll` on Windows so Go Live
-   /// skips the AMD/AMF DX11 encoder and falls back to Media Foundation
-   /// (`wmf-dx11`).
+   /// Workaround for AMD/AMF DX11 Go Live corruption on affected Windows drivers.
    pub disable_amd_amf:    bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.

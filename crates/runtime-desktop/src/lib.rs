@@ -630,10 +630,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(target_os = "macos")]
    feature("krisp", || krisp::install(&image));
    #[cfg(windows)]
-   feature("amd_amf", || {
-      let blocked = config::read(home).is_some_and(|config| config.disable_amd_amf);
-      amd_amf::install(blocked);
-   });
+   if config::read(home).is_some_and(|config| config.disable_amd_amf) {
+      feature("amd_amf", amd_amf::install);
+   }
    #[cfg(target_os = "linux")]
    feature("shortcuts", || {
       // The same Wayland and XCB hooks answer the pointer, which GPUI keeps

@@ -1,13 +1,6 @@
-//! Optional AMD AMF hardware encoder bypass on Windows.
-//!
-//! Discord Phoenix's `amd_media_encoding_incubator` inside
-//! `discord_media_core.dll` can fail with `AMF: submit failed with picture
-//! transfer on from Init` on affected AMD GPUs/drivers and emit corrupted
-//! green-striped H.265/H.264 frames while local preview remains unaffected.
-//!
-//! Blocking `amfrt64.dll` loads from `discord_media_core.dll`'s import table
-//! makes `amd-dx11` report AMF unavailable so Discord falls back cleanly to the
-//! next encoder in its chain (`wmf-dx11` hardware encoding).
+//! Workaround for AMD/AMF DX11 Go Live corruption (`AMF: submit failed with
+//! picture transfer on from Init`) by refusing `amfrt64.dll` in
+//! `discord_media_core.dll` so Discord falls back to `wmf-dx11`.
 
 use std::{
    ffi::{
@@ -17,32 +10,38 @@ use std::{
    },
    ptr,
    slice,
-   sync::atomic::{
-      AtomicBool,
-      Ordering,
+   sync::{
+      Mutex,
+      PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
 use phoenix_hook::image::swap_words;
+
+use crate::health::{
+   self,
+   Kind,
+};
 
 const ERROR_MOD_NOT_FOUND: u32 = 126;
 const LDR_DLL_NOTIFICATION_REASON_LOADED: u32 = 1;
 const PE_DOS_MAGIC: u16 = 0x5A4D;
 const PE_NT_MAGIC: u32 = 0x0000_4550;
 const PE32_PLUS_MAGIC: u16 = 0x020B;
+const SIZE_OF_IMAGE_OFFSET: usize = 24 + 56;
 const IMPORT_DIR_OFFSET: usize = 24 + 120;
 const IMPORT_DESCRIPTOR_SIZE: usize = 20;
 const ORDINAL_FLAG_64: u64 = 1 << 63;
 
-/// Whether `amfrt64.dll` loads from `discord_media_core.dll` are currently
-/// blocked.
 static BLOCKED: AtomicBool = AtomicBool::new(false);
-
-/// Whether `discord_media_core.dll`'s import table has been hooked.
 static HOOKED: AtomicBool = AtomicBool::new(false);
-
-/// Log the first blocked `amfrt64.dll` load once per session.
+static NOTIFY_REGISTERED: AtomicBool = AtomicBool::new(false);
 static LOGGED_BLOCK: AtomicBool = AtomicBool::new(false);
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
 #[repr(C)]
 struct UnicodeString {
@@ -77,48 +76,68 @@ unsafe extern "system" {
    fn SetLastError(code: u32);
 }
 
-/// Installs the `discord_media_core.dll` IAT hook (immediately if already
-/// mapped, otherwise as soon as the Windows loader maps it).
-pub fn install(blocked: bool) {
-   set_blocked(blocked);
-   let media_core: Vec<u16> = "discord_media_core.dll\0".encode_utf16().collect();
+/// Enables the AMD AMF bypass at startup when configured on.
+pub fn install() {
+   set_blocked(true);
+}
+
+/// Updates whether `amfrt64.dll` loads are blocked, lazily hooking on first enable.
+pub fn set_blocked(blocked: bool) {
+   BLOCKED.store(blocked, Ordering::Release);
+   if blocked {
+      ensure_hooked();
+   }
+}
+
+fn ensure_hooked() {
+   if HOOKED.load(Ordering::Acquire) {
+      return;
+   }
+   let media_core = "discord_media_core.dll\0".encode_utf16().collect::<Vec<u16>>();
    // SAFETY: NUL-terminated UTF-16 module name.
    let handle = unsafe { GetModuleHandleW(media_core.as_ptr()) };
    if !handle.is_null() {
-      hook_media_core(handle.addr());
+      hook_media_core(handle.addr(), None);
       return;
    }
    register_dll_notification();
 }
 
-/// Updates whether `amfrt64.dll` loads from `discord_media_core.dll` are
-/// blocked.
-pub fn set_blocked(blocked: bool) {
-   BLOCKED.store(blocked, Ordering::Release);
-}
-
 fn register_dll_notification() {
-   let ntdll_name: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+   let _guard = INSTALL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   if NOTIFY_REGISTERED.load(Ordering::Acquire) {
+      return;
+   }
+   let ntdll_name = "ntdll.dll\0".encode_utf16().collect::<Vec<u16>>();
    // SAFETY: NUL-terminated UTF-16 module name.
    let ntdll = unsafe { GetModuleHandleW(ntdll_name.as_ptr()) };
    if ntdll.is_null() {
-      log::warn!("amd-amf: ntdll.dll handle unavailable");
+      health::record("amd_amf", Kind::Feature, Err("ntdll.dll handle unavailable".to_owned()));
       return;
    }
    // SAFETY: `ntdll` is a valid module handle and the proc name is NUL-terminated.
    let proc = unsafe { GetProcAddress(ntdll, c"LdrRegisterDllNotification".as_ptr().cast()) };
    if proc.is_null() {
-      log::warn!("amd-amf: LdrRegisterDllNotification unavailable");
+      health::record(
+         "amd_amf",
+         Kind::Feature,
+         Err("LdrRegisterDllNotification unavailable".to_owned()),
+      );
       return;
    }
    // SAFETY: `LdrRegisterDllNotification` has the documented ntdll signature.
    let register: LdrRegisterDllNotificationFn = unsafe { std::mem::transmute(proc) };
    let mut cookie: *mut c_void = ptr::null_mut();
-   // SAFETY: `dll_notification` is a static `extern "system"` callback that
-   // lives for the process lifetime.
+   // SAFETY: `dll_notification` is a static callback valid for the process lifetime.
    let status = unsafe { register(0, dll_notification, ptr::null_mut(), &raw mut cookie) };
-   if status != 0 {
-      log::warn!("amd-amf: LdrRegisterDllNotification failed with NTSTATUS {status:#x}");
+   if status == 0 {
+      NOTIFY_REGISTERED.store(true, Ordering::Release);
+   } else {
+      health::record(
+         "amd_amf",
+         Kind::Feature,
+         Err(format!("LdrRegisterDllNotification failed with NTSTATUS {status:#x}")),
+      );
    }
 }
 
@@ -143,63 +162,91 @@ unsafe extern "system" fn dll_notification(
    let units = usize::from(name.length) / 2;
    // SAFETY: `name.buffer` holds `units` UTF-16 code units.
    let slice = unsafe { slice::from_raw_parts(name.buffer, units) };
-   if is_media_core_w(slice) {
-      hook_media_core(loaded.dll_base.addr());
+   if eq_ascii_wide(slice, b"discord_media_core.dll") {
+      hook_media_core(loaded.dll_base.addr(), Some(loaded.size_of_image as usize));
    }
 }
 
-fn hook_media_core(base: usize) {
-   if HOOKED.swap(true, Ordering::AcqRel) {
+fn hook_media_core(base: usize, known_size: Option<usize>) {
+   let _guard = INSTALL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   if HOOKED.load(Ordering::Acquire) {
       return;
    }
    // SAFETY: `base` is the mapped PE32+ image base of `discord_media_core.dll`.
-   let slots = unsafe { find_load_library_iat_slots(base) };
-   if slots.is_empty() {
-      log::warn!("amd-amf: discord_media_core.dll has no LoadLibrary IAT slots");
-      return;
-   }
-   // SAFETY: each slot is an IAT entry in `discord_media_core.dll` replaced
+   let slots = match unsafe { find_load_library_iat_slots(base, known_size) } {
+      Ok(slots) => slots,
+      Err(err) => {
+         health::record("amd_amf", Kind::Feature, Err(err));
+         return;
+      },
+   };
+   // SAFETY: each slot is an aligned IAT entry in `discord_media_core.dll` replaced
    // with a detour of matching `extern "system"` ABI.
    match unsafe { swap_words(&slots) } {
-      Ok(_) => log::info!(
-         "amd-amf: hooked {} LoadLibrary IAT slot(s) in discord_media_core.dll",
-         slots.len()
-      ),
-      Err(err) => log::warn!("amd-amf: failed to patch IAT: {err}"),
+      Ok(_) => {
+         HOOKED.store(true, Ordering::Release);
+         health::record("amd_amf", Kind::Feature, Ok(()));
+         log::info!(
+            "amd-amf: hooked {} LoadLibrary IAT slot(s) in discord_media_core.dll",
+            slots.len()
+         );
+      },
+      Err(err) => health::record("amd_amf", Kind::Feature, Err(format!("failed to patch IAT: {err}"))),
    }
 }
 
+const fn in_bounds(rva: usize, len: usize, image_size: usize) -> bool {
+   matches!(rva.checked_add(len), Some(end) if end <= image_size)
+}
+
 /// Walks the PE32+ import directory of a mapped module at `base` and returns
-/// `(slot_addr, detour_addr)` pairs for `LoadLibrary{A,W,ExA,ExW}`.
+/// aligned `(slot_addr, detour_addr)` pairs for `LoadLibrary{A,W,ExA,ExW}`.
 ///
 /// # Safety
 ///
 /// `base` must point to a valid, mapped 64-bit PE image.
-unsafe fn find_load_library_iat_slots(base: usize) -> Vec<(usize, usize)> {
+unsafe fn find_load_library_iat_slots(
+   base: usize,
+   known_size: Option<usize>,
+) -> Result<Vec<(usize, usize)>, String> {
    let mut slots = Vec::new();
    // SAFETY: `base` is the mapped DOS header.
    let dos_magic = unsafe { (base as *const u16).read_unaligned() };
    if dos_magic != PE_DOS_MAGIC {
-      return slots;
+      return Err("invalid DOS magic".to_owned());
    }
    // SAFETY: `e_lfanew` sits at offset 0x3C in the DOS header.
    let e_lfanew = unsafe { ((base + 0x3C) as *const u32).read_unaligned() } as usize;
-   let nt = base + e_lfanew;
+   if !(0x40..=0x10_000).contains(&e_lfanew) {
+      return Err(format!("implausible e_lfanew {e_lfanew:#x}"));
+   }
+   let nt = base
+      .checked_add(e_lfanew)
+      .ok_or_else(|| "NT header address overflow".to_owned())?;
    // SAFETY: NT header signature and PE32+ optional header magic.
    if unsafe { (nt as *const u32).read_unaligned() } != PE_NT_MAGIC
       || unsafe { ((nt + 24) as *const u16).read_unaligned() } != PE32_PLUS_MAGIC
    {
-      return slots;
+      return Err("not a PE32+ image".to_owned());
+   }
+   // SAFETY: `SizeOfImage` sits in the PE32+ optional header.
+   let header_size = unsafe { ((nt + SIZE_OF_IMAGE_OFFSET) as *const u32).read_unaligned() } as usize;
+   let image_size = known_size.map_or(header_size, |known| known.min(header_size));
+   if !in_bounds(e_lfanew, IMPORT_DIR_OFFSET + 8, image_size) {
+      return Err("import directory header out of image bounds".to_owned());
    }
    // SAFETY: Import table RVA sits in DataDirectory[1].
    let imp_rva = unsafe { ((nt + IMPORT_DIR_OFFSET) as *const u32).read_unaligned() } as usize;
    if imp_rva == 0 {
-      return slots;
+      return Err("missing import directory".to_owned());
    }
 
-   let mut desc = base + imp_rva;
-   loop {
-      // SAFETY: `IMAGE_IMPORT_DESCRIPTOR` is five `u32` fields.
+   let mut desc_rva = imp_rva;
+   while in_bounds(desc_rva, IMPORT_DESCRIPTOR_SIZE, image_size) {
+      let Some(desc) = base.checked_add(desc_rva) else {
+         break;
+      };
+      // SAFETY: `IMAGE_IMPORT_DESCRIPTOR` is bounds-checked within `image_size`.
       let orig_first = unsafe { (desc as *const u32).read_unaligned() } as usize;
       let name_rva = unsafe { ((desc + 12) as *const u32).read_unaligned() } as usize;
       let first_thunk = unsafe { ((desc + 16) as *const u32).read_unaligned() } as usize;
@@ -207,36 +254,54 @@ unsafe fn find_load_library_iat_slots(base: usize) -> Vec<(usize, usize)> {
          break;
       }
       if orig_first != 0 && first_thunk != 0 {
-         let mut ilt = base + orig_first;
-         let mut iat = base + first_thunk;
-         loop {
-            // SAFETY: 64-bit thunk entries are NUL-terminated.
-            let entry = unsafe { (ilt as *const u64).read_unaligned() };
+         let mut lookup_rva = orig_first;
+         let mut thunk_rva = first_thunk;
+         while in_bounds(lookup_rva, size_of::<u64>(), image_size)
+            && in_bounds(thunk_rva, size_of::<u64>(), image_size)
+         {
+            let (Some(lookup_addr), Some(slot_addr)) =
+               (base.checked_add(lookup_rva), base.checked_add(thunk_rva))
+            else {
+               break;
+            };
+            // SAFETY: 64-bit thunk entries are bounds-checked within `image_size`.
+            let entry = unsafe { (lookup_addr as *const u64).read_unaligned() };
             if entry == 0 {
                break;
             }
-            if entry & ORDINAL_FLAG_64 == 0 {
-               let name_ptr = (base + usize::try_from(entry).unwrap_or(0) + 2) as *const c_char;
-               // SAFETY: `IMAGE_IMPORT_BY_NAME::Name` is NUL-terminated ASCII.
-               let name = unsafe { CStr::from_ptr(name_ptr) }.to_bytes();
-               let detour = match name {
-                  b"LoadLibraryExW" => Some(detour_load_library_ex_w as *const () as usize),
-                  b"LoadLibraryW" => Some(detour_load_library_w as *const () as usize),
-                  b"LoadLibraryExA" => Some(detour_load_library_ex_a as *const () as usize),
-                  b"LoadLibraryA" => Some(detour_load_library_a as *const () as usize),
-                  _ => None,
-               };
-               if let Some(detour) = detour {
-                  slots.push((iat, detour));
+            if entry & ORDINAL_FLAG_64 == 0
+               && slot_addr.is_multiple_of(size_of::<usize>())
+               && let Ok(entry_rva) = usize::try_from(entry)
+               && let Some(sym_rva) = entry_rva.checked_add(2)
+               && sym_rva < image_size
+               && let Some(sym_addr) = base.checked_add(sym_rva)
+            {
+               let max_len = (image_size - sym_rva).min(64);
+               // SAFETY: `[sym_addr, sym_addr + max_len)` lies within `image_size`.
+               let raw = unsafe { slice::from_raw_parts(sym_addr as *const u8, max_len) };
+               if let Some(nul) = raw.iter().position(|&b| b == 0) {
+                  let detour = match &raw[..nul] {
+                     b"LoadLibraryExW" => Some(detour_load_library_ex_w as *const () as usize),
+                     b"LoadLibraryW" => Some(detour_load_library_w as *const () as usize),
+                     b"LoadLibraryExA" => Some(detour_load_library_ex_a as *const () as usize),
+                     b"LoadLibraryA" => Some(detour_load_library_a as *const () as usize),
+                     _ => None,
+                  };
+                  if let Some(detour) = detour {
+                     slots.push((slot_addr, detour));
+                  }
                }
             }
-            ilt += size_of::<u64>();
-            iat += size_of::<u64>();
+            lookup_rva += size_of::<u64>();
+            thunk_rva += size_of::<u64>();
          }
       }
-      desc += IMPORT_DESCRIPTOR_SIZE;
+      desc_rva += IMPORT_DESCRIPTOR_SIZE;
    }
-   slots
+   if slots.is_empty() {
+      return Err("discord_media_core.dll has no aligned LoadLibrary IAT slots".to_owned());
+   }
+   Ok(slots)
 }
 
 fn note_blocked() {
@@ -328,10 +393,6 @@ fn eq_ascii_wide(slice: &[u16], ascii: &[u8]) -> bool {
          .all(|(&unit, &byte)| u8::try_from(unit).is_ok_and(|c| c.eq_ignore_ascii_case(&byte)))
 }
 
-fn is_media_core_w(slice: &[u16]) -> bool {
-   eq_ascii_wide(slice, b"discord_media_core.dll")
-}
-
 fn is_amf_runtime_w(path: &[u16]) -> bool {
    let base = path
       .iter()
@@ -351,9 +412,9 @@ fn is_amf_runtime_a(path: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
    use super::{
+      eq_ascii_wide,
       is_amf_runtime_a,
       is_amf_runtime_w,
-      is_media_core_w,
    };
 
    fn w(s: &str) -> Vec<u16> {
@@ -373,8 +434,8 @@ mod tests {
       assert!(is_amf_runtime_a(br"C:\Windows\System32\AMFRT64.DLL"));
       assert!(!is_amf_runtime_a(b"nvEncodeAPI64.dll"));
 
-      assert!(is_media_core_w(&w("discord_media_core.dll")));
-      assert!(is_media_core_w(&w("DISCORD_MEDIA_CORE.DLL")));
-      assert!(!is_media_core_w(&w("discord_wer.dll")));
+      assert!(eq_ascii_wide(&w("discord_media_core.dll"), b"discord_media_core.dll"));
+      assert!(eq_ascii_wide(&w("DISCORD_MEDIA_CORE.DLL"), b"discord_media_core.dll"));
+      assert!(!eq_ascii_wide(&w("discord_wer.dll"), b"discord_media_core.dll"));
    }
 }
