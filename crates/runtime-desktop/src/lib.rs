@@ -631,7 +631,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("krisp", || krisp::install(&image));
    #[cfg(windows)]
    if config::read(home).is_some_and(|config| config.disable_amd_amf) {
-      feature("amd_amf", amd_amf::install);
+      amd_amf::install();
    }
    #[cfg(target_os = "linux")]
    feature("shortcuts", || {

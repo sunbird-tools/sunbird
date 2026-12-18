@@ -28,6 +28,7 @@ use crate::health::{
 };
 
 const ERROR_MOD_NOT_FOUND: u32 = 126;
+const GET_MODULE_HANDLE_EX_FLAG_PIN: u32 = 0x1;
 const LDR_DLL_NOTIFICATION_REASON_LOADED: u32 = 1;
 const PE_DOS_MAGIC: u16 = 0x5A4D;
 const PE_NT_MAGIC: u32 = 0x0000_4550;
@@ -41,7 +42,8 @@ static BLOCKED: AtomicBool = AtomicBool::new(false);
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static NOTIFY_REGISTERED: AtomicBool = AtomicBool::new(false);
 static LOGGED_BLOCK: AtomicBool = AtomicBool::new(false);
-static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+static PATCH_LOCK: Mutex<()> = Mutex::new(());
+static NOTIFY_LOCK: Mutex<()> = Mutex::new(());
 
 #[repr(C)]
 struct UnicodeString {
@@ -68,6 +70,7 @@ type LdrRegisterDllNotificationFn =
 #[link(name = "kernel32")]
 unsafe extern "system" {
    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+   fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
    fn LoadLibraryA(name: *const c_char) -> *mut c_void;
    fn LoadLibraryW(name: *const u16) -> *mut c_void;
@@ -89,31 +92,47 @@ pub fn set_blocked(blocked: bool) {
    }
 }
 
+fn pinned_media_core() -> Option<usize> {
+   let media_core = "discord_media_core.dll\0".encode_utf16().collect::<Vec<u16>>();
+   let mut handle: *mut c_void = ptr::null_mut();
+   // SAFETY: `media_core` is NUL-terminated UTF-16 and `handle` is a valid out-pointer.
+   let ok = unsafe {
+      GetModuleHandleExW(
+         GET_MODULE_HANDLE_EX_FLAG_PIN,
+         media_core.as_ptr(),
+         &raw mut handle,
+      )
+   };
+   (ok != 0 && !handle.is_null()).then(|| handle.addr())
+}
+
 fn ensure_hooked() {
    if HOOKED.load(Ordering::Acquire) {
       return;
    }
-   let media_core = "discord_media_core.dll\0".encode_utf16().collect::<Vec<u16>>();
-   // SAFETY: NUL-terminated UTF-16 module name.
-   let handle = unsafe { GetModuleHandleW(media_core.as_ptr()) };
-   if !handle.is_null() {
-      hook_media_core(handle.addr(), None);
+   if let Some(base) = pinned_media_core() {
+      hook_media_core(base, None);
       return;
    }
-   register_dll_notification();
+   if register_dll_notification()
+      && BLOCKED.load(Ordering::Acquire)
+      && let Some(base) = pinned_media_core()
+   {
+      hook_media_core(base, None);
+   }
 }
 
-fn register_dll_notification() {
-   let _guard = INSTALL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+fn register_dll_notification() -> bool {
+   let _guard = NOTIFY_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
    if NOTIFY_REGISTERED.load(Ordering::Acquire) {
-      return;
+      return true;
    }
    let ntdll_name = "ntdll.dll\0".encode_utf16().collect::<Vec<u16>>();
    // SAFETY: NUL-terminated UTF-16 module name.
    let ntdll = unsafe { GetModuleHandleW(ntdll_name.as_ptr()) };
    if ntdll.is_null() {
       health::record("amd_amf", Kind::Feature, Err("ntdll.dll handle unavailable".to_owned()));
-      return;
+      return false;
    }
    // SAFETY: `ntdll` is a valid module handle and the proc name is NUL-terminated.
    let proc = unsafe { GetProcAddress(ntdll, c"LdrRegisterDllNotification".as_ptr().cast()) };
@@ -123,7 +142,7 @@ fn register_dll_notification() {
          Kind::Feature,
          Err("LdrRegisterDllNotification unavailable".to_owned()),
       );
-      return;
+      return false;
    }
    // SAFETY: `LdrRegisterDllNotification` has the documented ntdll signature.
    let register: LdrRegisterDllNotificationFn = unsafe { std::mem::transmute(proc) };
@@ -132,12 +151,14 @@ fn register_dll_notification() {
    let status = unsafe { register(0, dll_notification, ptr::null_mut(), &raw mut cookie) };
    if status == 0 {
       NOTIFY_REGISTERED.store(true, Ordering::Release);
+      true
    } else {
       health::record(
          "amd_amf",
          Kind::Feature,
          Err(format!("LdrRegisterDllNotification failed with NTSTATUS {status:#x}")),
       );
+      false
    }
 }
 
@@ -146,7 +167,10 @@ unsafe extern "system" fn dll_notification(
    data: *const LdrDllLoadedNotificationData,
    _context: *mut c_void,
 ) {
-   if reason != LDR_DLL_NOTIFICATION_REASON_LOADED || data.is_null() {
+   if reason != LDR_DLL_NOTIFICATION_REASON_LOADED
+      || data.is_null()
+      || !BLOCKED.load(Ordering::Acquire)
+   {
       return;
    }
    // SAFETY: `data` is provided by ntdll for a DLL load event.
@@ -168,8 +192,8 @@ unsafe extern "system" fn dll_notification(
 }
 
 fn hook_media_core(base: usize, known_size: Option<usize>) {
-   let _guard = INSTALL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-   if HOOKED.load(Ordering::Acquire) {
+   let _guard = PATCH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   if HOOKED.load(Ordering::Acquire) || !BLOCKED.load(Ordering::Acquire) {
       return;
    }
    // SAFETY: `base` is the mapped PE32+ image base of `discord_media_core.dll`.
@@ -398,7 +422,7 @@ fn is_amf_runtime_w(path: &[u16]) -> bool {
       .iter()
       .rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'))
       .map_or(path, |sep| &path[sep + 1..]);
-   eq_ascii_wide(base, b"amfrt64.dll")
+   eq_ascii_wide(base, b"amfrt64.dll") || eq_ascii_wide(base, b"amfrt64")
 }
 
 fn is_amf_runtime_a(path: &[u8]) -> bool {
@@ -406,7 +430,7 @@ fn is_amf_runtime_a(path: &[u8]) -> bool {
       .iter()
       .rposition(|&c| c == b'\\' || c == b'/')
       .map_or(path, |sep| &path[sep + 1..]);
-   base.eq_ignore_ascii_case(b"amfrt64.dll")
+   base.eq_ignore_ascii_case(b"amfrt64.dll") || base.eq_ignore_ascii_case(b"amfrt64")
 }
 
 #[cfg(test)]
@@ -424,13 +448,15 @@ mod tests {
    #[test]
    fn matches_amf_runtime_names_and_paths() {
       assert!(is_amf_runtime_w(&w("amfrt64.dll")));
+      assert!(is_amf_runtime_w(&w("amfrt64")));
       assert!(is_amf_runtime_w(&w("AMFRT64.DLL")));
       assert!(is_amf_runtime_w(&w(r"C:\Windows\System32\amfrt64.dll")));
-      assert!(is_amf_runtime_w(&w("C:/Windows/System32/AmfRt64.dll")));
+      assert!(is_amf_runtime_w(&w("C:/Windows/System32/AmfRt64")));
       assert!(!is_amf_runtime_w(&w("amfrt32.dll")));
       assert!(!is_amf_runtime_w(&w("mfplat.dll")));
 
       assert!(is_amf_runtime_a(b"amfrt64.dll"));
+      assert!(is_amf_runtime_a(b"AMFRT64"));
       assert!(is_amf_runtime_a(br"C:\Windows\System32\AMFRT64.DLL"));
       assert!(!is_amf_runtime_a(b"nvEncodeAPI64.dll"));
 
