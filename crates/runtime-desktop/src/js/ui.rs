@@ -74,6 +74,7 @@ use rquickjs::{
 use crate::{
    accessories::{
       self,
+      MentionColor,
       RenderedAccessory,
       Side,
    },
@@ -233,6 +234,7 @@ fn parse_rendered(
          color: None,
          tint: None,
          text_color: None,
+         mention_colors: Vec::new(),
          icons: Vec::new(),
          side: Side::Start,
          header: false,
@@ -260,8 +262,14 @@ fn parse_rendered(
          .ok()
          .flatten()
          .map(to_argb);
+      let mention_colors = message.map_or_else(Vec::new, |_| parse_mention_colors(obj));
       let icons = parse_icons(obj, may_load);
-      if text.is_empty() && tint.is_none() && text_color.is_none() && icons.is_empty() {
+      if text.is_empty()
+         && tint.is_none()
+         && text_color.is_none()
+         && mention_colors.is_empty()
+         && icons.is_empty()
+      {
          return None;
       }
       let markup = message
@@ -273,6 +281,7 @@ fn parse_rendered(
          color,
          tint,
          text_color,
+         mention_colors,
          icons,
          side: Side::Start,
          header: false,
@@ -281,6 +290,29 @@ fn parse_rendered(
    }
    None
 }
+
+/// `mentionColors: { [userId]: argb }`, the first [`MAX_MENTION_COLORS`] of
+/// them in key order, skipping keys that are not user ids.
+fn parse_mention_colors(obj: &Object<'_>) -> Vec<MentionColor> {
+   let Ok(Some(colors)) = obj.get::<_, Option<Object<'_>>>("mentionColors") else {
+      return Vec::new();
+   };
+   colors
+      .props::<String, f64>()
+      .filter_map(Result::ok)
+      .filter_map(|(user, color)| {
+         Some(MentionColor {
+            user_id: user.parse().ok()?,
+            argb:    to_argb(color),
+         })
+      })
+      .take(MAX_MENTION_COLORS)
+      .collect()
+}
+
+/// Users one message accessory colors mentions of, so a plugin cannot make
+/// every mention lookup long.
+const MAX_MENTION_COLORS: usize = 64;
 
 /// `icons: [{ svg | frames, frameMs, color, uri }]`, registered for drawing,
 /// with each `uri` kept where `may_load` allows it. Empty where icons cannot
@@ -363,20 +395,16 @@ fn evaluate_accessories_in_ctx<'js>(
       return Vec::new();
    }
 
-   let id_str = message_id.to_string();
-   let Ok(arg) = Object::new(ctx.clone()) else {
-      return Vec::new();
-   };
-   let _ = arg.set("messageId", id_str.as_str());
-   let _ = arg.set("channelId", Value::new_null(ctx.clone()));
-   let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
-   if let Ok(reply) = Function::new(ctx.clone(), String::new) {
-      let _ = arg.set("reply", reply);
+   let drawn = drawn_message(message_id);
+   if drawn.is_none() {
+      accessories::rendered_undrawn(message_id);
    }
-
    let mut out = Vec::new();
    for acc in snapshot {
-      match acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx) {
+      let Some(arg) = message_context(ctx, message_id, drawn.as_deref(), true) else {
+         continue;
+      };
+      match acc.render.call::<_, Value<'_>>((arg,)).catch(ctx) {
          Ok(val) if val.is_promise() => {
             if let Some(promise) = val.as_object()
                && let Ok(then) = promise.get::<_, Function<'_>>("then")
@@ -413,6 +441,50 @@ fn evaluate_accessories_in_ctx<'js>(
    out
 }
 
+/// The message as its row is drawing it, as JSON, so a render needs no cache
+/// lookup (history Discord loads over HTTP reaches the cache seconds after it
+/// is drawn).
+fn drawn_message(message_id: u64) -> Option<String> {
+   crate::rows::json(message_id).map(|json| json.to_string())
+}
+
+/// A message accessory render's context, built for each render so none sees
+/// what another changed in it. `message` and `channelId` come from `drawn`;
+/// without it `message` is left out and `channelId` is null.
+fn message_context<'js>(
+   ctx: &Ctx<'js>,
+   message_id: u64,
+   drawn: Option<&str>,
+   reply: bool,
+) -> Option<Object<'js>> {
+   let arg = Object::new(ctx.clone()).ok()?;
+   let _ = arg.set("messageId", message_id.to_string());
+   let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
+   if reply && let Ok(reply) = Function::new(ctx.clone(), String::new) {
+      let _ = arg.set("reply", reply);
+   }
+   let message = drawn
+      .and_then(|json| ctx.json_parse(json.to_owned()).ok())
+      .and_then(Value::into_object);
+   let channel = message
+      .as_ref()
+      .and_then(|message| {
+         message
+            .get::<_, Option<Value<'js>>>("channel_id")
+            .ok()
+            .flatten()
+      })
+      .filter(Value::is_string);
+   let _ = arg.set(
+      "channelId",
+      channel.unwrap_or_else(|| Value::new_null(ctx.clone())),
+   );
+   if let Some(message) = message {
+      let _ = arg.set("message", message);
+   }
+   Some(arg)
+}
+
 fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAccessory> {
    let mut out = Vec::new();
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
@@ -421,16 +493,12 @@ fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAcces
    let snapshot: Vec<DesktopAccessory<'js>> = registry.accessories.borrow().clone();
    drop(registry);
 
-   let id_str = message_id.to_string();
-   let Ok(arg) = Object::new(ctx.clone()) else {
-      return out;
-   };
-   let _ = arg.set("messageId", id_str.as_str());
-   let _ = arg.set("channelId", Value::new_null(ctx.clone()));
-   let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
-
+   let drawn = drawn_message(message_id);
    for acc in snapshot {
-      if let Ok(val) = acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx)
+      // With `reply`, as the first render had it, so a render that checks for
+      // it draws the same here.
+      if let Some(arg) = message_context(ctx, message_id, drawn.as_deref(), true)
+         && let Ok(val) = acc.render.call::<_, Value<'_>>((arg,)).catch(ctx)
          && !val.is_promise()
          && let Some(rendered) = parse_rendered(&val, acc.priority, NO_IMAGES, Some(message_id))
          && !out.contains(&rendered)
@@ -746,6 +814,100 @@ fn add_message_accessory<'js>(
       })?,
    )?;
    Ok(remove)
+}
+
+/// `phoenix.ui.addMentionColor`: colors for user mentions outside message
+/// rows, asked once per channel and user until `update()` or a change in
+/// registrations.
+#[cfg(x86_desktop)]
+fn add_mention_color<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+   // A promise job of an unloaded plugin can still get here.
+   if granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   let render = options.get::<_, Function<'js>>("render")?;
+   let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+   // Built before the render is kept, so a failure here leaves none behind.
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+         let mut list = registry.mention_colors.borrow_mut();
+         list.retain(|entry| entry.id != id);
+         crate::mention_colors::set_askers(list.len());
+         crate::mention_colors::forget_asked();
+      }
+   })?;
+   remove.set(
+      "update",
+      Function::new(ctx.clone(), crate::mention_colors::forget_asked)?,
+   )?;
+   let count = {
+      let registry = ctx
+         .userdata::<Desktop<'js>>()
+         .ok_or_else(|| Exception::throw_internal(ctx, "no registry"))?;
+      let mut list = registry.mention_colors.borrow_mut();
+      list.push(DesktopAccessory {
+         id,
+         plugin: plugin.to_owned(),
+         priority: 0,
+         render,
+      });
+      list.len()
+   };
+   crate::mention_colors::set_askers(count);
+   crate::mention_colors::forget_asked();
+   Ok(remove)
+}
+
+/// Asks every `addMentionColor` render for `user`'s color in `channel`,
+/// keeping what each answers, now or once its promise settles, unless the
+/// colors started over since the ask in `generation`.
+#[cfg(x86_desktop)]
+pub fn ask_mention_color(engine: &Engine, generation: u64, channel: u64, user: u64) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let snapshot = registry.mention_colors.borrow().clone();
+      drop(registry);
+      let color = |value: &Value<'_>| value.as_number().map(to_argb);
+      for asker in snapshot {
+         if !crate::mention_colors::current(generation) {
+            return;
+         }
+         // Each render gets its own object, so one changing it can't reach the
+         // next.
+         let Ok(arg) = Object::new(ctx.clone()) else {
+            return;
+         };
+         let _ = arg.set("userId", user.to_string());
+         let _ = arg.set("channelId", channel.to_string());
+         match asker.render.call::<_, Value<'_>>((arg,)).catch(&ctx) {
+            Ok(value) if value.is_promise() => {
+               let Some(promise) = value.as_object() else {
+                  continue;
+               };
+               let Ok(then) = promise.get::<_, Function<'_>>("then") else {
+                  continue;
+               };
+               if let Ok(on_resolve) = Function::new(ctx.clone(), move |resolved: Value<'_>| {
+                  crate::mention_colors::answered(generation, channel, user, color(&resolved));
+               }) {
+                  let _ = then.call::<_, Value<'_>>((This(promise.clone()), on_resolve));
+               }
+            },
+            Ok(value) => {
+               crate::mention_colors::answered(generation, channel, user, color(&value));
+            },
+            Err(err) => log::error!("[{}] addMentionColor render: {err}", asker.plugin),
+         }
+      }
+   });
 }
 
 /// The author of `message_id` in Phoenix's message store.
@@ -3633,6 +3795,26 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "addMessageAccessory",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          add_message_accessory(&ctx, &owner, &options)
+      })?,
+   )?;
+
+   #[cfg(x86_desktop)]
+   {
+      let owner = plugin.to_owned();
+      ui.set(
+         "addMentionColor",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+            add_mention_color(&ctx, &owner, &options)
+         })?,
+      )?;
+   }
+   // Where the message box can't be colored, a plugin's call still returns
+   // a handle.
+   #[cfg(not(x86_desktop))]
+   ui.set(
+      "addMentionColor",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>, _: Object<'js>| {
+         noop_handle(&ctx)
       })?,
    )?;
 

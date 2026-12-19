@@ -101,6 +101,8 @@ pub struct Desktop<'js> {
    pub accessories:      RefCell<Vec<DesktopAccessory<'js>>>,
    /// `phoenix.ui.addMemberDecoration` callbacks.
    pub members:          RefCell<Vec<DesktopMember<'js>>>,
+   /// `phoenix.ui.addMentionColor` callbacks.
+   pub mention_colors:   RefCell<Vec<DesktopAccessory<'js>>>,
    /// `phoenix.ui.addMessageHeaderDecoration` callbacks.
    pub headers:          RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addServerTooltip` callbacks.
@@ -179,11 +181,23 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
    }
 }
 
-/// Drops the accessories, member decorations, server tooltip lines, context
-/// menu actions, open page callbacks, banners, emoji pick handlers, hidden
-/// counts, call idle holds, avatar viewer unlocks, sidebar collapses, forward
-/// stays, header, composer and server list buttons and shortcuts `name`
-/// registered and redraws Discord without them.
+/// Drops the mention color renders `name` added, and asks the rest again.
+#[cfg(x86_desktop)]
+fn unload_mention_colors(registry: &Desktop<'_>, name: &str) {
+   let mut renders = registry.mention_colors.borrow_mut();
+   let before = renders.len();
+   renders.retain(|entry| entry.plugin != name);
+   if renders.len() != before {
+      crate::mention_colors::set_askers(renders.len());
+      crate::mention_colors::forget_asked();
+   }
+}
+
+/// Drops the accessories, mention colors, member decorations, server tooltip
+/// lines, context menu actions, open page callbacks, banners, emoji pick
+/// handlers, hidden counts, call idle holds, avatar viewer unlocks, sidebar
+/// collapses, forward stays, header, composer and server list buttons and
+/// shortcuts `name` registered and redraws Discord without them.
 pub fn unload(ctx: &Ctx<'_>, name: &str) {
    let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
       return;
@@ -199,6 +213,9 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    drop(list);
 
    unload_server_tooltips(&registry, name);
+
+   #[cfg(x86_desktop)]
+   unload_mention_colors(&registry, name);
 
    for place in [Place::Members, Place::Headers, Place::Channels] {
       let mut decorations = registry.decorations(place).borrow_mut();

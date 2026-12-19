@@ -1391,7 +1391,8 @@ declare namespace Phoenix {
 
   interface MessageContext extends UiContext {
     messageId: string;
-    /// The message as Phoenix cached it, when it did.
+    /// The message as Phoenix cached it, when it did. Desktop message accessories get it as the
+    /// row draws it, before Phoenix caches history it loaded, and its `channelId` with it.
     message?: Message;
   }
 
@@ -1500,6 +1501,12 @@ declare namespace Phoenix {
   /// `tint` also colors the message's author and text (32-bit ARGB); `text` may then be empty.
   /// `textColor` (32-bit ARGB) mixes into the message's body text color alone, its alpha the
   /// share, on Desktop Phoenix; `tint` wins over it.
+  /// `mentionColors` maps user ids to colors (32-bit ARGB, alpha ignored) for mentions of those
+  /// users in the message's body, drawn the way Discord draws a mention of a colored role (Desktop
+  /// Phoenix on x86-64 only); black, and users with role colors turned off, keep Discord's mention
+  /// colors. Only the first 64 users in the map's key order count. The last accessory naming a user
+  /// wins: the highest `priority`, and among equal priorities the one whose result settled last
+  /// (for promises, the last to resolve).
   /// `icons` are drawn in place of `text` where the client can draw them (member and header
   /// decorations), and `text` shows everywhere else. With `markup`, a message accessory's `text`
   /// is Discord markup (mentions, emojis, `<t:...>` timestamps and markdown) drawn like a message
@@ -1512,6 +1519,7 @@ declare namespace Phoenix {
         color?: number;
         tint?: number;
         textColor?: number;
+        mentionColors?: Record<string, number>;
         icons?: RenderedIcon[];
         markup?: boolean;
       }
@@ -1838,6 +1846,22 @@ declare namespace Phoenix {
       placement?: "content" | "header";
       priority?: number;
       render(ctx: MessageContext): Rendered | Promise<Rendered>;
+    }): Remover;
+    /// Colors for user mentions drawn outside message rows, such as in the message box, where no
+    /// message accessory's `mentionColors` reach: 32-bit ARGB (alpha ignored), or nothing to keep
+    /// Discord's colors. Black keeps them too, since Discord takes a role color of 0 for none.
+    /// Only Desktop Phoenix on x86-64 colors them; elsewhere this does nothing.
+    ///
+    /// It runs once per channel and user, off the UI thread, and the mention keeps Discord's
+    /// colors until it answers. Answers are kept until `update()`, until a plugin adds or removes
+    /// one of these, or until 4096 pairs were asked; then every pair is asked again as it is
+    /// drawn, and answers to the earlier asks are dropped.
+    addMentionColor(options: {
+      render(ctx: { userId: string; channelId: string }):
+        | number
+        | null
+        | undefined
+        | Promise<number | null | undefined>;
     }): Remover;
     /// Text or icons after a user's name in the member list, on their DM in the DM list, and
     /// after the display name on their profile on phones. Absent on runtimes from before it. It runs once per user, and the result is kept until
