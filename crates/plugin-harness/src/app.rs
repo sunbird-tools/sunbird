@@ -31,7 +31,12 @@ use phoenix_runtime::{
    PluginState,
    Rendered,
    Tweak,
-   arguments::Input,
+   arguments::{
+      Argument,
+      Attachment,
+      Input,
+      Value,
+   },
    discord::{
       self,
       RequestAction,
@@ -1412,6 +1417,36 @@ impl App {
    pub fn command(&self, name: &str, typed: &str) -> CommandOutcome {
       let open = RECORDER.discord(|discord| discord.open());
       let outcome = commands::run(name, Input::Typed(typed), open)
+         .unwrap_or_else(|| panic!("the plugin has no /{name}"));
+      self.settle();
+      outcome
+   }
+
+   /// Runs the plugin's slash command `name` with its file option `option`
+   /// given `filename` holding `bytes`, as Discord's command UI hands a file
+   /// over once its picker closes, and returns what it leaves to do.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin has no such command.
+   #[must_use]
+   pub fn command_with_file(
+      &self,
+      name: &str,
+      option: &str,
+      filename: &str,
+      bytes: &[u8],
+   ) -> CommandOutcome {
+      let open = RECORDER.discord(|discord| discord.open());
+      let file = Argument {
+         name:  option.to_owned(),
+         value: Value::Attachment(Attachment {
+            filename:     filename.to_owned(),
+            content_type: "image/png".to_owned(),
+            bytes:        bytes.to_vec(),
+         }),
+      };
+      let outcome = commands::run(name, Input::Picked(vec![file]), open)
          .unwrap_or_else(|| panic!("the plugin has no /{name}"));
       self.settle();
       outcome
