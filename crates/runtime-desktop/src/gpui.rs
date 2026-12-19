@@ -1207,6 +1207,9 @@ pub fn alloc_or_oom_addr() -> Option<usize> {
    SYMBOLS.get().map(|sym| sym.alloc_or_oom as usize)
 }
 
+/// `node_style(&node) -> &mut StyleRefinement`.
+pub type NodeStyleFn = unsafe extern "C" fn(*const *mut c_void) -> *mut u8;
+
 /// A `Div`'s `StyleRefinement`, written through the decoded field offsets.
 pub struct Style {
    ptr:    *mut u8,
@@ -1220,6 +1223,20 @@ impl Style {
    /// `ptr` is a live `StyleRefinement` of `at.bytes` bytes.
    pub const unsafe fn at(ptr: *mut u8, at: &'static StyleOffsets) -> Self {
       Self { ptr, at }
+   }
+
+   /// The style of one of Discord's own nodes, which `getter` reads.
+   ///
+   /// # Safety
+   /// `getter` is the one `header::node_style` located and `node` a live
+   /// handle.
+   pub unsafe fn of_node(getter: NodeStyleFn, node: *mut c_void) -> Option<Self> {
+      let layout = layout()?;
+      // SAFETY: the getter Discord's own setters call on a live handle,
+      // returning its `StyleRefinement`, laid out as GPUI's.
+      let ptr = unsafe { getter(&raw const node) };
+      // SAFETY: `ptr` is that node's live `StyleRefinement`.
+      (!ptr.is_null()).then(|| unsafe { Self::at(ptr, &layout.style) })
    }
 
    fn put<T>(&self, field: usize, value: T) {
@@ -2846,7 +2863,8 @@ pub fn take_animation_drawn() -> bool {
 
 /// Adds `pieces` as one more child of a `Div` Discord built by value, like the
 /// member name's row right after the name, `lead` pixels (at 100% zoom) after
-/// the child before them.
+/// the child before them. Text alone is cut where the `Div` runs out of space
+/// before that child gets any shorter.
 pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
@@ -2859,9 +2877,16 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    }
    let b = Builder::new(sym);
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
-   if lead > 0.0 {
-      b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
-   }
+   b.style_div(&mut row, |s| {
+      if lead > 0.0 {
+         s.length(s.at.padding[3], zoomed(lead));
+      }
+      if pieces.iter().all(|piece| piece.icons.is_empty()) {
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.float(s.at.flex_shrink, 1e9);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+      }
+   });
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    b.write_any(row, any.as_mut_ptr());
    // SAFETY: `div` is a live `Div` that `Div::child` just returned, whose
@@ -2912,6 +2937,9 @@ pub fn wrap_with_rows(
    true
 }
 
+/// GPUI's `Overflow::Hidden`.
+pub const OVERFLOW_HIDDEN: u8 = 2;
+
 /// Replaces the `AnyElement` at `slot` with a row of `start` pieces, it, and
 /// `end` pieces pushed to the far end of the space it sits in, `gap` pixels
 /// apart.
@@ -2937,7 +2965,6 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
       return false;
    }
    if !end.is_empty() {
-      const OVERFLOW_HIDDEN: u8 = 2;
       // A long name gives way and clips instead of running under the end
       // pieces, which keep their width.
       b.style_div(&mut row, |s| {
