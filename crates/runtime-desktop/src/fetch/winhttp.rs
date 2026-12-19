@@ -2,6 +2,8 @@
 //! system's TLS certificates, proxy, and VPN without bundling TLS libraries.
 
 use std::{
+   cell::RefCell,
+   collections::HashMap,
    ffi::c_void,
    io,
    ptr,
@@ -24,6 +26,8 @@ const WINHTTP_QUERY_RAW_HEADERS_CRLF: u32 = 22;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
 const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
+const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
+const WINHTTP_DISABLE_COOKIES: u32 = 0x0000_0001;
 const WINHTTP_OPTION_IPV6_FAST_FALLBACK: u32 = 140;
 const INTERNET_SCHEME_HTTP: i32 = 1;
 const INTERNET_SCHEME_HTTPS: i32 = 2;
@@ -189,10 +193,76 @@ fn last_error() -> String {
       )
 }
 
-#[expect(
-   clippy::too_many_lines,
-   reason = "one WinHTTP request, opened to closed"
-)]
+struct Pool {
+   connects: HashMap<(String, u16), Handle>,
+   session:  Handle,
+}
+
+const MAX_CONNECTS: usize = 16;
+
+thread_local! {
+   static POOL: RefCell<Option<Pool>> = const { RefCell::new(None) };
+}
+
+fn new_pool(url: &str) -> Result<Pool, FetchError> {
+   let agent = wide("Sunbird");
+   // SAFETY: WinHTTP session lifecycle managed by RAII `Handle`.
+   let session = Handle(unsafe {
+      WinHttpOpen(
+         agent.as_ptr(),
+         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+         ptr::null(),
+         ptr::null(),
+         0,
+      )
+   });
+   if session.0.is_null() {
+      return Err(os_err(url, "WinHttpOpen"));
+   }
+   // SAFETY: `session.0` is a live session handle.
+   unsafe {
+      WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
+   }
+   let fast_fallback = 1u32;
+   // Older Windows rejects the option, so the result is ignored.
+   // SAFETY: `session.0` is a live session handle and `fast_fallback` is a 4-byte BOOL.
+   unsafe {
+      WinHttpSetOption(
+         session.0,
+         WINHTTP_OPTION_IPV6_FAST_FALLBACK,
+         (&raw const fast_fallback).cast(),
+         4,
+      );
+   }
+   Ok(Pool {
+      connects: HashMap::new(),
+      session,
+   })
+}
+
+fn connect(
+   pool: &mut Pool,
+   url: &str,
+   key: &(String, u16),
+   host: &[u16],
+   port: u16,
+) -> Result<*mut c_void, FetchError> {
+   if let Some(conn) = pool.connects.get(key) {
+      return Ok(conn.0);
+   }
+   let raw = unsafe { WinHttpConnect(pool.session.0, host.as_ptr(), port, 0) };
+   if raw.is_null() {
+      return Err(os_err(url, "WinHttpConnect"));
+   }
+   if pool.connects.len() >= MAX_CONNECTS
+      && let Some(evicted_key) = pool.connects.keys().next().cloned()
+   {
+      pool.connects.remove(&evicted_key);
+   }
+   pool.connects.insert(key.clone(), Handle(raw));
+   Ok(raw)
+}
+
 pub fn send(request: &Request) -> Result<Response, FetchError> {
    let url = request.url.as_str();
    let wide_url = wide(url);
@@ -246,48 +316,41 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
    full_path.extend_from_slice(&extra_buf[..parts.extra_info_len as usize]);
    full_path.push(0);
 
-   let agent = wide("Sunbird");
-   // SAFETY: WinHTTP session lifecycle managed by RAII `Handle`.
-   let session = Handle(unsafe {
-      WinHttpOpen(
-         agent.as_ptr(),
-         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-         ptr::null(),
-         ptr::null(),
-         0,
-      )
-   });
-   if session.0.is_null() {
-      return Err(os_err(url, "WinHttpOpen"));
-   }
-   // SAFETY: `session.0` is a live session handle.
-   unsafe {
-      WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
-   }
-   let fast_fallback = 1u32;
-   // Older Windows rejects the option, so the result is ignored.
-   // SAFETY: `session.0` is a live session handle and `fast_fallback` is a 4-byte BOOL.
-   unsafe {
-      WinHttpSetOption(
-         session.0,
-         WINHTTP_OPTION_IPV6_FAST_FALLBACK,
-         (&raw const fast_fallback).cast(),
-         4,
-      );
-   }
+   let host =
+      String::from_utf16_lossy(&host_buf[..parts.host_name_len as usize]).to_ascii_lowercase();
+   let key = (host, parts.port);
+   POOL.with(|cell| {
+      let mut cell = cell.borrow_mut();
+      let pool = match cell.as_mut() {
+         Some(pool) => pool,
+         None => cell.insert(new_pool(url)?),
+      };
+      let conn = connect(pool, url, &key, &host_buf, parts.port)?;
+      let result = send_request(conn, request, url, secure, &full_path);
+      if result.is_err() {
+         pool.connects.remove(&key);
+      }
+      result
+   })
+}
 
-   // SAFETY: `host_buf` is NUL-terminated UTF-16.
-   let conn = Handle(unsafe { WinHttpConnect(session.0, host_buf.as_ptr(), parts.port, 0) });
-   if conn.0.is_null() {
-      return Err(os_err(url, "WinHttpConnect"));
-   }
-
+#[expect(
+   clippy::too_many_lines,
+   reason = "one WinHTTP request, opened to closed"
+)]
+fn send_request(
+   conn: *mut c_void,
+   request: &Request,
+   url: &str,
+   secure: bool,
+   full_path: &[u16],
+) -> Result<Response, FetchError> {
    let verb = wide(&request.method);
    let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
    // SAFETY: `verb` and `full_path` are NUL-terminated UTF-16.
    let req = Handle(unsafe {
       WinHttpOpenRequest(
-         conn.0,
+         conn,
          verb.as_ptr(),
          full_path.as_ptr(),
          ptr::null(),
@@ -298,6 +361,19 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
    });
    if req.0.is_null() {
       return Err(os_err(url, "WinHttpOpenRequest"));
+   }
+   let disable = WINHTTP_DISABLE_COOKIES;
+   // SAFETY: `req.0` is a live request handle and `disable` is a DWORD.
+   if unsafe {
+      WinHttpSetOption(
+         req.0,
+         WINHTTP_OPTION_DISABLE_FEATURE,
+         (&raw const disable).cast(),
+         4,
+      )
+   } == 0
+   {
+      return Err(os_err(url, "WinHttpSetOption"));
    }
    if !request.follow_redirects {
       let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;

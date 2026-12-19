@@ -3,7 +3,9 @@
 
 use std::{
    cell::UnsafeCell,
+   collections::HashMap,
    ffi::c_void,
+   fmt,
    fs::File,
    io::{
       self,
@@ -24,6 +26,7 @@ use std::{
          Ordering,
       },
    },
+   thread,
    time::{
       Duration,
       Instant,
@@ -54,6 +57,90 @@ const READ_CHUNK: usize = 64 << 10;
 const TEXT_LIMIT: usize = 4 << 20;
 /// A loader is a couple of MB, and the launcher writes what it gets to disk.
 const DOWNLOAD_LIMIT: usize = 64 << 20;
+
+#[derive(Debug)]
+pub struct StatusError {
+   pub url:    String,
+   pub status: u32,
+}
+
+impl fmt::Display for StatusError {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      write!(f, "{}: HTTP {}", self.url, self.status)
+   }
+}
+
+impl std::error::Error for StatusError {}
+
+#[derive(Debug)]
+pub struct InvalidError(String);
+
+impl fmt::Display for InvalidError {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.write_str(&self.0)
+   }
+}
+
+impl std::error::Error for InvalidError {}
+
+#[derive(Debug)]
+pub struct CanceledError;
+
+impl fmt::Display for CanceledError {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.write_str("canceled")
+   }
+}
+
+impl std::error::Error for CanceledError {}
+
+#[derive(Debug)]
+pub struct TransportError(String);
+
+impl fmt::Display for TransportError {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.write_str(&self.0)
+   }
+}
+
+impl std::error::Error for TransportError {}
+
+fn invalid(message: impl Into<String>) -> misstep::Report {
+   misstep::Report::new(InvalidError(message.into()))
+}
+
+fn transport(message: impl Into<String>) -> misstep::Report {
+   misstep::Report::new(TransportError(message.into()))
+}
+
+fn canceled() -> misstep::Report {
+   misstep::Report::new(CanceledError)
+}
+
+pub fn retryable(err: &misstep::Report) -> bool {
+   if let Some(err) = err.downcast_ref::<StatusError>() {
+      return matches!(err.status, 408 | 429 | 500..=599);
+   }
+   err.downcast_ref::<TransportError>().is_some()
+}
+
+pub fn is_canceled(err: &misstep::Report) -> bool {
+   err.downcast_ref::<CanceledError>().is_some()
+}
+
+pub fn sleep(duration: Duration, cancel: &AtomicBool) -> bool {
+   let deadline = Instant::now() + duration;
+   loop {
+      if cancel.load(Ordering::Relaxed) {
+         return false;
+      }
+      let left = deadline.saturating_duration_since(Instant::now());
+      if left.is_zero() {
+         return true;
+      }
+      thread::sleep(left.min(Duration::from_millis(100)));
+   }
+}
 
 #[link(name = "winhttp")]
 unsafe extern "system" {
@@ -142,7 +229,7 @@ struct Handle(*mut c_void);
 impl Handle {
    fn new(raw: *mut c_void, call: &str) -> misstep::Result<Self> {
       if raw.is_null() {
-         misstep::bail!("{call}: {}", last_error());
+         return Err(transport(format!("{call}: {}", last_error())));
       }
       Ok(Self(raw))
    }
@@ -157,7 +244,7 @@ impl Drop for Handle {
 
 fn check(ok: i32, call: &str) -> misstep::Result<()> {
    if ok == 0 {
-      misstep::bail!("{call}: {}", last_error());
+      return Err(transport(format!("{call}: {}", last_error())));
    }
    Ok(())
 }
@@ -242,11 +329,14 @@ impl CallbackState {
       let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
       while inner.seen & expected == 0 && inner.error.is_none() {
          if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-            misstep::bail!("canceled");
+            return Err(canceled());
          }
          let left = deadline.saturating_duration_since(Instant::now());
          if left.is_zero() {
-            misstep::bail!("{url} took over {} s in {what}", limit.as_secs());
+            return Err(transport(format!(
+               "{url} took over {} s in {what}",
+               limit.as_secs()
+            )));
          }
          // Wakes to see a cancel, which stops a stalled step at once rather
          // than at its timeout.
@@ -258,17 +348,22 @@ impl CallbackState {
       }
       // A completion that arrived with the cancel still ends the transfer.
       if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-         misstep::bail!("canceled");
+         return Err(canceled());
       }
       // Consume only the completion this phase was waiting for: notifications
       // can arrive in any order, so a later one must not hide it.
       inner.seen &= !expected;
       if let Some(code) = inner.error.take() {
-         misstep::bail!("{url}: {what} failed with WinHTTP error {code}");
+         return Err(transport(format!(
+            "{url}: {what} failed with WinHTTP error {code}"
+         )));
       }
       drop(inner);
       if Instant::now() >= deadline {
-         misstep::bail!("{url} took over {} s in {what}", limit.as_secs());
+         return Err(transport(format!(
+            "{url} took over {} s in {what}",
+            limit.as_secs()
+         )));
       }
       Ok(())
    }
@@ -334,15 +429,123 @@ impl Drop for AsyncGuard {
    }
 }
 
+pub struct Client {
+   connects: HashMap<(String, u16), Handle>,
+   limit:    Duration,
+   session:  Handle,
+}
+
+impl Client {
+   pub fn new(limit: Duration) -> misstep::Result<Self> {
+      let agent = wide("Sunbird");
+      // SAFETY: `agent` is NUL-terminated.
+      let session = Handle::new(
+         unsafe {
+            WinHttpOpen(
+               agent.as_ptr(),
+               ACCESS_TYPE_AUTOMATIC_PROXY,
+               ptr::null(),
+               ptr::null(),
+               FLAG_ASYNC,
+            )
+         },
+         "WinHttpOpen",
+      )?;
+      // SAFETY: a live session and a callback with the documented signature.
+      if unsafe {
+         WinHttpSetStatusCallback(session.0, Some(on_status), CALLBACK_ALL_NOTIFICATIONS, 0)
+      } == usize::MAX
+      {
+         return Err(transport(format!(
+            "WinHttpSetStatusCallback: {}",
+            last_error()
+         )));
+      }
+      // SAFETY: a live session.
+      let timeout_ms = i32::try_from(limit.as_millis()).unwrap_or(i32::MAX);
+      check(
+         unsafe { WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms) },
+         "WinHttpSetTimeouts",
+      )?;
+      let fast_fallback = 1u32;
+      // Older Windows rejects the option, so the result is ignored.
+      // SAFETY: a live session and a 4-byte BOOL.
+      unsafe {
+         WinHttpSetOption(
+            session.0,
+            OPTION_IPV6_FAST_FALLBACK,
+            (&raw const fast_fallback).cast(),
+            4,
+         );
+      }
+      Ok(Self {
+         connects: HashMap::new(),
+         limit,
+         session,
+      })
+   }
+
+   /// `url`'s body as text, allowing each network operation the client's limit
+   /// and up to [`TEXT_LIMIT`] bytes.
+   pub fn text(&mut self, url: &str) -> misstep::Result<String> {
+      let mut body = Vec::new();
+      self.get(url, None, TEXT_LIMIT, None, |chunk, _| {
+         body.extend_from_slice(chunk);
+         Ok(())
+      })?;
+      Ok(String::from_utf8(body).context("the response is not UTF-8")?)
+   }
+
+   /// Writes `url`'s body to `dest` until `cancel` is set.
+   pub fn download(
+      &mut self,
+      url: &str,
+      dest: &Path,
+      cancel: &AtomicBool,
+      mut progress: impl FnMut(u64, Option<u64>) -> misstep::Result<()>,
+   ) -> misstep::Result<()> {
+      let mut file = BufWriter::new(File::create(dest).context("creating the download")?);
+      let mut received = 0u64;
+      self.get(
+         url,
+         Some(cancel),
+         DOWNLOAD_LIMIT,
+         None,
+         |chunk, size| {
+            file.write_all(chunk).context("writing the download")?;
+            received = received.saturating_add(chunk.len() as u64);
+            progress(received, size)
+         },
+      )?;
+      Ok(file.flush().context("writing the download")?)
+   }
+
+   /// Hands bytes `from` to `to` of `url` to `sink` until `cancel` is set,
+   /// and returns the whole file's size. Each range is capped at its own
+   /// length, so a Discord package of a few hundred MB comes in ranges rather
+   /// than raising [`DOWNLOAD_LIMIT`].
+   pub fn range(
+      &mut self,
+      url: &str,
+      from: u64,
+      to: u64,
+      cancel: &AtomicBool,
+      sink: impl FnMut(&[u8], Option<u64>) -> misstep::Result<()>,
+   ) -> misstep::Result<u64> {
+      let cap = to
+         .checked_sub(from)
+         .and_then(|len| len.checked_add(1))
+         .and_then(|len| usize::try_from(len).ok())
+         .context("an empty range")?;
+      let size = self.get(url, Some(cancel), cap, Some((from, to)), sink)?;
+      size.ok_or_else(|| invalid(format!("{url} sent no Content-Range")))
+   }
+}
+
 /// `url`'s body as text, allowing each network operation `limit` and up to
 /// [`TEXT_LIMIT`] bytes.
 pub fn text(url: &str, limit: Duration) -> misstep::Result<String> {
-   let mut body = Vec::new();
-   get(url, limit, None, TEXT_LIMIT, None, |chunk, _| {
-      body.extend_from_slice(chunk);
-      Ok(())
-   })?;
-   Ok(String::from_utf8(body).context("the response is not UTF-8")?)
+   Client::new(limit)?.text(url)
 }
 
 /// Writes `url`'s body to `dest`, allowing each network operation `limit`,
@@ -352,43 +555,9 @@ pub fn download(
    dest: &Path,
    limit: Duration,
    cancel: &AtomicBool,
-   mut progress: impl FnMut(u64, Option<u64>) -> misstep::Result<()>,
+   progress: impl FnMut(u64, Option<u64>) -> misstep::Result<()>,
 ) -> misstep::Result<()> {
-   let mut file = BufWriter::new(File::create(dest).context("creating the download")?);
-   let mut received = 0u64;
-   get(
-      url,
-      limit,
-      Some(cancel),
-      DOWNLOAD_LIMIT,
-      None,
-      |chunk, size| {
-         file.write_all(chunk).context("writing the download")?;
-         received = received.saturating_add(chunk.len() as u64);
-         progress(received, size)
-      },
-   )?;
-   Ok(file.flush().context("writing the download")?)
-}
-
-/// Hands bytes `from` to `to` of `url` to `sink`, allowing each network
-/// operation `limit` until `cancel` is set, and returns the whole file's size.
-/// Each range is capped at its own length, so a Discord package of a few
-/// hundred MB comes in ranges rather than raising [`DOWNLOAD_LIMIT`].
-pub fn range(
-   url: &str,
-   from: u64,
-   to: u64,
-   limit: Duration,
-   cancel: &AtomicBool,
-   sink: impl FnMut(&[u8], Option<u64>) -> misstep::Result<()>,
-) -> misstep::Result<u64> {
-   let cap = to
-      .checked_sub(from)
-      .and_then(|len| usize::try_from(len + 1).ok())
-      .context("an empty range")?;
-   let size = get(url, limit, Some(cancel), cap, Some((from, to)), sink)?;
-   size.with_context(|| format!("{url} sent no Content-Range"))
+   Client::new(limit)?.download(url, dest, cancel, progress)
 }
 
 /// The whole size in a `Content-Range` of `bytes <from>-<to>/<size>`, when it
@@ -405,6 +574,7 @@ struct Target<'url> {
    host:   &'url str,
    port:   u16,
    path:   &'url str,
+   url:    &'url str,
 }
 
 impl<'url> Target<'url> {
@@ -412,19 +582,19 @@ impl<'url> Target<'url> {
       let (secure, rest) = match url.split_once("://") {
          Some(("https", rest)) => (true, rest),
          Some(("http", rest)) => (false, rest),
-         _ => misstep::bail!("{url} is not an http(s) URL"),
+         _ => return Err(invalid(format!("{url} is not an http(s) URL"))),
       };
       let (authority, path) = rest.find('/').map_or((rest, "/"), |at| rest.split_at(at));
       // WinHTTP connects to a bare host and port. A query with no path, a
       // user, or an empty authority is refused here instead of handed to it.
       if authority.is_empty() || authority.contains(['?', '#', '@']) {
-         misstep::bail!("{url} has no plain host");
+         return Err(invalid(format!("{url} has no plain host")));
       }
       // Bracketed IPv6 must be split at ']' before looking for a port:
       // its address itself contains colons.
       let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
          let Some(close) = bracketed.find(']') else {
-            misstep::bail!("{url} has an invalid bracketed IPv6 host");
+            return Err(invalid(format!("{url} has an invalid bracketed IPv6 host")));
          };
          let host = &bracketed[..close];
          let suffix = &bracketed[close + 1..];
@@ -433,14 +603,14 @@ impl<'url> Target<'url> {
          } else if let Some(port) = suffix.strip_prefix(':') {
             port.parse::<u16>().context("the URL's port")?
          } else {
-            misstep::bail!("{url} has an invalid authority suffix");
+            return Err(invalid(format!("{url} has an invalid authority suffix")));
          };
          (host, port)
       } else {
          match authority.rsplit_once(':') {
             Some((host, port)) => {
                if host.contains(':') {
-                  misstep::bail!("{url} has an unbracketed IPv6 host");
+                  return Err(invalid(format!("{url} has an unbracketed IPv6 host")));
                }
                (host, port.parse::<u16>().context("the URL's port")?)
             },
@@ -448,189 +618,182 @@ impl<'url> Target<'url> {
          }
       };
       if host.is_empty() {
-         misstep::bail!("{url} has no host");
+         return Err(invalid(format!("{url} has no host")));
       }
       Ok(Self {
          secure,
          host,
          port,
          path,
+         url,
       })
    }
 }
 
-/// GETs `url`, or the byte `range` of it, handing the body and total size to
-/// `sink`. Each send, response and read can take `limit`, so a transfer that
-/// keeps receiving data has no whole-file deadline. A range returns the whole
-/// file's size.
-#[expect(clippy::too_many_lines, reason = "one WinHTTP request, opened to closed")]
-fn get(
-   url: &str,
-   limit: Duration,
-   cancel: Option<&AtomicBool>,
-   cap: usize,
-   range: Option<(u64, u64)>,
-   mut sink: impl FnMut(&[u8], Option<u64>) -> misstep::Result<()>,
-) -> misstep::Result<Option<u64>> {
-   let target = Target::parse(url)?;
-   let agent = wide("Sunbird");
-   // SAFETY: `agent` is NUL-terminated.
-   let session = Handle::new(
-      unsafe {
-         WinHttpOpen(
-            agent.as_ptr(),
-            ACCESS_TYPE_AUTOMATIC_PROXY,
-            ptr::null(),
-            ptr::null(),
-            FLAG_ASYNC,
-         )
-      },
-      "WinHttpOpen",
-   )?;
-   // SAFETY: a live session and a callback with the documented signature.
-   if unsafe { WinHttpSetStatusCallback(session.0, Some(on_status), CALLBACK_ALL_NOTIFICATIONS, 0) }
-      == usize::MAX
-   {
-      misstep::bail!("WinHttpSetStatusCallback: {}", last_error());
+impl Client {
+   fn get(
+      &mut self,
+      url: &str,
+      cancel: Option<&AtomicBool>,
+      cap: usize,
+      range: Option<(u64, u64)>,
+      sink: impl FnMut(&[u8], Option<u64>) -> misstep::Result<()>,
+   ) -> misstep::Result<Option<u64>> {
+      let target = Target::parse(url)?;
+      let key = (target.host.to_ascii_lowercase(), target.port);
+      if !self.connects.contains_key(&key) {
+         let host = wide(target.host);
+         // SAFETY: a live session and a NUL-terminated host.
+         let raw = unsafe { WinHttpConnect(self.session.0, host.as_ptr(), target.port, 0) };
+         let handle = Handle::new(raw, "WinHttpConnect")?;
+         self.connects.insert(key.clone(), handle);
+      }
+      let connect = self.connects[&key].0;
+      let result = self.request(connect, &target, cancel, cap, range, sink);
+      if result.is_err() {
+         self.connects.remove(&key);
+      }
+      result
    }
-   // SAFETY: a live session.
-   let timeout_ms = i32::try_from(limit.as_millis()).unwrap_or(i32::MAX);
-   check(
-      unsafe { WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms) },
-      "WinHttpSetTimeouts",
-   )?;
-   let fast_fallback = 1u32;
-   // Older Windows rejects the option, so the result is ignored.
-   // SAFETY: a live session and a 4-byte BOOL.
-   unsafe {
-      WinHttpSetOption(
-         session.0,
-         OPTION_IPV6_FAST_FALLBACK,
-         (&raw const fast_fallback).cast(),
-         4,
-      );
-   }
-   let host = wide(target.host);
-   // SAFETY: a live session and a NUL-terminated host.
-   let connect = Handle::new(
-      unsafe { WinHttpConnect(session.0, host.as_ptr(), target.port, 0) },
-      "WinHttpConnect",
-   )?;
-   let (verb, path) = (wide("GET"), wide(target.path));
-   // SAFETY: a live connection and NUL-terminated strings.
-   let raw_request = unsafe {
-      WinHttpOpenRequest(
-         connect.0,
-         verb.as_ptr(),
-         path.as_ptr(),
-         ptr::null(),
-         ptr::null(),
-         ptr::null(),
-         if target.secure { FLAG_SECURE } else { 0 },
-      )
-   };
-   if raw_request.is_null() {
-      misstep::bail!("WinHttpOpenRequest: {}", last_error());
-   }
-   let state = Arc::new(CallbackState::new());
-   // SAFETY: `context` belongs to the callbacks and is released at
-   // HANDLE_CLOSING; `get` keeps its own reference through `guard`.
-   let context = Arc::into_raw(Arc::clone(&state)) as usize;
-   let guard = AsyncGuard {
-      request: raw_request,
-      state,
-   };
-   // Completion callbacks use the handle's context value, so set it on the
-   // request as well as passing it to WinHttpSendRequest.
-   // SAFETY: a live request and a buffer holding one DWORD_PTR.
-   let context_set = unsafe {
-      WinHttpSetOption(
-         guard.request,
-         OPTION_CONTEXT_VALUE,
-         (&raw const context).cast(),
-         u32::try_from(size_of::<usize>()).unwrap_or(u32::MAX),
-      )
-   };
-   if context_set == 0 {
-      // WinHTTP did not accept the context, so no HANDLE_CLOSING callback
-      // owns this reference. Reclaim it before the guard closes the request.
-      // SAFETY: this is the raw Arc reference created immediately above; it
-      // has not been transferred to WinHTTP because setting the option failed.
-      unsafe { drop(Arc::from_raw(context as *const CallbackState)) };
-      misstep::bail!("WinHttpSetOption: {}", last_error());
-   }
-   // SAFETY: a live request and a callback with the documented signature.
-   if unsafe {
-      WinHttpSetStatusCallback(guard.request, Some(on_status), CALLBACK_ALL_NOTIFICATIONS, 0)
-   } == usize::MAX
-   {
-      misstep::bail!("WinHttpSetStatusCallback: {}", last_error());
-   }
-   let headers = range.map(|(from, to)| wide(&format!("Range: bytes={from}-{to}")));
-   // SAFETY: a live request, no body, headers NUL-terminated (a length of -1
-   // says so) or none, and a live callback context.
-   check(
-      unsafe {
-         WinHttpSendRequest(
-            guard.request,
-            headers.as_ref().map_or(ptr::null(), Vec::as_ptr),
-            if headers.is_some() { u32::MAX } else { 0 },
-            ptr::null(),
-            0,
-            0,
-            context,
-         )
-      },
-      "WinHttpSendRequest",
-   )?;
-   guard.state.wait(
-      CALLBACK_SEND_COMPLETE,
-      limit,
-      cancel,
-      url,
-      "WinHttpSendRequest",
-   )?;
-   // SAFETY: the request was sent.
-   check(
-      unsafe { WinHttpReceiveResponse(guard.request, ptr::null_mut()) },
-      "WinHttpReceiveResponse",
-   )?;
-   guard.state.wait(
-      CALLBACK_HEADERS_AVAILABLE,
-      limit,
-      cancel,
-      url,
-      "WinHttpReceiveResponse",
-   )?;
 
-   let mut status = 0u32;
-   let mut len = 4u32;
-   // SAFETY: `status` holds the `len` bytes the numeric query writes.
-   check(
-      unsafe {
-         WinHttpQueryHeaders(
-            guard.request,
-            QUERY_STATUS_CODE_NUMBER,
+   #[expect(clippy::too_many_lines, reason = "one WinHTTP request, opened to closed")]
+   fn request(
+      &self,
+      connect: *mut c_void,
+      target: &Target<'_>,
+      cancel: Option<&AtomicBool>,
+      cap: usize,
+      range: Option<(u64, u64)>,
+      mut sink: impl FnMut(&[u8], Option<u64>) -> misstep::Result<()>,
+   ) -> misstep::Result<Option<u64>> {
+      let url = target.url;
+      let limit = self.limit;
+      let (verb, path) = (wide("GET"), wide(target.path));
+      // SAFETY: a live connection and NUL-terminated strings.
+      let raw_request = unsafe {
+         WinHttpOpenRequest(
+            connect,
+            verb.as_ptr(),
+            path.as_ptr(),
             ptr::null(),
-            (&raw mut status).cast(),
-            &raw mut len,
-            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            if target.secure { FLAG_SECURE } else { 0 },
          )
-      },
-      "WinHttpQueryHeaders",
-   )?;
-   // A server that ignores the range answers 200 with the whole file.
-   if (range.is_some() && status != 206) || !(200..300).contains(&status) {
-      misstep::bail!("{url}: HTTP {status}");
-   }
-   let size = if let Some((from, _)) = range {
-      let name = wide("Content-Range");
-      let mut text = [0u16; 128];
-      let mut len = u32::try_from(size_of_val(&text)).unwrap_or(0);
-      // SAFETY: `name` is NUL-terminated and `text` holds the `len` bytes the
-      // query may write.
+      };
+      if raw_request.is_null() {
+         return Err(transport(format!(
+            "WinHttpOpenRequest: {}",
+            last_error()
+         )));
+      }
+      let state = Arc::new(CallbackState::new());
+      // SAFETY: `context` belongs to the callbacks and is released at
+      // HANDLE_CLOSING; `request` keeps its own reference through `guard`.
+      let context = Arc::into_raw(Arc::clone(&state)) as usize;
+      let guard = AsyncGuard {
+         request: raw_request,
+         state,
+      };
+      // Completion callbacks use the handle's context value, so set it on the
+      // request as well as passing it to WinHttpSendRequest.
+      // SAFETY: a live request and a buffer holding one DWORD_PTR.
+      let context_set = unsafe {
+         WinHttpSetOption(
+            guard.request,
+            OPTION_CONTEXT_VALUE,
+            (&raw const context).cast(),
+            u32::try_from(size_of::<usize>()).unwrap_or(u32::MAX),
+         )
+      };
+      if context_set == 0 {
+         // WinHTTP did not accept the context, so no HANDLE_CLOSING callback
+         // owns this reference. Reclaim it before the guard closes the request.
+         // SAFETY: this is the raw Arc reference created immediately above; it
+         // has not been transferred to WinHTTP because setting the option failed.
+         unsafe { drop(Arc::from_raw(context as *const CallbackState)) };
+         return Err(transport(format!(
+            "WinHttpSetOption: {}",
+            last_error()
+         )));
+      }
+      // SAFETY: a live request and a callback with the documented signature.
+      if unsafe {
+         WinHttpSetStatusCallback(guard.request, Some(on_status), CALLBACK_ALL_NOTIFICATIONS, 0)
+      } == usize::MAX
+      {
+         return Err(transport(format!(
+            "WinHttpSetStatusCallback: {}",
+            last_error()
+         )));
+      }
+      let headers = range.map(|(from, to)| wide(&format!("Range: bytes={from}-{to}")));
+      // SAFETY: a live request, no body, headers NUL-terminated (a length of -1
+      // says so) or none, and a live callback context.
       check(
          unsafe {
+            WinHttpSendRequest(
+               guard.request,
+               headers.as_ref().map_or(ptr::null(), Vec::as_ptr),
+               if headers.is_some() { u32::MAX } else { 0 },
+               ptr::null(),
+               0,
+               0,
+               context,
+            )
+         },
+         "WinHttpSendRequest",
+      )?;
+      guard.state.wait(
+         CALLBACK_SEND_COMPLETE,
+         limit,
+         cancel,
+         url,
+         "WinHttpSendRequest",
+      )?;
+      // SAFETY: the request was sent.
+      check(
+         unsafe { WinHttpReceiveResponse(guard.request, ptr::null_mut()) },
+         "WinHttpReceiveResponse",
+      )?;
+      guard.state.wait(
+         CALLBACK_HEADERS_AVAILABLE,
+         limit,
+         cancel,
+         url,
+         "WinHttpReceiveResponse",
+      )?;
+
+      let mut status = 0u32;
+      let mut len = 4u32;
+      // SAFETY: `status` holds the `len` bytes the numeric query writes.
+      check(
+         unsafe {
+            WinHttpQueryHeaders(
+               guard.request,
+               QUERY_STATUS_CODE_NUMBER,
+               ptr::null(),
+               (&raw mut status).cast(),
+               &raw mut len,
+               ptr::null_mut(),
+            )
+         },
+         "WinHttpQueryHeaders",
+      )?;
+      // A server that ignores the range answers 200 with the whole file.
+      if (range.is_some() && status != 206) || !(200..300).contains(&status) {
+         return Err(misstep::Report::new(StatusError {
+            url: url.to_owned(),
+            status,
+         }));
+      }
+      let size = if let Some((from, _)) = range {
+         let name = wide("Content-Range");
+         let mut text = [0u16; 128];
+         let mut len = u32::try_from(size_of_val(&text)).unwrap_or(0);
+         // SAFETY: `name` is NUL-terminated and `text` holds the `len` bytes the
+         // query may write.
+         let found = unsafe {
             WinHttpQueryHeaders(
                guard.request,
                QUERY_CUSTOM,
@@ -639,70 +802,74 @@ fn get(
                &raw mut len,
                ptr::null_mut(),
             )
-         },
-         "WinHttpQueryHeaders",
-      )?;
-      let text = String::from_utf16_lossy(&text[..len as usize / 2]);
-      Some(range_size(&text, from).with_context(|| format!("{url}: Content-Range {text}"))?)
-   } else {
-      let mut content_length = 0u32;
-      let mut len = 4u32;
-      // SAFETY: `content_length` holds the `len` bytes the numeric query writes.
-      let found = unsafe {
-         WinHttpQueryHeaders(
-            guard.request,
-            QUERY_CONTENT_LENGTH_NUMBER,
-            ptr::null(),
-            (&raw mut content_length).cast(),
-            &raw mut len,
-            ptr::null_mut(),
-         )
-      };
-      (found != 0).then_some(u64::from(content_length))
-   };
-
-   sink(&[], size)?;
-   let mut total = 0usize;
-   loop {
-      let state = guard.state.as_ref();
-      // SAFETY: the boxed buffer lives in `state` until `guard` drops.
-      let buffer = unsafe { (*state.buffer.get()).as_mut_ptr() };
-      // SAFETY: a live request with a buffer that outlives the read. An async
-      // read reports its length through READ_COMPLETE, not an out parameter.
-      check(
-         unsafe {
-            WinHttpReadData(
+         };
+         if found == 0 {
+            return Err(invalid(format!("{url} sent no Content-Range")));
+         }
+         let text = String::from_utf16_lossy(&text[..len as usize / 2]);
+         Some(range_size(&text, from).ok_or_else(|| {
+            invalid(format!("{url}: Content-Range {text}"))
+         })?)
+      } else {
+         let mut content_length = 0u32;
+         let mut len = 4u32;
+         // SAFETY: `content_length` holds the `len` bytes the numeric query writes.
+         let found = unsafe {
+            WinHttpQueryHeaders(
                guard.request,
-               buffer.cast(),
-               u32::try_from(READ_CHUNK).unwrap_or(u32::MAX),
+               QUERY_CONTENT_LENGTH_NUMBER,
+               ptr::null(),
+               (&raw mut content_length).cast(),
+               &raw mut len,
                ptr::null_mut(),
             )
-         },
-         "WinHttpReadData",
-      )?;
-      state.wait(
-         CALLBACK_READ_COMPLETE,
-         limit,
-         cancel,
-         url,
-         "WinHttpReadData",
-      )?;
-      let read = state
-         .inner
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .read;
-      // SAFETY: WinHTTP wrote `read` bytes into `buffer` before publishing
-      // READ_COMPLETE, which `wait` synchronized with.
-      let chunk = unsafe { slice::from_raw_parts(buffer, read) };
-      if read == 0 {
-         return Ok(size);
+         };
+         (found != 0).then_some(u64::from(content_length))
+      };
+
+      sink(&[], size)?;
+      let mut total = 0usize;
+      loop {
+         let state = guard.state.as_ref();
+         // SAFETY: the boxed buffer lives in `state` until `guard` drops.
+         let buffer = unsafe { (*state.buffer.get()).as_mut_ptr() };
+         // SAFETY: a live request with a buffer that outlives the read. An async
+         // read reports its length through READ_COMPLETE, not an out parameter.
+         check(
+            unsafe {
+               WinHttpReadData(
+                  guard.request,
+                  buffer.cast(),
+                  u32::try_from(READ_CHUNK).unwrap_or(u32::MAX),
+                  ptr::null_mut(),
+               )
+            },
+            "WinHttpReadData",
+         )?;
+         state.wait(
+            CALLBACK_READ_COMPLETE,
+            limit,
+            cancel,
+            url,
+            "WinHttpReadData",
+         )?;
+         let read = state
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read;
+         // SAFETY: WinHTTP wrote `read` bytes into `buffer` before publishing
+         // READ_COMPLETE, which `wait` synchronized with.
+         let chunk = unsafe { slice::from_raw_parts(buffer, read) };
+         if read == 0 {
+            return Ok(size);
+         }
+         total = total.saturating_add(read);
+         if total > cap {
+            return Err(invalid(format!("{url} is larger than {cap} bytes")));
+         }
+         sink(chunk, size)?;
       }
-      total = total.saturating_add(read);
-      if total > cap {
-         misstep::bail!("{url} is larger than {cap} bytes");
-      }
-      sink(chunk, size)?;
    }
 }
 
@@ -727,6 +894,7 @@ mod tests {
    };
 
    use super::{
+      Client,
       Target,
       range_size,
    };
@@ -859,6 +1027,36 @@ mod tests {
       assert_eq!(range_size("bytes 1-2/3", 0), None);
       assert_eq!(range_size("bytes 0-2/*", 0), None);
       assert_eq!(range_size("bytes */3", 0), None);
+   }
+
+   #[test]
+   fn a_range_without_content_range_is_not_retryable() {
+      let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+      let url = format!("http://{}/phoenix.dll", listener.local_addr().unwrap());
+      let server = thread::spawn(move || {
+         let (mut stream, _) = listener.accept().unwrap();
+         let mut head = Vec::new();
+         let mut buf = [0u8; 1024];
+         while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buf).unwrap();
+            assert!(read > 0);
+            head.extend_from_slice(&buf[..read]);
+         }
+         stream
+            .write_all(
+               b"HTTP/1.1 206 Partial Content\r\n\
+                 Content-Length: 4\r\n\
+                 Connection: close\r\n\r\n\
+                 abcd",
+            )
+            .unwrap();
+      });
+      let mut client = Client::new(Duration::from_secs(5)).unwrap();
+      let cancel = AtomicBool::new(false);
+      let err = client.range(&url, 0, 3, &cancel, |_, _| Ok(())).unwrap_err();
+      assert!(!crate::http::retryable(&err));
+      assert!(err.to_string().contains("sent no Content-Range"));
+      server.join().unwrap();
    }
 
    #[test]

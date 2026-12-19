@@ -12,6 +12,7 @@
 //! together.
 
 use std::{
+   collections::BTreeMap,
    fs::{
       self,
       File,
@@ -25,12 +26,17 @@ use std::{
       PathBuf,
    },
    sync::{
+      Arc,
       Mutex,
       MutexGuard,
       PoisonError,
       atomic::{
          AtomicBool,
          Ordering,
+      },
+      mpsc::{
+         RecvTimeoutError,
+         sync_channel,
       },
    },
    thread,
@@ -923,42 +929,161 @@ fn stage(distro: &Distro) -> Result<(), String> {
    staged
 }
 
+const fn retryable(err: &fetch::FetchError) -> bool {
+   matches!(
+      err,
+      fetch::FetchError::Platform { .. }
+         | fetch::FetchError::Status {
+            status: 408 | 429 | 500..=599,
+            ..
+         }
+   )
+}
+
+fn wait_cancel(wait: Duration, stop: &AtomicBool) -> bool {
+   let until = Instant::now() + wait;
+   loop {
+      if stop.load(Ordering::Relaxed) || CANCEL.load(Ordering::Relaxed) {
+         return false;
+      }
+      let left = until.saturating_duration_since(Instant::now());
+      if left.is_zero() {
+         return true;
+      }
+      thread::sleep(left.min(Duration::from_millis(100)));
+   }
+}
+
 /// Downloads the package to `to` in ranges, each within one response's
 /// limit, and checks it against the expected hash when one is known.
+#[expect(clippy::too_many_lines, reason = "one package download with workers")]
 fn fetch_package(distro: &Distro, to: &Path) -> Result<(), String> {
+   const WORKERS: usize = 4;
+   const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+   let ranges = usize::try_from(distro.size.div_ceil(CHUNK))
+      .map_err(|_| "Discord's package has too many chunks".to_owned())?;
+   let workers = WORKERS.min(ranges);
+   let stop = AtomicBool::new(false);
    let mut file = BufWriter::new(File::create(to).map_err(|err| err.to_string())?);
    let mut hash = Sha256::new();
-   let mut done = 0;
    let started = Instant::now();
-   while done < distro.size {
-      if CANCEL.load(Ordering::Relaxed) {
-         return Err("canceled".to_owned());
+   let result = thread::scope(|scope| {
+      let (job_tx, job_rx) = sync_channel::<usize>(workers);
+      let job_rx = Arc::new(Mutex::new(job_rx));
+      let (tx, rx) = sync_channel(workers);
+      for _ in 0..workers {
+         let tx = tx.clone();
+         let job_rx = Arc::clone(&job_rx);
+         let stop = &stop;
+         scope.spawn(move || {
+            loop {
+               let job = job_rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
+               let Ok(index) = job else { return };
+               if stop.load(Ordering::Relaxed) || CANCEL.load(Ordering::Relaxed) {
+                  return;
+               }
+               let start = index as u64 * CHUNK;
+               let end = (start + CHUNK).min(distro.size) - 1;
+               let expected = end - start + 1;
+               let range = format!("bytes={start}-{end}");
+               let mut tries = 1..=RETRIES;
+               let chunk = loop {
+                  if stop.load(Ordering::Relaxed) || CANCEL.load(Ordering::Relaxed) {
+                     return;
+                  }
+                  match fetch::get_with(
+                     &distro.url,
+                     vec![("Range".to_owned(), range.clone())],
+                  ) {
+                     Err(err) if retryable(&err) && tries.next().is_some() => {
+                        log::warn!("discord update: at {start}: {err}, retrying");
+                        if !wait_cancel(RETRY_WAIT, stop) {
+                           return;
+                        }
+                     },
+                     result => break result,
+                  }
+               };
+               let chunk = chunk
+                  .map_err(|err| format!("Discord's package didn't download: {err}"))
+                  .and_then(|chunk| {
+                     if chunk.len() as u64 == expected {
+                        Ok((index, chunk))
+                     } else {
+                        Err(format!(
+                           "Discord's server sent {} bytes at {start}",
+                           chunk.len()
+                        ))
+                     }
+                  });
+               if chunk.is_err() {
+                  stop.store(true, Ordering::Relaxed);
+               }
+               if tx.send(chunk).is_err() || stop.load(Ordering::Relaxed) {
+                  break;
+               }
+            }
+         });
       }
-      let range = format!("bytes={done}-{}", (done + CHUNK).min(distro.size) - 1);
-      let mut tries = 1..=RETRIES;
-      let chunk = loop {
-         match fetch::get_with(&distro.url, vec![("Range".to_owned(), range.clone())]) {
-            Err(fetch::FetchError::Platform { message, .. }) if tries.next().is_some() => {
-               log::warn!("discord update: at {done}: {message}, retrying");
-               thread::sleep(RETRY_WAIT);
-            },
-            result => break result,
+      drop(tx);
+      let mut next = 0usize;
+      let mut pending = BTreeMap::new();
+      let mut next_write = 0usize;
+      let mut done = 0u64;
+      let mut last = started;
+      let outcome = 'download: loop {
+         if next_write == ranges {
+            break Ok(done);
          }
-      }
-      .map_err(|err| format!("Discord's package didn't download: {err}"))?;
-      let len = chunk.len() as u64;
-      if len == 0 || done + len > distro.size {
-         return Err(format!("Discord's server sent {len} bytes at {done}"));
-      }
-      hash.update(&chunk);
-      file.write_all(&chunk).map_err(|err| err.to_string())?;
-      done += len;
-      set(State::Downloading {
-         distro: distro.clone(),
-         done,
-         started,
-      });
-   }
+         if CANCEL.load(Ordering::Relaxed) {
+            stop.store(true, Ordering::Relaxed);
+            break Err("canceled".to_owned());
+         }
+         while next - next_write < WORKERS && next < ranges {
+            if job_tx.send(next).is_err() {
+               break;
+            }
+            next += 1;
+         }
+         match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Ok((index, chunk))) => {
+               pending.insert(index, chunk);
+               while let Some(chunk) = pending.remove(&next_write) {
+                  hash.update(&chunk);
+                  if let Err(err) = file.write_all(&chunk) {
+                     stop.store(true, Ordering::Relaxed);
+                     break 'download Err(err.to_string());
+                  }
+                  done += chunk.len() as u64;
+                  next_write += 1;
+                  if last.elapsed() >= PROGRESS_EVERY {
+                     set(State::Downloading {
+                        distro:  distro.clone(),
+                        done,
+                        started,
+                     });
+                     last = Instant::now();
+                  }
+               }
+            },
+            Ok(Err(err)) => {
+               stop.store(true, Ordering::Relaxed);
+               break Err(err);
+            },
+            Err(RecvTimeoutError::Timeout) => {},
+            Err(RecvTimeoutError::Disconnected) => {
+               break Err(if CANCEL.load(Ordering::Relaxed) {
+                  "canceled".to_owned()
+               } else {
+                  "Discord's package download stopped".to_owned()
+               });
+            },
+         }
+      };
+      stop.store(true, Ordering::Relaxed);
+      outcome
+   });
+   result?;
    file.flush().map_err(|err| err.to_string())?;
    if let Some(expected) = &distro.sha256
       && !hex(&hash.finalize()).eq_ignore_ascii_case(expected)
@@ -1133,5 +1258,27 @@ mod tests {
       assert!(parse_custom_manifest("canary ../2.0.1", &known).is_err());
       assert!(parse_custom_manifest("beta 2.0.1", &known).is_err());
       assert!(parse_custom_manifest("", &known).is_err());
+   }
+
+   #[test]
+   fn retries_only_transient_errors() {
+      let url = "https://example.invalid/package".to_owned();
+      assert!(retryable(&fetch::FetchError::Platform {
+         url:     url.clone(),
+         message: "connection reset".to_owned(),
+      }));
+      for status in [408, 429, 500, 503, 599] {
+         assert!(retryable(&fetch::FetchError::Status {
+            url: url.clone(),
+            status,
+         }));
+      }
+      for status in [400, 403, 404, 416] {
+         assert!(!retryable(&fetch::FetchError::Status {
+            url: url.clone(),
+            status,
+         }));
+      }
+      assert!(!retryable(&fetch::FetchError::TooLarge { url }));
    }
 }

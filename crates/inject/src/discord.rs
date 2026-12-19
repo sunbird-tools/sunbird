@@ -323,6 +323,12 @@ fn newest_staged(dir: &Path) -> Option<(Vec<u32>, PathBuf)> {
       .max_by(|a, b| a.0.cmp(&b.0))
 }
 
+/// Whether a developer-picked `manual` build is staged to swap in. Such a
+/// build is an explicit choice, so the automatic loader gate does not hold it.
+pub fn manual_staged(home: &Path) -> bool {
+   home.join("discord").join(MANUAL).is_dir()
+}
+
 /// The Discord build this start runs once [`apply`] is done: a newer staged
 /// build, else the installed one. `None` for a developer-picked `manual`
 /// build, or when neither version reads, which the newest loader gets.
@@ -535,6 +541,12 @@ mod tests {
       assert_eq!(crate::channel::root(&new), Some(canary.as_path()));
       assert_eq!(saved_path(&new), canary);
       assert_eq!(data_dir(&local, &new), canary.join("phoenix"));
+      let first = canary.join("phoenix-2.0.101652");
+      fs::create_dir_all(&first).unwrap();
+      assert_eq!(
+         data_dir(&local, &first),
+         local.join("DiscordCanary-PhoenixData")
+      );
       let moved = local.join("DiscordCanary-PhoenixData");
       fs::create_dir_all(&moved).unwrap();
       assert_eq!(data_dir(&local, &new), moved);
