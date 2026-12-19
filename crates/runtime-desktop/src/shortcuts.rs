@@ -539,9 +539,11 @@ pub mod linux {
       use super::{
          CStr,
          Dispatcher,
+         MODIFIERS,
          Mutex,
          MutexGuard,
          OnceLock,
+         Ordering,
          PoisonError,
          c_int,
          c_void,
@@ -807,6 +809,11 @@ pub mod linux {
                let Ok(ty @ BUTTON_PRESS..=FOCUS_OUT) = u8::try_from(ty) else {
                   return;
                };
+               // XI2 button and motion events share a 12-word tail. XCB inserts
+               // full_sequence before it, putting mods.effective at byte 76.
+               if ty <= MOTION && read_u32(4) >= 12 {
+                  MODIFIERS.store(read_u32(76), Ordering::Relaxed);
+               }
                let x = i16::try_from(read_u32(44).cast_signed() >> 16).map_or(0.0, f32::from);
                let y = i16::try_from(read_u32(48).cast_signed() >> 16).map_or(0.0, f32::from);
                let detail = if matches!(ty, FOCUS_IN | FOCUS_OUT) {
@@ -842,6 +849,28 @@ pub mod linux {
             },
             _ => {},
          }
+      }
+   }
+
+   #[test]
+   fn xi2_click_modifiers() {
+      // An xcb_input_button_press_event_t includes XCB's extra full_sequence
+      // word.
+      let mut event = [0_u8; 84];
+      event[0] = 35;
+      event[4..8].copy_from_slice(&12_u32.to_ne_bytes());
+      event[8..10].copy_from_slice(&4_u16.to_ne_bytes());
+      event[16..20].copy_from_slice(&1_u32.to_ne_bytes());
+      for (mask, ctrl, shift) in [
+         (CONTROL, true, false),
+         (SHIFT, false, true),
+         (0, false, false),
+      ] {
+         event[76..80].copy_from_slice(&mask.to_ne_bytes());
+         // SAFETY: the buffer holds the full event described by its length.
+         unsafe { input::x11_event(event.as_ptr()) };
+         let held = tap_modifiers();
+         assert_eq!((held.ctrl, held.shift), (ctrl, shift));
       }
    }
 }
