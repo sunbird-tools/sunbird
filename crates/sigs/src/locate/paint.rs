@@ -48,6 +48,9 @@ pub struct Paints {
    /// them, on the stack.
    pub subject: [usize; 4],
    pub shape:   QuadShape,
+   /// Where `Window` keeps the pointer of its stack of content masks, the
+   /// bounds in pixels that clip what is painted. Its length comes after it.
+   pub clips:   Option<usize>,
 }
 
 /// Where `gpui::PaintQuad`, laid out as the compiler chose, keeps what
@@ -173,6 +176,7 @@ pub fn paints(ix: &Index<'_>) -> Found<Paints> {
       quad: quad.start,
       subject,
       shape,
+      clips: only(clips(ix, &quad), "window content masks").ok(),
    })
 }
 
@@ -231,6 +235,57 @@ pub fn picture(ix: &Index<'_>, image: usize) -> Found<Picture> {
       bounds,
       image: crate::one("paint_image's picture", &pictures)?,
    })
+}
+
+/// Where `quad`, `paint_quad`, reads the last bounds of a `Vec` of the
+/// window's: it loads the pointer and the length beside it, then reaches back
+/// for the bounds' size, 8 bytes. The opacities it reads the same way are 4
+/// each.
+fn clips(ix: &Index<'_>, quad: &Func<'_>) -> Vec<usize> {
+   const NEAR: usize = 10;
+   let steps = quad.steps();
+   let mut words = Vec::<(usize, bool)>::new();
+   let Some(window) = ix.isa.arg(0) else {
+      return Vec::new();
+   };
+   let mut next = 0;
+   flow::follow(ix.isa, &steps, window, |step, holds| {
+      next += 1;
+      let (base, offset, more) = match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } => (base, offset, 0),
+         Op::LoadPair {
+            base,
+            offset,
+            size: 8,
+            ..
+         } => (base, offset, 8),
+         _ => return,
+      };
+      let Some(at) = usize::try_from(offset).ok().filter(|_| holds(base)) else {
+         return;
+      };
+      let sized = steps[next..]
+         .iter()
+         .take(NEAR)
+         .any(|step| matches!(step.op, Op::Offset { offset: -8, .. }));
+      words.push((at, sized));
+      if more != 0 {
+         words.push((at + more, sized));
+      }
+   });
+   let mut found = words
+      .iter()
+      .filter(|&&(at, sized)| sized && words.iter().any(|&(len, _)| len == at + 8))
+      .map(|&(at, _)| at)
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   found
 }
 
 /// The pointer a rule changes in a paint function: the one argument through

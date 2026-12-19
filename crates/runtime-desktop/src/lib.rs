@@ -82,6 +82,7 @@ mod os;
 mod pending_delete;
 #[cfg(x86_desktop)]
 mod profiles;
+mod rail_row;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod read_state;
@@ -1249,6 +1250,7 @@ impl Platform for Desktop {
          Tweak::FavoriteMedia => Hold::FavoriteMedia,
          Tweak::CollapseChannels => Hold::CollapsedChannels,
          Tweak::FolderColumn => Hold::FolderColumn,
+         Tweak::HorizontalServers(look) => Hold::HorizontalServers(look),
          Tweak::ExpandProfileRoles => Hold::ExpandRoles,
          Tweak::StayAfterForward => Hold::StayAfterForward,
          Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,

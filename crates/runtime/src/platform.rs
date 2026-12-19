@@ -155,6 +155,8 @@ pub enum Tweak {
    CollapseChannels,
    /// Open server folders show in a column beside the server rail.
    FolderColumn,
+   /// The server rail runs across the window.
+   HorizontalServers(RowLook),
    /// Keeps the profile popout's role list drawn whole.
    ExpandProfileRoles,
    StayAfterForward,
@@ -209,6 +211,50 @@ pub enum FolderAct {
    ForceOpen,
 }
 
+/// How the server rail of [`Tweak::HorizontalServers`] runs across the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RowLook {
+   /// Along the window's bottom edge instead of its top one.
+   pub bottom:  bool,
+   pub align:   RowAlign,
+   /// Home comes first from the right.
+   pub reverse: bool,
+}
+
+/// Where the servers of a row sit that they do not fill.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RowAlign {
+   /// Where the row begins: its left end, or its right one when reversed.
+   #[default]
+   Start,
+   Center,
+   End,
+}
+
+/// What follows `horizontal-servers`, like `:bottom:center:reverse`.
+impl FromStr for RowLook {
+   type Err = ();
+
+   fn from_str(options: &str) -> Result<Self, ()> {
+      let mut look = Self::default();
+      if options.is_empty() {
+         return Ok(look);
+      }
+      for option in options.strip_prefix(':').ok_or(())?.split(':') {
+         match option {
+            "bottom" => look.bottom = true,
+            "center" => look.align = RowAlign::Center,
+            "end" => look.align = RowAlign::End,
+            "reverse" => look.reverse = true,
+            _ => return Err(()),
+         }
+      }
+      Ok(look)
+   }
+}
+
+/// The name of [`Tweak::HorizontalServers`] before its [`RowLook`].
+const HORIZONTAL_SERVERS: &str = "horizontal-servers";
 /// The name of [`Tweak::QuickReactions`] before its count, like
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
@@ -250,6 +296,9 @@ impl FromStr for Tweak {
          "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
          "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
          _ => {
+            if let Some(look) = name.strip_prefix(HORIZONTAL_SERVERS) {
+               return look.parse().map(Self::HorizontalServers);
+            }
             if let Some(options) = name.strip_prefix("stream-codecs:") {
                return options.parse().map(Self::StreamCodecs);
             }

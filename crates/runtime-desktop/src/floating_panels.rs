@@ -378,7 +378,7 @@ fn clamp(at: (f32, f32), panel: &FloatingPanel) -> (f32, f32) {
 
 /// Discord's window in points: the OS's answer, or on Linux, where nothing
 /// answers it, what the panels' own stack last measured.
-fn window_size() -> Option<(f32, f32)> {
+pub fn window_size() -> Option<(f32, f32)> {
    let asked = phoenix_ui_desktop::window_size();
    #[cfg(all(target_os = "linux", x86_desktop))]
    let asked = asked.or_else(crate::window_track::size);

@@ -54,6 +54,8 @@ pub struct Spec {
 static FOUND: OnceLock<Vec<ViewEntry>> = OnceLock::new();
 static PATCHES: Mutex<Vec<Patch>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// The start and end of each segment of Discord's image.
+static SEGMENTS: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
 
 /// The views of this build, from `prepare`.
 pub fn install(ix: &crate::located::LazyIndex<'_>) {
@@ -354,12 +356,96 @@ const fn words(element: &RawAnyElement) -> [usize; 4] {
 /// # Safety
 ///
 /// `out` holds a live `AnyElement`.
-unsafe fn root_div(out: *const RawAnyElement) -> Option<*mut u8> {
+pub unsafe fn root_div(out: *const RawAnyElement) -> Option<*mut u8> {
    let (vtable, offset) = div_shape()?;
    // SAFETY: the caller's guarantee.
    let [_, data, held, _] = words(unsafe { &*out });
    (held == vtable && data != 0)
       .then(|| ptr::with_exposed_provenance_mut::<u8>(data).wrapping_add(offset))
+}
+
+/// Keeps where `image` lies, for [`marked_div`].
+pub fn know(image: &phoenix_hook::image::Image<'_>) {
+   let segments = image.segments.iter();
+   let _ = SEGMENTS.set(
+      segments
+         .map(|segment| (segment.addr, segment.addr + segment.bytes.len()))
+         .collect(),
+   );
+}
+
+/// The size of the allocation behind an element whose vtable is at `vtable`,
+/// unless that is no vtable of Discord's.
+fn allocation(vtable: usize) -> Option<usize> {
+   /// Past any element, so a word that only looks like a vtable is none.
+   const MOST: usize = 0x1_0000;
+   let inside = SEGMENTS
+      .get()?
+      .iter()
+      .any(|&(from, to)| from <= vtable && vtable.checked_add(24).is_some_and(|end| end <= to));
+   if !inside || !vtable.is_multiple_of(8) {
+      return None;
+   }
+   // SAFETY: inside the image, whose segments stay mapped. A vtable starts
+   // with the drop glue, the size and the alignment.
+   let [_, size, align] =
+      unsafe { ptr::with_exposed_provenance::<[usize; 3]>(vtable).read_unaligned() };
+   (align.is_power_of_two() && align <= 16 && size <= MOST).then_some(size)
+}
+
+/// The `Div` whose `Interactivity` box is at `interactivity`, behind the
+/// element at `element` or one it wraps: a `Stateful<Div>` is that `Div` and
+/// keeps it where a `Div` element does, and an element with a state of its own
+/// holds the `AnyElement` it draws.
+///
+/// # Safety
+///
+/// `element` is live.
+pub unsafe fn marked_div(element: &RawAnyElement, interactivity: usize) -> Option<*mut u8> {
+   if interactivity == 0 {
+      return None;
+   }
+   let (_, offset) = div_shape()?;
+   let at = offset + gpui::layout()?.div.interactivity;
+   // SAFETY: the callers below pass live elements' data, and stay within the
+   // size of its type.
+   let word = |data: usize, at: usize| unsafe {
+      ptr::with_exposed_provenance::<usize>(data + at).read_unaligned()
+   };
+   let div = |data: usize, size: usize| {
+      (data != 0 && at + 8 <= size && word(data, at) == interactivity)
+         .then(|| ptr::with_exposed_provenance_mut::<u8>(data).wrapping_add(offset))
+   };
+   let [arena, data, vtable, _] = words(element);
+   let size = allocation(vtable)?;
+   div(data, size).or_else(|| {
+      if data == 0 || arena == 0 {
+         return None;
+      }
+      // An `AnyElement` starts with the arena, and its vtable is Discord's.
+      (0..(size / 8).saturating_sub(2)).find_map(|slot| {
+         if word(data, slot * 8) != arena {
+            return None;
+         }
+         let held = allocation(word(data, slot * 8 + 16))?;
+         let inner = word(data, slot * 8 + 8);
+         // The arena hands out aligned memory, past the page no one maps.
+         (inner >= 0x1_0000 && inner.is_multiple_of(8))
+            .then(|| div(inner, held))
+            .flatten()
+      })
+   })
+}
+
+/// The `Interactivity` box of the `Div` at `div`, which moves along with it.
+///
+/// # Safety
+///
+/// `div` is a live `Div`.
+pub unsafe fn interactivity(div: *const u8) -> Option<usize> {
+   let at = gpui::layout()?.div.interactivity;
+   // SAFETY: the caller's live `Div`, at the decoded field.
+   Some(unsafe { div.add(at).cast::<usize>().read_unaligned() })
 }
 
 /// The elements of the children `SmallVec` at `children`, of two inline

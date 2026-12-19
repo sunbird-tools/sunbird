@@ -1630,7 +1630,7 @@ pub const LOCATORS: &[Locator] = &[
                hookable(ix, found.image)?,
                hookable(ix, found.svg)?,
                hookable(ix, found.quad)?,
-               (found.subject, found.shape)
+               (found.subject, found.shape, found.clips)
             ))
          })
       },
@@ -2127,6 +2127,19 @@ pub const LOCATORS: &[Locator] = &[
          let transition = rail::folder_transition(ix)?;
          let area = rail::folder_area(ix)?;
          Ok(format!("transition {transition:#x}, area {area:#x}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server list tooltips",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = rail::tooltips(ix)?;
+         Ok(found
+            .iter()
+            .map(|found| format!("{:#x} placed by {}", found.entry, found.placement))
+            .collect::<Vec<_>>()
+            .join(", "))
       },
    },
    #[cfg(desktop_locators)]
