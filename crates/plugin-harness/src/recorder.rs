@@ -892,6 +892,18 @@ impl Platform for Recorder {
       Ok(self.with(|state| state.picks.pop_front()))
    }
 
+   fn prompt(
+      &self,
+      title: &str,
+      text: Option<&str>,
+      reply: Box<dyn FnOnce(Option<String>) + Send>,
+   ) -> Result<u64, UiRefusal> {
+      record(format!("prompt {title:?} {text:?}"));
+      // Dismissed, as no test types into it yet.
+      reply(None);
+      Ok(0)
+   }
+
    fn page_control(&self, control: PageControl) -> Result<(), UiRefusal> {
       self.asked(format!("page_control {control:?}"), |host| {
          if host.desktop() {
