@@ -1058,7 +1058,12 @@ impl Plugin for PinDms {
                ingest_private_channels(state, &json, me);
                state.sync_layout();
             },
-            Hook::ReadySupplemental => ingest_private_channels(state, &json, me),
+            Hook::ReadySupplemental => {
+               // It may be another account's, so DMs already known stay.
+               let known = state.user_to_dm.clone();
+               ingest_private_channels(state, &json, me);
+               state.user_to_dm.extend(known);
+            },
             Hook::ChannelCreate | Hook::ChannelUpdate => ingest_channel_json(state, &json, me),
             Hook::ChannelDelete => {
                if let Some(ch_id) = json.get("id").and_then(|v| parse_value_id(&v)) {

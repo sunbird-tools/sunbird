@@ -139,6 +139,21 @@ scenario!(pins_dms_only_the_rest_of_the_session_names, |app| {
    assert_eq!(app.dm_list().unwrap().sections[0].channels, [dm.id()]);
 });
 
+scenario!(keeps_a_known_dm_over_another_accounts, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   let alice = app.user();
+   let mine = app.dm_with(alice);
+   app.change(Change::SignedIn);
+
+   let _theirs = app.dm_with(alice);
+   app.change(Change::Presences);
+   create_cat(app, alice, "Best Friends", None);
+
+   assert_eq!(app.dm_list().unwrap().sections[0].channels, [mine.id()]);
+});
+
 scenario!(
    collapse_survives_a_restart_and_the_layout_leaves_with_the_plugin,
    |app| {
