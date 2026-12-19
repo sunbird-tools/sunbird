@@ -124,6 +124,9 @@ pub use platform::{
    SelectEntry,
    ShortcutSpec,
    SliderMark,
+   SpotifyError,
+   SpotifyRepeat,
+   SpotifyState,
    Space,
    TapModifiers,
    TextStyle,
@@ -769,6 +772,11 @@ pub fn wasm_tab_opened(tab: u64, user: u64) {
 /// Sends a press to the wasm button or shortcut the platform holds as `id`.
 pub fn wasm_button_pressed(id: u64) {
    wasm::imports::pressed(id);
+}
+
+/// Sends an input value to the wasm control the platform holds as `id`.
+pub fn wasm_input(id: u64, value: String) {
+   wasm::imports::input(id, value);
 }
 
 /// The mount slots wasm plugin `plugin` has a button in.

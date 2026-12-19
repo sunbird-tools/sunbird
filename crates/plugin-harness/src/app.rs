@@ -30,6 +30,7 @@ use phoenix_runtime::{
    PageSpec,
    PluginState,
    Rendered,
+   SpotifyState,
    Tweak,
    arguments::Input,
    discord::{
@@ -54,6 +55,7 @@ use crate::{
       ACCOUNT,
       Host,
       RECORDER,
+      Recorder,
    },
    session::{
       Paths,
@@ -383,6 +385,13 @@ pub enum Change {
    /// The rest of the session arrives, with the presences of the friends
    /// [`User::befriend`] made.
    Presences,
+   /// Like [`Change::SignedIn`], but READY's sessions hold `activities`,
+   /// as JSON (an array of activity objects), in this device's session.
+   SessionsInReady { activities: &'static str },
+   /// The account's sessions are replaced, this device's session holding
+   /// `activities`, as JSON as above. An empty array is a session with no
+   /// activities, as when playback stops.
+   SessionsReplace { activities: &'static str },
    /// The account's settings change, as [`App::hide_game_activity`] makes
    /// them.
    Settings,
@@ -526,6 +535,9 @@ impl Change {
             streams: false,
          })
       };
+      let session = |activities: &str| {
+         format!(r#"{{"session_id":"{SESSION}","status":"online","activities":{activities}}}"#)
+      };
       let (event, data) = match self {
          Self::SignedIn => {
             let ready = Ready {
@@ -592,6 +604,18 @@ impl Change {
          Self::Blocked { user } => ("RELATIONSHIP_ADD", relationship(user, 2, false)),
          Self::Ignored { user } => ("RELATIONSHIP_ADD", relationship(user, 0, true)),
          Self::Forgiven { user } => ("RELATIONSHIP_REMOVE", relationship(user, 0, false)),
+         Self::SessionsInReady { activities } => {
+            (
+               "READY",
+               Ok(format!(
+                  r#"{{"user":{{"id":"{ACCOUNT}"}},"session_id":"{SESSION}","sessions":[{}]}}"#,
+                  session(activities)
+               )),
+            )
+         },
+         Self::SessionsReplace { activities } => {
+            ("SESSIONS_REPLACE", Ok(format!("[{}]", session(activities))))
+         },
          Self::Presences => {
             let friends = RECORDER
                .discord(|discord| discord.online_friends())
@@ -645,10 +669,23 @@ struct Caller {
 }
 
 /// What a plugin draws above the account's own panel.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
+pub struct PanelProgress {
+   pub value: f32,
+   pub start: String,
+   pub end:   String,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Panel {
-   pub title:    String,
-   pub subtitle: String,
+   pub title:          String,
+   pub subtitle:       String,
+   /// The picture URL it drew before the title, when it drew one.
+   pub image:          Option<String>,
+   pub image_expanded: bool,
+   pub progress:       Option<PanelProgress>,
+   /// Its buttons' labels, in the order it drew them.
+   pub buttons:        Vec<String>,
 }
 
 /// A gateway event Discord sends about a message.
@@ -1402,6 +1439,18 @@ impl App {
       RECORDER.web(url, status, body);
    }
 
+   /// Scripts the Spotify player state, as a linked account's player would
+   /// report it. Without one, Spotify calls refuse as they do unlinked.
+   pub fn spotify(&self, state: Option<SpotifyState>) {
+      RECORDER.spotify(state);
+   }
+
+   /// The Spotify controls the plugin asked for, in order.
+   #[must_use]
+   pub fn spotify_actions(&self) -> Vec<String> {
+      RECORDER.spotify_actions()
+   }
+
    /// Runs the plugin's slash command `name` with `typed` after it, and
    /// returns what it leaves to do. A reply is toasted.
    ///
@@ -1552,6 +1601,21 @@ impl App {
       );
    }
 
+   /// Delivers `change` when the running build has its event registered,
+   /// and reports whether it was delivered. A scenario can return early
+   /// when a pinned build does not register an optional event.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   #[must_use]
+   pub fn try_change(&self, change: Change) -> bool {
+      self
+         .session
+         .receive(&change.frame())
+         .expect("the plugin settles")
+   }
+
    /// Has `caller` start a call in `dm` that rings the account, and tells
    /// whether Discord then rings for it.
    ///
@@ -1616,8 +1680,22 @@ impl App {
    pub fn panel(&self) -> Option<Panel> {
       RECORDER.panel().map(|panel| {
          Panel {
-            title:    panel.title,
-            subtitle: panel.subtitle,
+            title:          panel.title,
+            subtitle:       panel.subtitle,
+            image:          panel.image,
+            image_expanded: panel.image_expanded,
+            progress:       panel.progress.map(|progress| {
+               PanelProgress {
+                  value: progress.value,
+                  start: progress.start,
+                  end:   progress.end,
+               }
+            }),
+            buttons:        panel
+               .buttons
+               .into_iter()
+               .map(|button| button.label)
+               .collect(),
          }
       })
    }
@@ -1632,6 +1710,71 @@ impl App {
    pub fn dm_section(&self, event: DmSectionEvent) {
       phoenix_runtime::wasm_dm_section(None, event);
       self.settle();
+   }
+
+   /// How many times the plugin has drawn or updated its user panel.
+   #[must_use]
+   pub fn panel_updates(&self) -> usize {
+      Recorder::panel_updates()
+   }
+
+   /// Presses the user panel's button `index`, counted from 0 as
+   /// [`Panel::buttons`] lists them.
+   ///
+   /// # Panics
+   ///
+   /// When no panel is drawn, it has no such button, or the plugin is still
+   /// running ten seconds later.
+   pub fn press_panel_button(&self, index: usize) {
+      let id = RECORDER.panel().expect("a panel is drawn").buttons[index].id;
+      phoenix_runtime::wasm_button_pressed(id);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Presses the user panel's image.
+   pub fn press_panel_image(&self) {
+      let id = RECORDER
+         .panel()
+         .expect("a panel is drawn")
+         .image_id
+         .expect("panel has image_id");
+      phoenix_runtime::wasm_button_pressed(id);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Presses the user panel's menu trigger.
+   pub fn press_panel_menu(&self) {
+      let id = RECORDER
+         .panel()
+         .expect("a panel is drawn")
+         .menu_id
+         .expect("panel has menu_id");
+      phoenix_runtime::wasm_button_pressed(id);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Presses the user panel's title.
+   pub fn press_panel_title(&self) {
+      let id = RECORDER
+         .panel()
+         .expect("a panel is drawn")
+         .title_id
+         .expect("panel has title_id");
+      phoenix_runtime::wasm_button_pressed(id);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Seeks the user panel's progress bar to `fraction` (clamped to `0.0..=1.0`).
+   pub fn seek_panel(&self, fraction: f32) {
+      let seek_id = RECORDER
+         .panel()
+         .expect("a panel is drawn")
+         .progress
+         .expect("panel has progress")
+         .seek_id
+         .expect("panel progress has seek_id");
+      phoenix_runtime::wasm_input(seek_id, format!("{:.4}", fraction.clamp(0.0, 1.0)));
+      self.session.wait().expect("the plugin settles");
    }
 
    /// Delivers `event` with `message` and returns the message Discord then
@@ -1921,6 +2064,28 @@ impl Page<'_> {
          .collect()
    }
 
+   /// The dialog footer's buttons, when this page is a dialog.
+   #[must_use]
+   pub fn footer_buttons(&self) -> Vec<&str> {
+      let Some(footer) = self
+         .spec
+         .dialog
+         .as_ref()
+         .and_then(|dialog| dialog.footer.as_ref())
+      else {
+         return Vec::new();
+      };
+      let mut found = Vec::new();
+      let mut rest = vec![footer];
+      while let Some(node) = rest.pop() {
+         if let PageKind::Button { label, .. } = &node.kind {
+            found.push(label.as_str());
+         }
+         rest.extend(node.children.iter().rev());
+      }
+      found
+   }
+
    fn buttons_with_keys(&self) -> Vec<(u32, &str)> {
       self
          .nodes()
@@ -1984,6 +2149,26 @@ impl Page<'_> {
          entries.iter().map(|e| e.value.as_str()).collect::<Vec<_>>()
       );
       phoenix_runtime::wasm_page_event(self.id, PageEvent::Typed(key, value.to_owned()));
+      self.app.settle();
+   }
+
+   /// Drags its slider `slider`, counted from 0 from the top, to `value`.
+   ///
+   /// # Panics
+   ///
+   /// When it has no such slider, or the plugin is still running ten seconds
+   /// later.
+   pub fn slide(&self, slider: usize, value: f64) {
+      let keys = self
+         .nodes()
+         .into_iter()
+         .filter(|node| matches!(node.kind, PageKind::Slider { .. }))
+         .map(|node| node.key)
+         .collect::<Vec<u32>>();
+      phoenix_runtime::wasm_page_event(
+         self.id,
+         PageEvent::Typed(keys[slider], value.to_string()),
+      );
       self.app.settle();
    }
 

@@ -175,6 +175,9 @@ use phoenix_runtime::{
    Platform,
    Plugin,
    ShortcutSpec,
+   SpotifyError,
+   SpotifyRepeat,
+   SpotifyState,
    Started,
    ThemeInfo,
    Tweak,
@@ -914,6 +917,42 @@ impl Platform for Desktop {
       discord::authorize(request)
    }
 
+   fn spotify_state(&self) -> Result<SpotifyState, SpotifyError> {
+      spotify::player_state()
+   }
+
+   fn spotify_play(&self) -> Result<(), SpotifyError> {
+      spotify::play()
+   }
+
+   fn spotify_pause(&self) -> Result<(), SpotifyError> {
+      spotify::pause()
+   }
+
+   fn spotify_next(&self) -> Result<(), SpotifyError> {
+      spotify::next()
+   }
+
+   fn spotify_previous(&self) -> Result<(), SpotifyError> {
+      spotify::previous()
+   }
+
+   fn spotify_seek(&self, position_ms: u64) -> Result<(), SpotifyError> {
+      spotify::seek(position_ms)
+   }
+
+   fn spotify_set_shuffle(&self, on: bool) -> Result<(), SpotifyError> {
+      spotify::set_shuffle(on)
+   }
+
+   fn spotify_set_repeat(&self, repeat: SpotifyRepeat) -> Result<(), SpotifyError> {
+      spotify::set_repeat(repeat)
+   }
+
+   fn spotify_set_volume(&self, percent: u32) -> Result<(), SpotifyError> {
+      spotify::set_volume(percent)
+   }
+
    #[cfg(any(x86_desktop, target_os = "macos"))]
    fn mark_read(&self, guilds: &[u64]) -> Result<(), DiscordError> {
       read_state::mark_read(guilds)
@@ -1094,13 +1133,18 @@ impl Platform for Desktop {
       user_panel::set(user_panel::Panel {
          id,
          image: panel.image.clone(),
+         image_expanded: panel.image_expanded,
+         image_id: panel.image_id,
+         menu_id: panel.menu_id,
          title: panel.title.clone(),
+         title_id: panel.title_id,
          subtitle: panel.subtitle.clone(),
          progress: panel.progress.as_ref().map(|progress| {
             user_panel::Progress {
-               value: progress.value,
-               start: progress.start.clone(),
-               end:   progress.end.clone(),
+               value:   progress.value,
+               start:   progress.start.clone(),
+               end:     progress.end.clone(),
+               seek_id: progress.seek_id,
             }
          }),
          buttons: panel

@@ -104,6 +104,7 @@ use crate::{
             native,
             rewrite,
             settings,
+            spotify,
             storage,
             stores,
             tweaks,
@@ -1923,6 +1924,126 @@ impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
    }
 }
 
+/// A player call's platform answer as the interface names it.
+fn spotify_error(error: crate::SpotifyError) -> spotify::SpotifyError {
+   match error {
+      crate::SpotifyError::Unavailable => spotify::SpotifyError::Unavailable,
+      crate::SpotifyError::NoDevice => spotify::SpotifyError::NoDevice,
+      crate::SpotifyError::PremiumRequired => spotify::SpotifyError::PremiumRequired,
+      crate::SpotifyError::Failed => spotify::SpotifyError::Failed,
+   }
+}
+
+/// The interface's repeat state as the platform names it.
+fn spotify_repeat(repeat: crate::SpotifyRepeat) -> spotify::RepeatState {
+   match repeat {
+      crate::SpotifyRepeat::Off => spotify::RepeatState::Off,
+      crate::SpotifyRepeat::Context => spotify::RepeatState::Context,
+      crate::SpotifyRepeat::Track => spotify::RepeatState::Track,
+   }
+}
+
+/// The platform's repeat state as the interface names it in reverse.
+fn repeat_of(repeat: spotify::RepeatState) -> crate::SpotifyRepeat {
+   match repeat {
+      spotify::RepeatState::Off => crate::SpotifyRepeat::Off,
+      spotify::RepeatState::Context => crate::SpotifyRepeat::Context,
+      spotify::RepeatState::Track => crate::SpotifyRepeat::Track,
+   }
+}
+
+impl spotify::Host for Guest {}
+
+impl<T: Send> spotify::HostWithStore<T> for HasSelf<Guest> {
+   async fn state(
+      accessor: &Accessor<T, Self>,
+   ) -> Result<spotify::PlayerState, spotify::SpotifyError> {
+      let state = off_thread(&owner(accessor), || {
+         crate::platform()
+            .ok_or(crate::SpotifyError::Unavailable)?
+            .spotify_state()
+      })
+      .await
+      .ok_or(spotify::SpotifyError::Failed)?
+      .map_err(spotify_error)?;
+      Ok(spotify::PlayerState {
+         is_playing: state.is_playing,
+         progress_ms: state.progress_ms,
+         duration_ms: state.duration_ms,
+         track_id: state.track_id,
+         item_type: state.item_type,
+         title: state.title,
+         artists: state.artists,
+         album_id: state.album_id,
+         album_name: state.album_name,
+         image_url: state.image_url,
+         shuffle: state.shuffle,
+         repeat: spotify_repeat(state.repeat),
+         volume_percent: state.volume_percent,
+         device_name: state.device_name,
+      })
+   }
+
+   async fn play(accessor: &Accessor<T, Self>) -> Result<(), spotify::SpotifyError> {
+      control(accessor, |platform| platform.spotify_play()).await
+   }
+
+   async fn pause(accessor: &Accessor<T, Self>) -> Result<(), spotify::SpotifyError> {
+      control(accessor, |platform| platform.spotify_pause()).await
+   }
+
+   async fn next(accessor: &Accessor<T, Self>) -> Result<(), spotify::SpotifyError> {
+      control(accessor, |platform| platform.spotify_next()).await
+   }
+
+   async fn previous(accessor: &Accessor<T, Self>) -> Result<(), spotify::SpotifyError> {
+      control(accessor, |platform| platform.spotify_previous()).await
+   }
+
+   async fn seek(
+      accessor: &Accessor<T, Self>,
+      position_ms: u64,
+   ) -> Result<(), spotify::SpotifyError> {
+      control(accessor, move |platform| platform.spotify_seek(position_ms)).await
+   }
+
+   async fn set_shuffle(
+      accessor: &Accessor<T, Self>,
+      on: bool,
+   ) -> Result<(), spotify::SpotifyError> {
+      control(accessor, move |platform| platform.spotify_set_shuffle(on)).await
+   }
+
+   async fn set_repeat(
+      accessor: &Accessor<T, Self>,
+      state: spotify::RepeatState,
+   ) -> Result<(), spotify::SpotifyError> {
+      let repeat = repeat_of(state);
+      control(accessor, move |platform| platform.spotify_set_repeat(repeat)).await
+   }
+
+   async fn set_volume(
+      accessor: &Accessor<T, Self>,
+      percent: u32,
+   ) -> Result<(), spotify::SpotifyError> {
+      control(accessor, move |platform| platform.spotify_set_volume(percent)).await
+   }
+}
+
+/// Runs one player control off the plugin's thread, naming its refusal.
+async fn control<T: Send>(
+   accessor: &Accessor<T, HasSelf<Guest>>,
+   run: impl FnOnce(&dyn crate::Platform) -> Result<(), crate::SpotifyError> + Send + 'static,
+) -> Result<(), spotify::SpotifyError> {
+   off_thread(&owner(accessor), move || {
+      let platform = crate::platform().ok_or(crate::SpotifyError::Unavailable)?;
+      run(&*platform)
+   })
+   .await
+   .ok_or(spotify::SpotifyError::Failed)?
+   .map_err(spotify_error)
+}
+
 impl native::Host for Guest {
    fn call(
       &mut self,
@@ -2274,11 +2395,12 @@ impl Guest {
    /// An image the plugin has no grant for is left out, and so is such an
    /// icon, so its button shows its label.
    fn panel_spec(&self, panel: ui::Panel, ids: &[PanelButtonId]) -> PanelSpec {
+      let mut rest = ids.iter().map(|button| button.id);
       let buttons = panel
          .buttons
          .into_iter()
-         .zip(ids)
-         .map(|(button, &PanelButtonId { id, .. })| {
+         .zip(rest.by_ref())
+         .map(|(button, id)| {
             let icon = button
                .icon
                .filter(|icon| icon_uri(icon).is_none_or(|uri| self.plugin.permissions.image(uri)));
@@ -2290,19 +2412,29 @@ impl Guest {
             }
          })
          .collect();
+      let image_id = panel.image_tag.and_then(|_| rest.next());
+      let menu_id = panel.menu_tag.and_then(|_| rest.next());
+      let title_id = panel.title_tag.and_then(|_| rest.next());
+      let progress = panel.progress.map(|progress| {
+         let seek_id = progress.seek_tag.and_then(|_| rest.next());
+         ProgressSpec {
+            value: progress.value.clamp(0.0, 1.0),
+            start: progress.start,
+            end:   progress.end,
+            seek_id,
+         }
+      });
       PanelSpec {
          image: panel
             .image
             .filter(|uri| self.plugin.permissions.image(uri)),
+         image_expanded: panel.image_expanded,
+         image_id,
+         menu_id,
          title: panel.title,
+         title_id,
          subtitle: panel.subtitle,
-         progress: panel.progress.map(|progress| {
-            ProgressSpec {
-               value: progress.value.clamp(0.0, 1.0),
-               start: progress.start,
-               end:   progress.end,
-            }
-         }),
+         progress,
          buttons,
       }
    }
@@ -2315,9 +2447,14 @@ impl Guest {
          return;
       };
       let (id, before) = (user_panel.id, user_panel.buttons.clone());
-      let tags = panel
-         .as_ref()
-         .map_or_default(|panel| panel.buttons.iter().map(|button| button.tag).collect::<Vec<_>>());
+      let tags = panel.as_ref().map_or_default(|panel| {
+         let mut tags: Vec<u32> = panel.buttons.iter().map(|button| button.tag).collect();
+         tags.extend(panel.image_tag);
+         tags.extend(panel.menu_tag);
+         tags.extend(panel.title_tag);
+         tags.extend(panel.progress.as_ref().and_then(|progress| progress.seek_tag));
+         tags
+      });
       let ids = button_ids(&tags, &before, next_id);
       let mut mounts = lock(&MOUNTS);
       for &PanelButtonId { tag, id: button } in &ids {
@@ -3125,6 +3262,11 @@ pub fn pressed(id: u64) {
       Some((plugin, key)) => crate::press(&plugin, &key),
       None => send_mounted(id, None, UiEvent::Press),
    }
+}
+
+/// Sends an input value to the plugin that mounted the control with platform id `id`.
+pub fn input(id: u64, value: String) {
+   send_mounted(id, None, UiEvent::Input(value));
 }
 
 /// The slots `plugin` has a button in.
