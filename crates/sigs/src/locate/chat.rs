@@ -36,7 +36,7 @@ pub struct PaneCommands {
 }
 
 /// `MessageCommand` numbers, as `chat/message_command.rs` matches them.
-const REPLY: u64 = 0;
+pub const REPLY: u8 = 0;
 const EDIT: u64 = 1;
 const DELETE: u64 = 12;
 
@@ -56,7 +56,7 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
    let (runner, shim) = command_runner(ix)?;
    let both = |via: usize| {
       Ok::<_, String>((
-         command_callback(ix, via, REPLY, b"reply")?,
+         command_callback(ix, via, u64::from(REPLY), b"reply")?,
          command_callback(ix, via, EDIT, b"edit")?,
       ))
    };
@@ -215,17 +215,34 @@ pub fn delete_command(ix: &Index<'_>) -> Found<DeleteCommand> {
    if !args.iter().any(|step| step.writes & (1 << skip) != 0) {
       return Err("the delete command hands its runner no skip".to_owned());
    }
-   let grouped = matches!(ix.isa, Isa::X86_64 { win64: true })
-      && match crate::locate::stack_arity(ix, &runner) {
-         Some(6) => false,
-         None if grouped_command(ix.isa, args) => true,
-         None if stacked_context(ix.isa, args, skip) => false,
-         arity => {
-            return Err(format!(
-               "unknown message command arguments, stack arity {arity:?}"
-            ));
-         },
-      };
+   let grouped = match ix.isa {
+      Isa::X86_64 { win64: true } => {
+         match crate::locate::stack_arity(ix, &runner) {
+            Some(6) => false,
+            None if grouped_command(ix.isa, args) => true,
+            None if stacked_context(ix.isa, args, skip) => false,
+            arity => {
+               return Err(format!(
+                  "unknown message command arguments, stack arity {arity:?}"
+               ));
+            },
+         }
+      },
+      Isa::X86_64 { win64: false } if ix.image.format == phoenix_hook::image::Format::Elf => {
+         // The 101321 shim moves app and window to r9 and r8 before
+         // extracting Shift into ecx. 101652 builds the context inline.
+         if matches!(args, [app, window, _, _, _]
+            if app.op == Op::Move { dst: 9, src: 8 } && window.op == Op::Move { dst: 8, src: skip })
+         {
+            false
+         } else if grouped_command(ix.isa, args) {
+            true
+         } else {
+            return Err("unknown Linux message command arguments".to_owned());
+         }
+      },
+      _ => false,
+   };
    Ok(DeleteCommand {
       run: runner.start,
       command: DELETE.to_le_bytes()[0],
@@ -257,8 +274,9 @@ const fn stacked_context(isa: Isa, args: &[Step], skip: Reg) -> bool {
       )
 }
 
-/// Windows 2.0.101989 groups the three context pointers on the stack.
-/// The menu still passes a single modifier bit in the fourth register.
+/// Windows 2.0.101989 and Linux 2.0.101652 group the three context pointers on
+/// the stack. The menu still passes a single modifier bit in the fourth
+/// register.
 fn grouped_command(isa: Isa, args: &[Step]) -> bool {
    const RBP: Reg = 5;
    let (Some(ctx), Some(cmd), Some(id), Some(skip)) =
@@ -266,19 +284,20 @@ fn grouped_command(isa: Isa, args: &[Step]) -> bool {
    else {
       return false;
    };
-   let [
-      ..,
-      message,
-      modifiers,
-      shift,
-      mask,
-      frame,
-      pane,
-      window,
-      app,
-      command,
-   ] = args
-   else {
+   let [fields @ .., app, command] = args else {
+      return false;
+   };
+   // Linux loads the app's address between the window and app stores.
+   let fields = if matches!(isa, Isa::X86_64 { win64: false })
+      && let [rest @ .., step] = fields
+      && step.op == (Op::Move { dst: isa.ret(), src: isa.sp() })
+      && app.op.stored_reg() == Some((isa.ret(), 16, 8))
+   {
+      rest
+   } else {
+      fields
+   };
+   let [.., message, modifiers, shift, mask, frame, pane, window] = fields else {
       return false;
    };
    let field = |step: &Step, at| {

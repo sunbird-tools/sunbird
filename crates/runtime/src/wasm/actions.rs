@@ -420,6 +420,36 @@ pub(crate) fn remove_tap(id: u64) {
 
 #[must_use]
 pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<Gesture> {
+   double_tapped_with_shift(message, modifiers).map(|tap| tap.gesture)
+}
+
+pub struct TapDecision {
+   pub gesture:       Gesture,
+   pub consume_shift: bool,
+}
+
+impl TapDecision {
+   const fn new(action: ui::Gesture, required: Option<ui::TapModifier>) -> Self {
+      let gesture = match action {
+         ui::Gesture::Reply => Gesture::Reply,
+         ui::Gesture::Edit => Gesture::Edit,
+      };
+      Self {
+         gesture,
+         consume_shift: matches!(
+            (gesture, required),
+            (Gesture::Reply, Some(ui::TapModifier::Shift))
+         ),
+      }
+   }
+}
+
+/// Only a reply whose own registration required Shift consumes that key.
+#[must_use]
+pub fn double_tapped_with_shift(
+   message: &str,
+   modifiers: Option<TapModifiers>,
+) -> Option<TapDecision> {
    let taps = lock(&TAPS).clone();
    let lease = lease_of(message);
    let gesture = taps.into_iter().find_map(|tap| {
@@ -442,14 +472,10 @@ pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<G
             gesture
          })
          .flatten()
+         .map(|gesture| TapDecision::new(gesture, tap.modifier))
    });
    lease.end();
-   gesture.map(|gesture| {
-      match gesture {
-         ui::Gesture::Reply => Gesture::Reply,
-         ui::Gesture::Edit => Gesture::Edit,
-      }
-   })
+   gesture
 }
 
 const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapModifiers>) -> bool {
@@ -458,6 +484,24 @@ const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapMod
       (Some(ui::TapModifier::Shift), Some(held)) => held.shift,
       _ => true,
    }
+}
+
+#[test]
+fn only_shift_bound_replies_consume_shift() {
+   use ui::{
+      Gesture::{
+         Edit,
+         Reply,
+      },
+      TapModifier::{
+         Ctrl,
+         Shift,
+      },
+   };
+   assert!(TapDecision::new(Reply, Some(Shift)).consume_shift);
+   assert!(!TapDecision::new(Edit, Some(Shift)).consume_shift);
+   assert!(!TapDecision::new(Reply, Some(Ctrl)).consume_shift);
+   assert!(!TapDecision::new(Reply, None).consume_shift);
 }
 
 #[derive(Clone)]

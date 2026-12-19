@@ -251,9 +251,14 @@ static PRESSED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 const HIDE_FOR: Duration = Duration::from_secs(1);
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
+pub struct Tap {
+   pub item:        String,
+   pub shift_reply: Option<u64>,
+}
+
 struct Pending {
    message: u64,
-   item:    String,
+   tap:     Tap,
    at:      Instant,
    /// The window and app GPUI handed the click, which the menu item's
    /// handler gets.
@@ -263,7 +268,7 @@ struct Pending {
 
 /// A menu item to press, with the window and app to press it with.
 pub struct Press {
-   pub item:   String,
+   pub tap:    Tap,
    pub window: *mut c_void,
    pub app:    *mut c_void,
 }
@@ -315,15 +320,23 @@ fn clicked(message: u64, held: Option<HeldKeys>, decorator: Option<DecorationHit
 }
 
 /// The menu item a wasm plugin picks for a double click on `message`.
-fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<String> {
+fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<Tap> {
    if !WASM_ACTIVE.load(Ordering::Acquire) {
       return None;
    }
-   let item = match phoenix_runtime::wasm_double_tap(&row_json(message), Some(modifiers))? {
+   let tap = phoenix_runtime::wasm::actions::double_tapped_with_shift(
+      &row_json(message),
+      Some(modifiers),
+   )?;
+   let item = match tap.gesture {
       Gesture::Reply => "reply",
       Gesture::Edit => "edit",
    };
-   Some(item.to_owned())
+   Some(Tap {
+      item:        item.to_owned(),
+      shift_reply: (cfg!(all(x86_desktop, target_os = "linux")) && tap.consume_shift)
+         .then_some(message),
+   })
 }
 
 /// Wraps the row `MessageRow::render` returned in `sret` in a div that
@@ -365,7 +378,7 @@ pub fn take_press(message: u64) -> Option<Press> {
    }
    pending.take().map(|held| {
       Press {
-         item:   held.item,
+         tap:    held.tap,
          window: held.window as *mut c_void,
          app:    held.app as *mut c_void,
       }
@@ -745,13 +758,21 @@ unsafe fn row_press(
       }
       let held = Os::keys_held();
       let modifiers = Os::tap_modifiers();
-      let Some(item) = phoenix_runtime::engine()
+      let Some(tap) = phoenix_runtime::engine()
          .and_then(|engine| crate::js::ui::double_tap(&engine, message, held))
+         .map(|item| {
+            Tap {
+               item,
+               shift_reply: None,
+            }
+         })
          .or_else(|| wasm_item(message, modifiers))
       else {
          return;
       };
-      if pane::run(&item, message, window, app) {
+      if crate::delete_confirm::with_reply(tap.shift_reply, || {
+         pane::run(&tap.item, message, window, app)
+      }) {
          // The chat pane focuses the message box on a press that bubbles up
          // to it, which would take focus straight back from the editor the
          // edit just opened. Discord's menu items run off the pane, so nothing
@@ -762,7 +783,7 @@ unsafe fn row_press(
       }
       *PENDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(Pending {
          message,
-         item,
+         tap,
          at: Instant::now(),
          window: window as usize,
          app: app as usize,

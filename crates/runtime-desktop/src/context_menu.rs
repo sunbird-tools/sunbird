@@ -1083,8 +1083,7 @@ unsafe extern "C" fn build_context_menu_detour(
 
    if !sret.is_null()
       && let Some(press) = double_click::take_press(message_id)
-      && std::panic::catch_unwind(|| press_item(syms, sret, &press.item, press.window, press.app))
-         .unwrap_or(false)
+      && std::panic::catch_unwind(|| press_item(syms, sret, &press)).unwrap_or(false)
    {
       double_click::pressed(message_id);
       return out;
@@ -2630,7 +2629,7 @@ mod arm64 {
       if let (Some((message, channel)), Some(syms)) = (ids, MENU_SYMS.get()) {
          if let Some(press) = crate::double_click::take_press(message)
             && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-               super::press_item(syms, &raw mut out, &press.item, press.window, press.app)
+               super::press_item(syms, &raw mut out, &press)
             }))
             .unwrap_or(false)
          {
@@ -2710,17 +2709,12 @@ fn item_label_offset(menu: &ItemMenu) -> Option<usize> {
    inline_at(&item.bytes()[..menu.size], PROBE)
 }
 
-/// Runs the click handler of the item with id `id` in the menu `vec`, with
-/// the click's window and app, and empties the menu so it never shows.
-/// Whether it pressed.
-fn press_item(
-   syms: &MenuSymbols,
-   vec: *mut RawMenuVec,
-   id: &str,
-   window: *mut c_void,
-   app: *mut c_void,
-) -> bool {
+/// Runs the requested item's click handler and empties the menu so it never shows.
+fn press_item(syms: &MenuSymbols, vec: *mut RawMenuVec, press: &double_click::Press) -> bool {
    type CallFn = unsafe extern "C" fn(*const u8, *const u8, *mut c_void, *mut c_void);
+
+   let id = &press.tap.item;
+   let window = press.window;
 
    let (Some(id_at), Ok(len)) = (syms.id_offset, u8::try_from(id.len())) else {
       return false;
@@ -2747,15 +2741,17 @@ fn press_item(
    }
    // The handler takes the app behind one more pointer than the builder gets
    // it, and no event. Passing the builder's app directly segfaults.
-   let mut app = app;
-   // SAFETY: an `Rc<dyn Fn>` Discord built, whose value follows the two counts
-   // at the vtable's alignment.
-   unsafe {
-      let align = (*vtbl).align.max(1);
-      let value = (rc + 16usize.div_ceil(align) * align) as *const u8;
-      let call = std::mem::transmute::<*const c_void, CallFn>((*vtbl).call);
-      call(value, ptr::null(), window, (&raw mut app).cast());
-   }
+   let mut app = press.app;
+   crate::delete_confirm::with_reply(press.tap.shift_reply, || {
+      // SAFETY: an `Rc<dyn Fn>` Discord built, whose value follows the two
+      // counts at the vtable's alignment.
+      unsafe {
+         let align = (*vtbl).align.max(1);
+         let value = (rc + 16usize.div_ceil(align) * align) as *const u8;
+         let call = std::mem::transmute::<*const c_void, CallFn>((*vtbl).call);
+         call(value, ptr::null(), window, (&raw mut app).cast());
+      }
+   });
    // Discord already draws the menu it is building, so a press alone left it
    // open for a moment. An empty menu draws nothing.
    // ponytail: leaks the items (their handlers and labels), a few hundred
