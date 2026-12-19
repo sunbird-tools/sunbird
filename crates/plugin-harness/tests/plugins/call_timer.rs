@@ -10,10 +10,10 @@ scenario!(times_a_call_from_when_i_join, |app| {
       channel: Some(500),
    });
 
-   let panel = app.panel().expect("the timer is drawn");
-   assert_eq!(panel.title, "In call");
+   assert_eq!(app.panel(), None);
+   let timer = app.voice_status().expect("the timer is drawn");
    // A slow run can read it a tick late.
-   assert!(panel.subtitle.starts_with("0:0"), "{}", panel.subtitle);
+   assert!(timer.starts_with("00:0"), "{timer}");
 });
 
 scenario!(clears_the_timer_when_i_leave, |app| {
@@ -27,7 +27,7 @@ scenario!(clears_the_timer_when_i_leave, |app| {
       channel: None,
    });
 
-   assert_eq!(app.panel(), None);
+   assert_eq!(app.voice_status(), None);
 });
 
 scenario!(ignores_someone_else_joining, |app| {
@@ -39,5 +39,5 @@ scenario!(ignores_someone_else_joining, |app| {
       channel: Some(500),
    });
 
-   assert_eq!(app.panel(), None);
+   assert_eq!(app.voice_status(), None);
 });

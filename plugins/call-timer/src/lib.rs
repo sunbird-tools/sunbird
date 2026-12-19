@@ -13,9 +13,8 @@ use sunbird::plugin::{
       sleep,
    },
    ui::{
-      Panel,
-      UserPanel,
-      add_user_panel,
+      VoiceStatus,
+      add_voice_status,
    },
 };
 use sunbird_sdk::Event;
@@ -23,7 +22,7 @@ use sunbird_sdk::Event;
 #[derive(Default)]
 struct State {
    hooks:   Vec<Subscription>,
-   panel:   Option<UserPanel>,
+   status:  Option<VoiceStatus>,
    me:      Option<u64>,
    /// READY's voice session. A voice state for another session is another
    /// device's call.
@@ -38,24 +37,14 @@ thread_local! {
    static STATE: RefCell<State> = RefCell::default();
 }
 
-/// `M:SS`, or `H:MM:SS` past an hour.
+/// `MM:SS`, or `H:MM:SS` past an hour.
 fn format(ms: u64) -> String {
    let seconds = ms / 1000;
    let minutes = seconds / 60;
    if minutes >= 60 {
       format!("{}:{:02}:{:02}", minutes / 60, minutes % 60, seconds % 60)
    } else {
-      format!("{minutes}:{:02}", seconds % 60)
-   }
-}
-
-fn drawn(since: u64) -> Panel {
-   Panel {
-      image:    None,
-      title:    "In call".to_owned(),
-      subtitle: format(now().saturating_sub(since)),
-      progress: None,
-      buttons:  Vec::new(),
+      format!("{minutes:02}:{:02}", seconds % 60)
    }
 }
 
@@ -73,8 +62,8 @@ fn follow(state: &mut State, channel: Option<u64>, session: Option<String>) -> O
    state.channel = channel;
    state.started = if channel.is_some() { now() } else { 0 };
    if state.started == 0 {
-      if let Some(panel) = &state.panel {
-         panel.update(None);
+      if let Some(status) = &state.status {
+         status.update(None);
       }
       return None;
    }
@@ -86,8 +75,9 @@ struct CallTimer;
 #[sunbird_sdk::plugin(
    platform: "desktop",
    grants: [gateway],
-   description: "Shows how long you have been in a voice call (Desktop, after a restart)",
-   version: "0.3.0",
+   description: "Shows elapsed time under the voice channel name (Desktop, after a restart)",
+   version: "0.4.0",
+   min_sunbird: "2026.12.19.1221",
    author: "pieter0101",
 )]
 impl Plugin for CallTimer {
@@ -97,7 +87,7 @@ impl Plugin for CallTimer {
          guild:   None,
          author:  None,
       };
-      let panel = add_user_panel(None)?;
+      let status = add_voice_status()?;
       let hooks = vec![
          subscribe(0, Event::Ready.name(), all)?,
          subscribe(0, Event::VoiceStateUpdate.name(), all)?,
@@ -105,7 +95,7 @@ impl Plugin for CallTimer {
 
       STATE.with_borrow_mut(|state| {
          state.hooks = hooks;
-         state.panel = Some(panel);
+         state.status = Some(status);
          state.me = current_user();
       });
       Ok(())
@@ -140,8 +130,8 @@ impl Plugin for CallTimer {
 
       while STATE.with_borrow(|state| {
          let live = state.started == since;
-         if live && let Some(panel) = &state.panel {
-            panel.update(Some(&drawn(since)));
+         if live && let Some(status) = &state.status {
+            status.update(Some(&format(now().saturating_sub(since))));
          }
          live
       }) {

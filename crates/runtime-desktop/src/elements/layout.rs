@@ -17,7 +17,11 @@ use std::{
    },
    ptr,
    rc::Rc,
-   sync::Once,
+   sync::{
+      Once,
+      PoisonError,
+      atomic::Ordering,
+   },
 };
 
 use phoenix_sigs::locate::{
@@ -351,8 +355,8 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
    }
 }
 
-/// Counts the ID path of `div`, if it has an ID, for the debug shell, and
-/// whether it is the path painted over.
+/// Adds plugin lines to the voice panel and records named containers for
+/// the debug shell. Returns whether the container needs highlighting.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
@@ -375,7 +379,37 @@ unsafe fn inspect(window: usize, div: *mut u8) -> bool {
    let Some(stack) = (unsafe { found.stack(window) }) else {
       return false;
    };
-   if stack.len().checked_sub(1).and_then(|last| stack.name(last)).is_none() {
+   let Some(name) = stack.len().checked_sub(1).and_then(|last| stack.name(last)) else {
+      return false;
+   };
+   if name == b"rtc-channel"
+      && super::VOICE_ACTIVE.load(Ordering::Acquire)
+      && stack.names(0).any(|id| id == b"rtc-panel")
+   {
+      // The channel link holds the label. Stack the extra text below it.
+      const COLUMN: u8 = 1;
+      const START: u8 = 0;
+      // SAFETY: the named div owns the interactivity checked above.
+      let base = unsafe {
+         let interactivity = div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned();
+         Boxed::open(interactivity.add(found.styles.style).cast::<*mut u8>().read_unaligned(), found)
+      };
+      if let Some(Boxed { style, .. }) = base {
+         style.set(style.at.flex_direction, COLUMN);
+         style.set(style.at.align_items, START);
+      }
+      let color = crate::mana_theme::read_token("text-voice-connected")
+         .map_or([0.38, 0.41, 0.61, 1.0], |color| crate::mana_theme::color_to_hsla(color, None));
+      let after = super::VOICE_LINES
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .values()
+         .filter_map(|text| gpui::div_any(gpui::text_line(text, color, 12.0, None)?))
+         .collect();
+      // SAFETY: the live div has yet to lay out its children.
+      unsafe { crate::views::fill(div, Vec::new(), after, false) };
+   }
+   if !super::debugging() {
       return false;
    }
    let mut path = [&[][..]; DEEPEST];
