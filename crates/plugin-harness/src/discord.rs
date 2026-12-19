@@ -885,6 +885,16 @@ pub struct LazyChannel {
    recipient_ids: Vec<String>,
 }
 
+impl LazyChannel {
+   pub fn dm(id: u64, recipient: u64) -> Self {
+      Self {
+         id:            id.to_string(),
+         r#type:        1,
+         recipient_ids: vec![recipient.to_string()],
+      }
+   }
+}
+
 #[derive(Serialize)]
 struct PrivateChannel<'discord> {
    id:            String,

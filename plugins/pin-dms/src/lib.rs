@@ -177,6 +177,71 @@ impl CategoryDialog {
    }
 }
 
+/// An account's DM channels, by the person in each, and its group DMs.
+#[derive(Default)]
+struct Dms {
+   by_user: HashMap<u64, u64>,
+   groups:  HashSet<u64>,
+}
+
+impl Dms {
+   fn record(&mut self, channel: &Value, me: Option<u64>) {
+      let (Some(ch_id), Some(kind)) = (
+         channel.get("id").and_then(|v| parse_value_id(&v)),
+         channel.get("type").and_then(|v| v.unsigned()),
+      ) else {
+         return;
+      };
+      if kind == 3 {
+         self.groups.insert(ch_id);
+      } else if kind == 1 {
+         let recorded = channel
+            .get("recipient_ids")
+            .is_some_and(|a| self.record_recipients(ch_id, &a, me));
+         if !recorded && let Some(recips) = channel.get("recipients") {
+            self.record_recipients(ch_id, &recips, me);
+         }
+      }
+   }
+
+   fn record_recipients(&mut self, ch_id: u64, arr: &Value, me: Option<u64>) -> bool {
+      let mut recorded = false;
+      for item in arr.items() {
+         let uid =
+            parse_value_id(&item).or_else(|| item.get("id").and_then(|v| parse_value_id(&v)));
+         if let Some(uid) = uid
+            && Some(uid) != me
+         {
+            self.by_user.insert(uid, ch_id);
+            recorded = true;
+         }
+      }
+      recorded
+   }
+
+   fn forget(&mut self, ch_id: u64) {
+      self.by_user.retain(|_, known| *known != ch_id);
+      self.groups.remove(&ch_id);
+   }
+}
+
+/// A session that sent READY, which names its account, and not yet
+/// READY_SUPPLEMENTAL, which doesn't.
+struct Starting {
+   account: u64,
+   guilds:  HashSet<u64>,
+}
+
+fn guild_ids(json: &Value) -> HashSet<u64> {
+   json.get("guilds").map_or_else(HashSet::new, |guilds| {
+      guilds
+         .items()
+         .iter()
+         .filter_map(|guild| guild.get("id")?.unsigned())
+         .collect()
+   })
+}
+
 #[derive(Default)]
 struct State {
    saved:                   SavedState,
@@ -185,8 +250,12 @@ struct State {
    account_gen:             u64,
    custom_order:            bool,
    can_collapse_dm_section: bool,
-   user_to_dm:              HashMap<u64, u64>,
-   group_dms:               HashSet<u64>,
+   /// From the cache and later events.
+   dms:                     Dms,
+   /// What each signed-in account's session started with, by account.
+   sessions:                HashMap<u64, Dms>,
+   /// Sessions whose READY_SUPPLEMENTAL is still to come.
+   starting:                Vec<Starting>,
    dm_list:                 Option<DmList>,
    _static_actions:         Vec<Action>,
    pin_actions:             Vec<Action>,
@@ -394,10 +463,47 @@ impl State {
       }
    }
 
+   /// The front account's DMs, its own session's first, since later events
+   /// don't say whose they are.
+   fn known_dms(&self) -> impl Iterator<Item = &Dms> {
+      let session = current_user().and_then(|me| self.sessions.get(&me));
+      session.into_iter().chain([&self.dms])
+   }
+
+   /// The account `supplemental` is for: the one starting or, of several, the
+   /// one in the same servers. `None` when that doesn't settle it, as a DM
+   /// missing from the menu is better than another account's in it.
+   fn started(&mut self, supplemental: &Value) -> Option<u64> {
+      let at = match self.starting.len() {
+         0 => return current_user(),
+         1 => 0,
+         _ => {
+            let guilds = guild_ids(supplemental);
+            let mut same = self
+               .starting
+               .iter()
+               .enumerate()
+               .filter(|(_, session)| session.guilds == guilds)
+               .map(|(at, _)| at);
+            same.next().filter(|_| same.next().is_none())?
+         },
+      };
+      Some(self.starting.swap_remove(at).account)
+   }
+
    fn resolve_target(&self, target: MenuTarget, id: u64) -> Option<u64> {
       match target {
-         MenuTarget::User => self.user_to_dm.get(&id).copied(),
-         MenuTarget::Channel => self.group_dms.contains(&id).then_some(id),
+         MenuTarget::User => {
+            self
+               .known_dms()
+               .find_map(|dms| dms.by_user.get(&id).copied())
+         },
+         MenuTarget::Channel => {
+            self
+               .known_dms()
+               .any(|dms| dms.groups.contains(&id))
+               .then_some(id)
+         },
          MenuTarget::Guild => None,
       }
    }
@@ -484,8 +590,7 @@ impl State {
    fn reset_account(&mut self, new_key: String) {
       self.user_key = new_key;
       self.account_gen = self.account_gen.wrapping_add(1);
-      self.user_to_dm.clear();
-      self.group_dms.clear();
+      self.dms = Dms::default();
       self.dialog = None;
       self.rebuild_pin_menus();
    }
@@ -574,20 +679,6 @@ fn parse_value_id(val: &Value) -> Option<u64> {
       .or_else(|| val.text().and_then(|s| s.parse().ok()))
 }
 
-fn record_dm_recipients(state: &mut State, ch_id: u64, arr: &Value, me: Option<u64>) -> bool {
-   let mut recorded = false;
-   for item in arr.items() {
-      let uid = parse_value_id(&item).or_else(|| item.get("id").and_then(|v| parse_value_id(&v)));
-      if let Some(uid) = uid
-         && Some(uid) != me
-      {
-         state.user_to_dm.insert(uid, ch_id);
-         recorded = true;
-      }
-   }
-   recorded
-}
-
 async fn load_cached_channels() {
    let generation = STATE.with_borrow(|s| s.account_gen);
    let rows = sql(CHANNELS_SQL.to_owned(), Vec::new()).await;
@@ -614,7 +705,7 @@ async fn load_cached_channels() {
             continue;
          };
          if kind == 3 {
-            state.group_dms.insert(ch_id);
+            state.dms.groups.insert(ch_id);
          } else if kind == 1 {
             for cell in row.iter().skip(2).take(2) {
                let text = match cell {
@@ -623,7 +714,7 @@ async fn load_cached_channels() {
                   _ => None,
                };
                if let Some(arr) = text.and_then(Value::parse) {
-                  record_dm_recipients(state, ch_id, &arr, me);
+                  state.dms.record_recipients(ch_id, &arr, me);
                }
             }
          }
@@ -632,31 +723,13 @@ async fn load_cached_channels() {
 }
 
 /// Discord can send DMs in READY_SUPPLEMENTAL alone, before caching them.
-fn ingest_private_channels(state: &mut State, json: &Value, me: Option<u64>) {
+fn ingest_private_channels(state: &mut State, json: &Value, account: u64) {
+   let dms = state.sessions.entry(account).or_default();
    for key in ["private_channels", "lazy_private_channels"] {
       if let Some(list) = json.get(key) {
          for ch in list.items() {
-            ingest_channel_json(state, &ch, me);
+            dms.record(&ch, Some(account));
          }
-      }
-   }
-}
-
-fn ingest_channel_json(state: &mut State, obj: &Value, me: Option<u64>) {
-   let (Some(ch_id), Some(kind)) = (
-      obj.get("id").and_then(|v| parse_value_id(&v)),
-      obj.get("type").and_then(|v| v.unsigned()),
-   ) else {
-      return;
-   };
-   if kind == 3 {
-      state.group_dms.insert(ch_id);
-   } else if kind == 1 {
-      let recorded = obj
-         .get("recipient_ids")
-         .is_some_and(|a| record_dm_recipients(state, ch_id, &a, me));
-      if !recorded && let Some(recips) = obj.get("recipients") {
-         record_dm_recipients(state, ch_id, &recips, me);
       }
    }
 }
@@ -1055,20 +1128,34 @@ impl Plugin for PinDms {
                if state.user_key != new_key {
                   state.reset_account(new_key);
                }
-               ingest_private_channels(state, &json, me);
+               let account = json
+                  .get("user")
+                  .and_then(|user| user.get("id")?.unsigned())
+                  .or(me);
+               if let Some(account) = account {
+                  state.starting.retain(|session| session.account != account);
+                  state.starting.push(Starting {
+                     account,
+                     guilds: guild_ids(&json),
+                  });
+                  state.sessions.remove(&account);
+                  ingest_private_channels(state, &json, account);
+               }
                state.sync_layout();
             },
             Hook::ReadySupplemental => {
-               // It may be another account's, so DMs already known stay.
-               let known = state.user_to_dm.clone();
-               ingest_private_channels(state, &json, me);
-               state.user_to_dm.extend(known);
+               if let Some(account) = state.started(&json) {
+                  ingest_private_channels(state, &json, account);
+               }
             },
-            Hook::ChannelCreate | Hook::ChannelUpdate => ingest_channel_json(state, &json, me),
+            Hook::ChannelCreate | Hook::ChannelUpdate => state.dms.record(&json, me),
             Hook::ChannelDelete => {
                if let Some(ch_id) = json.get("id").and_then(|v| parse_value_id(&v)) {
-                  state.user_to_dm.retain(|_, known| *known != ch_id);
-                  state.group_dms.remove(&ch_id);
+                  state.dms.forget(ch_id);
+                  state
+                     .sessions
+                     .values_mut()
+                     .for_each(|dms| dms.forget(ch_id));
                   if state.remove_channel(ch_id) {
                      let _ = state.save_and_sync();
                   }
