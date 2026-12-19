@@ -104,6 +104,8 @@ pub(crate) struct Live {
 pub struct Session {
    pub(crate) shared: Arc<Shared>,
    pub(crate) plugin: Weak<Plugin>,
+   id:                u64,
+   closed:            Arc<AtomicBool>,
    live:              Mutex<Option<Live>>,
    /// Whether the executor or a blocking caller holds `live`. Blocking
    /// callers wait out the holder for [`LOCK_WAIT`] at most.
@@ -115,10 +117,12 @@ pub struct Session {
 }
 
 impl Session {
-   pub(crate) fn new(shared: Arc<Shared>, plugin: Weak<Plugin>) -> Self {
+   pub(crate) fn new(shared: Arc<Shared>, plugin: Weak<Plugin>, id: u64) -> Self {
       Self {
          shared,
          plugin,
+         id,
+         closed: Arc::new(AtomicBool::new(true)),
          live: Mutex::new(None),
          held: Mutex::new(false),
          released: Condvar::new(),
@@ -128,12 +132,27 @@ impl Session {
       }
    }
 
+   /// The runtime's start token for this session, which distinguishes it from
+   /// an earlier or later run of the same plugin.
+   pub(crate) const fn id(&self) -> u64 {
+      self.id
+   }
+
+   /// True until the session starts and again when it stops, so host work it
+   /// started can reject late effects even before lifecycle cleanup reaches
+   /// the platform.
+   pub(crate) fn closed(&self) -> Arc<AtomicBool> {
+      Arc::clone(&self.closed)
+   }
+
    pub(crate) fn start(&self, live: Live) {
       *lock(&self.live) = Some(live);
+      self.closed.store(false, Ordering::Release);
    }
 
    /// Drops the store, which drops every resource and so every registration.
    pub(crate) fn close(&self) {
+      self.closed.store(true, Ordering::Release);
       lock(&self.jobs).clear();
       let dead = lock(&self.live).take();
       drop(dead);

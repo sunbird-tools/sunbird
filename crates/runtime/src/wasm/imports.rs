@@ -1550,6 +1550,45 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
       .await
       .ok_or("no thread")?
    }
+
+   async fn set_activity(
+      accessor: &Accessor<T, Self>,
+      client_id: u64,
+      activity: Option<String>,
+   ) -> Result<(), String> {
+      // A blocking hook holds up the UI thread the action runs on.
+      if accessor.with(|mut access| access.get().blocking) {
+         return Err("set_activity can't run from a blocking hook".to_owned());
+      }
+      let (plugin, session) = accessor.with(|mut access| {
+         let guest = access.get();
+         let session = guest
+            .session
+            .upgrade()
+            .map(|session| (session.id(), session.closed()));
+         (Arc::clone(&guest.plugin), session)
+      });
+      let Some((session, closed)) = session else {
+         return Err("the plugin stopped".to_owned());
+      };
+      let owner = plugin.name.clone();
+      off_thread(&plugin, move || {
+         crate::platform()
+            .ok_or(crate::discord::DiscordError::NotStarted)
+            .and_then(|platform| {
+               platform.set_activity(
+                  &owner,
+                  session,
+                  closed.as_ref(),
+                  client_id,
+                  activity.as_deref(),
+               )
+            })
+            .map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
 }
 
 /// A body as a document the hooks share.

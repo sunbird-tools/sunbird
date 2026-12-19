@@ -130,6 +130,10 @@ interface discord-write {
    /// redirect URL (`redirect-uri?code=...`) once the user approves, within 10 minutes. The URL
    /// holds a credential.
    authorize: async func(client-id: snowflake, redirect-uri: string, scopes: list<string>) -> result<string, string>;
+   /// Shows `activity`, a Discord activity as a JSON object, as the user's activity for the app
+   /// `client-id` through Discord's local RPC server; `none` clears it. The activity stays up while
+   /// the plugin runs and is cleared when it stops. Desktop only.
+   set-activity: async func(client-id: snowflake, activity: option<string>) -> result<_, string>;
    intercept-requests: func(tag: u32, route: route) -> interceptor;
    intercept-responses: func(tag: u32, route: route) -> interceptor;
 }

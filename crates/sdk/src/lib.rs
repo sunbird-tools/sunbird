@@ -215,6 +215,27 @@ pub fn sound_volume(percent: u8) -> String {
    format!("sound-volume-{percent}")
 }
 
+/// Percent-encodes `value` as a URL component, leaving RFC 3986 unreserved
+/// bytes unchanged.
+#[must_use]
+pub fn url_encode(value: &str) -> String {
+   const HEX: &[u8; 16] = b"0123456789ABCDEF";
+   let mut out = String::with_capacity(value.len());
+   for &byte in value.as_bytes() {
+      match byte {
+         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            out.push(char::from(byte));
+         },
+         _ => {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+         },
+      }
+   }
+   out
+}
+
 /// Preferences for the next stream. The host validates the codec names.
 #[must_use]
 pub fn stream_codecs(video: &str, fallback: &str, audio: &str, force: bool) -> String {
