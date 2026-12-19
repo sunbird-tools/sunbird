@@ -3,6 +3,7 @@
 //! plugins' SQL finds them.
 
 use std::{
+   collections::BTreeMap,
    iter,
    path::Path,
 };
@@ -110,6 +111,8 @@ pub struct Discord {
    hidden:    bool,
    /// The language Discord is set to, American English when empty.
    language:  String,
+   /// Messages Phoenix has flushed to SQLite, independent of gateway delivery.
+   pub(crate) cached: BTreeMap<String, Vec<u8>>,
    /// The messages a channel shows, oldest first.
    said:      Vec<Said>,
    last_said: u64,
@@ -444,6 +447,9 @@ impl Discord {
          bot:          false,
          premium_type: 2,
       })?];
+      for (key, json) in &self.cached {
+         rows.push(Row(Table::Messages, key.clone(), json.clone()));
+      }
       for user in &self.users {
          rows.push(Row::new(Table::Users, cache::key(*user), &cache::User {
             id:            user.to_string(),

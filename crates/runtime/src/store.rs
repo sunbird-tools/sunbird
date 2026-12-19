@@ -119,6 +119,40 @@ pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
    cache_of(files, front_account(files).as_deref())
 }
 
+/// The cache of every account Phoenix keeps one for, signed in or not. No
+/// store directory has none; one that can't be read is an error, so a caller
+/// never takes an unread cache for an empty one.
+pub fn caches(files: &Path) -> Result<Vec<PathBuf>, StoreError> {
+   let dir = files.join("store");
+   let entries = match fs::read_dir(&dir) {
+      Ok(entries) => entries,
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+      Err(err) => return Err(StoreError::Backend(Box::new(err))),
+   };
+   let mut caches = Vec::new();
+   for entry in entries {
+      let account = entry
+         .map_err(|err| StoreError::Backend(Box::new(err)))?
+         .path();
+      // Only an account's directory holds a cache; a file beside them would
+      // only fail the probe below.
+      match fs::metadata(&account) {
+         Ok(meta) if meta.is_dir() => {},
+         Ok(_) => continue,
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+         Err(err) => return Err(StoreError::Backend(Box::new(err))),
+      }
+      let path = account.join("cache.sqlite");
+      match fs::metadata(&path) {
+         Ok(meta) if meta.is_file() => caches.push(path),
+         Ok(_) => {},
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+         Err(err) => return Err(StoreError::Backend(Box::new(err))),
+      }
+   }
+   Ok(caches)
+}
+
 fn cache_of(files: &Path, front: Option<&str>) -> Result<PathBuf, StoreError> {
    let dir = files.join("store");
    if let Some(path) = front
@@ -386,6 +420,19 @@ mod tests {
    };
 
    use super::*;
+
+   #[test]
+   fn caches_skip_files_beside_the_account_directories() {
+      let files = std::env::temp_dir().join(format!("phoenix-caches-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&files);
+      let account = files.join("store").join("1");
+      fs::create_dir_all(&account).unwrap();
+      fs::write(account.join("cache.sqlite"), b"").unwrap();
+      fs::write(files.join("store").join("notes.txt"), b"").unwrap();
+      fs::create_dir_all(files.join("store").join("2")).unwrap();
+      assert_eq!(caches(&files).unwrap(), [account.join("cache.sqlite")]);
+      let _ = fs::remove_dir_all(&files);
+   }
 
    #[test]
    fn database_prefers_the_account_in_front() {

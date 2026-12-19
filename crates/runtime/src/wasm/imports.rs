@@ -26,11 +26,16 @@ use std::{
    },
    time::{
       Duration,
+      Instant,
       SystemTime,
       UNIX_EPOCH,
    },
 };
 
+use futures::{
+   FutureExt,
+   future::Either,
+};
 use phoenix_sigs::registry::EventId;
 use serde_json::{
    Value as Json,
@@ -66,6 +71,7 @@ use crate::{
       RequestAction,
    },
    gateway::{
+      Applied,
       Owner,
       SendAction,
       SendHandler,
@@ -723,12 +729,13 @@ impl rewrite::Host for Guest {
    }
 
    fn enqueue(&mut self, event: String, json: String) -> Result<(), gateway::GatewayError> {
-      let id = crate::gateway::event(&event).ok_or(gateway::GatewayError::NotInThisBuild)?;
-      serde_json::from_str::<Json>(&json).map_err(|_| gateway::GatewayError::BadJson)?;
-      let links = Links::scan(&json);
-      if self.plugin.permissions.foreign(&links, |_| false).is_some() {
-         return Err(gateway::GatewayError::Refused);
-      }
+      let id = self.queueable(&event, &json).map_err(|err| {
+         match err {
+            rewrite::ApplyError::NotInThisBuild => gateway::GatewayError::NotInThisBuild,
+            rewrite::ApplyError::BadJson => gateway::GatewayError::BadJson,
+            _ => gateway::GatewayError::Refused,
+         }
+      })?;
       crate::gateway::enqueue(id, json);
       Ok(())
    }
@@ -741,6 +748,76 @@ impl rewrite::Host for Guest {
          .and_then(Entity::to_json)
          .ok_or(gateway::GatewayError::TooLate)?;
       self.enqueue("MESSAGE_UPDATE".to_owned(), json)
+   }
+}
+
+impl Guest {
+   /// The event `json` may be fed to Phoenix as: one this build has, JSON,
+   /// and pointing only at hosts the plugin has a grant for.
+   fn queueable(&self, event: &str, json: &str) -> Result<EventId, rewrite::ApplyError> {
+      let id = crate::gateway::event(event).ok_or(rewrite::ApplyError::NotInThisBuild)?;
+      serde_json::from_str::<Json>(json).map_err(|_| rewrite::ApplyError::BadJson)?;
+      if self
+         .plugin
+         .permissions
+         .foreign(&Links::scan(json), |_| false)
+         .is_some()
+      {
+         return Err(rewrite::ApplyError::Refused);
+      }
+      Ok(id)
+   }
+}
+
+impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
+   async fn apply(
+      accessor: &Accessor<T, Self>,
+      event: String,
+      payloads: Vec<String>,
+   ) -> Vec<Result<(), rewrite::ApplyError>> {
+      let admitted = Instant::now();
+      let queued = accessor.with(|mut access| {
+         let guest = access.get();
+         payloads
+            .into_iter()
+            .map(|json| {
+               let id = guest.queueable(&event, &json)?;
+               Ok(crate::gateway::apply(id, json))
+            })
+            .collect::<Vec<_>>()
+      });
+      // An entry expires only when an event drains the queue, so a quiet
+      // gateway ends the wait here, a minute after the payloads were queued
+      // as `apply` promises.
+      let deadline = exec()
+         .map(|exec| exec.sleep(crate::gateway::QUEUE_TTL.saturating_sub(admitted.elapsed())))
+         .map(FutureExt::shared);
+      let answers = queued.into_iter().map(|queued| {
+         let deadline = deadline.clone();
+         async move {
+            let (entry, applied) = queued?;
+            let applied = match deadline {
+               Some(deadline) => {
+                  match futures::future::select(applied, deadline).await {
+                     Either::Left((applied, _)) => applied.ok(),
+                     // An entry already running is waited for, so Expired
+                     // always means it never runs.
+                     Either::Right((_, applied)) => {
+                        crate::gateway::give_up(entry);
+                        applied.await.ok()
+                     },
+                  }
+               },
+               None => applied.await.ok(),
+            };
+            match applied {
+               Some(Applied::Ran) => Ok(()),
+               Some(Applied::Rejected) => Err(rewrite::ApplyError::Rejected),
+               Some(Applied::Expired) | None => Err(rewrite::ApplyError::Expired),
+            }
+         }
+      });
+      futures::future::join_all(answers).await
    }
 }
 
@@ -1825,7 +1902,16 @@ impl From<crate::store::Cell> for stores::Cell {
    }
 }
 
-impl stores::Host for Guest {}
+impl stores::Host for Guest {
+   fn drawn_message(&mut self, id: u64) -> Option<Resource<Entity>> {
+      let drawn = crate::platform()?.drawn_message(id)?;
+      let message = serde_json::from_str::<Json>(&drawn).ok()?;
+      self
+         .table
+         .push(Lease::new(&Doc::shared(message), false).root())
+         .ok()
+   }
+}
 
 impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
    async fn sql(
@@ -1852,19 +1938,64 @@ impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
    }
 
    async fn find_message(accessor: &Accessor<T, Self>, id: u64) -> Option<Resource<Entity>> {
-      let drawn = crate::platform()
-         .and_then(|platform| platform.drawn_message(id))
-         .and_then(|json| serde_json::from_str::<Json>(&json).ok());
-      let message = if let Some(message) = drawn {
-         message
-      } else {
-         let files = crate::state()?.files_dir();
-         off_thread(&owner(accessor), move || crate::store::message(&files, id))
-            .await
-            .flatten()?
-      };
+      if let Some(drawn) = accessor.with(|mut access| stores::Host::drawn_message(access.get(), id))
+      {
+         return Some(drawn);
+      }
+      let files = crate::state()?.files_dir();
+      let message = off_thread(&owner(accessor), move || crate::store::message(&files, id))
+         .await
+         .flatten()?;
       let root = Lease::new(&Doc::shared(message), false).root();
       accessor.with(|mut access| access.get().table.push(root).ok())
+   }
+
+   async fn held(accessor: &Accessor<T, Self>, ids: Vec<u64>) -> Result<Vec<u64>, String> {
+      const HELD_BATCH: usize = 1000;
+      if ids.is_empty() {
+         return Ok(Vec::new());
+      }
+      let files = crate::state()
+         .ok_or("the runtime has not started")?
+         .files_dir();
+      let mut ids = ids;
+      ids.sort_unstable();
+      ids.dedup();
+      // Each query names at most this many distinct ids and answers each at
+      // most once, so it stays under the backend's row cap.
+      let batches = ids
+         .chunks(HELD_BATCH)
+         .map(|batch| {
+            let keys = batch.iter().map(|id| format!("{id:020}")).collect::<Vec<_>>();
+            serde_json::to_string(&keys)
+         })
+         .collect::<Result<Vec<_>, _>>()
+         .map_err(|err| err.to_string())?;
+      off_thread(&owner(accessor), move || {
+         let mut held = Vec::new();
+         for cache in crate::store::caches(&files).map_err(|err| err.to_string())? {
+            for keys in &batches {
+               let found = crate::store::query(
+                  &cache,
+                  "SELECT DISTINCT substr(k, 22) FROM messages WHERE substr(k, 22) IN (SELECT \
+                   value FROM json_each(?1))",
+                  std::slice::from_ref(keys),
+               )
+               .map_err(|err| err.to_string())?;
+               held.extend(found.rows.into_iter().filter_map(|row| {
+                  match row.into_iter().next() {
+                     Some(crate::store::Cell::Text(text)) => text.parse::<u64>().ok(),
+                     _ => None,
+                  }
+               }));
+            }
+         }
+         held.sort_unstable();
+         held.dedup();
+         Ok(held)
+      })
+      .await
+      .ok_or("no thread")?
    }
 }
 

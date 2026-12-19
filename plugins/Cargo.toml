@@ -29,6 +29,7 @@ members  = [
   "gif-shuffle",
   "global-badges",
   "hide-composer-buttons",
+  "hide-media",
   "ignore-calls",
   "member-count",
   "message-latency",
