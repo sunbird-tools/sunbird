@@ -18,6 +18,10 @@ use super::{
    ChannelStep,
    RawDiv,
    RELEASE,
+   page::{
+      section,
+      sections,
+   },
 };
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::PoisonError;
@@ -33,67 +37,46 @@ use super::{
 
 pub(super) const SERVER_INVITE: &str = "https://discord.gg/HuJbSbZctZ";
 
-pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
-   root = heading(b, root, "Developer");
-   root = b.push_div(root, developer_card(b));
-   root = heading(b, root, "Startup");
-   root = b.push_div(root, startup_card(b));
-   root
-}
-
-/// A muted heading above a card, so a long tab reads as groups.
-fn heading(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {
-   if let Some(label) = b.text_line_weighted(title, b.theme.muted, 13.0, Some(600.0)) {
-      root = b.push_div(root, label);
-   }
-   root
+pub(super) fn general_tab(b: &Builder, overview: RawDiv) -> RawDiv {
+   sections(b, vec![
+      overview,
+      section(b, "Developer", developer_rows(b)),
+      section(b, "Startup", startup_rows(b)),
+   ])
 }
 
 /// Discord's staff switches, Sunbird's developer mode, and the runtime
 /// controls.
-fn developer_card(b: &Builder) -> RawDiv {
-   let mut dev_card = b.card(12.0, 16.0, 8.0, 0.20);
-   dev_card = b.push_div(
-      dev_card,
-      b.switch_row(
-         "sunbird-staff-unlock",
-         "Staff Unlock",
-         Some("Unlock Discord staff-only settings, experiments, and internal developer menus."),
-         phoenix_runtime::staff_enabled(),
-         Action::ToggleStaff,
+fn developer_rows(b: &Builder) -> Vec<RawDiv> {
+   let mut rows = vec![b.switch_row(
+      "sunbird-staff-unlock",
+      "Staff Unlock",
+      Some("Unlock Discord staff-only settings, experiments, and internal developer menus."),
+      phoenix_runtime::staff_enabled(),
+      Action::ToggleStaff,
+   )];
+   rows.push(b.switch_row(
+      "sunbird-developer-mode",
+      "Developer Mode",
+      Some(
+         "Unlock unsupported options such as installing any Windows Discord build from \
+          manifests. You will not receive support while this is enabled.",
       ),
-   );
-   dev_card = b.push_div(dev_card, b.divider());
-   dev_card = b.push_div(
-      dev_card,
-      b.switch_row(
-         "sunbird-developer-mode",
-         "Developer Mode",
-         Some(
-            "Unlock unsupported options such as installing any Windows Discord build from \
-             manifests. You will not receive support while this is enabled.",
-         ),
-         crate::config::load().developer_mode,
-         Action::ToggleDeveloperMode,
+      crate::config::load().developer_mode,
+      Action::ToggleDeveloperMode,
+   ));
+   rows.push(b.action_row(
+      "sunbird-open-devtools",
+      "Runtime Console & DevTools",
+      &format!(
+         "Evaluate JavaScript in QuickJS and view live runtime logs ({}).",
+         phoenix_ui_desktop::DEVTOOLS_SHORTCUT
       ),
-   );
-   dev_card = b.push_div(dev_card, b.divider());
-   dev_card = b.push_div(
-      dev_card,
-      b.action_row(
-         "sunbird-open-devtools",
-         "Runtime Console & DevTools",
-         &format!(
-            "Evaluate JavaScript in QuickJS and view live runtime logs ({}).",
-            phoenix_ui_desktop::DEVTOOLS_SHORTCUT
-         ),
-         "Open DevTools",
-         BtnVariant::Secondary,
-         BtnSize::Medium,
-         Action::OpenDevTools,
-      ),
-   );
-   dev_card = b.push_div(dev_card, b.divider());
+      "Open DevTools",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::OpenDevTools,
+   ));
    let (desc, button, action) = if crate::safe_mode::reason().is_some() {
       (
          "Plugins are off for this start. Restart to load them again.",
@@ -108,89 +91,53 @@ fn developer_card(b: &Builder) -> RawDiv {
          Action::RestartWithoutPlugins,
       )
    };
-   dev_card = b.push_div(
-      dev_card,
-      b.action_row(
-         "sunbird-safe-mode",
-         "Safe Mode",
-         desc,
-         button,
-         BtnVariant::Secondary,
-         BtnSize::Medium,
-         action,
-      ),
-   );
-   dev_card
+   rows.push(b.action_row(
+      "sunbird-safe-mode",
+      "Safe Mode",
+      desc,
+      button,
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      action,
+   ));
+   rows
 }
 
-/// How the launcher starts Sunbird (`launcher.conf`), and what failed to hook.
-fn startup_card(b: &Builder) -> RawDiv {
+/// How the launcher starts Sunbird (`launcher.conf`).
+fn startup_rows(b: &Builder) -> Vec<RawDiv> {
    let config = crate::config::load();
-   let mut start_card = b.card(12.0, 16.0, 8.0, 0.20);
-   start_card = b.push_div(
-      start_card,
-      b.switch_row(
-         "sunbird-auto-start",
-         "Start Sunbird on login",
-         Some("Open Discord with Sunbird when you sign in to your computer."),
-         config.auto_start,
-         Action::SetStartupSetting(|config, on| config.auto_start = on),
-      ),
-   );
+   let mut rows = vec![b.switch_row(
+      "sunbird-auto-start",
+      "Start Sunbird on login",
+      Some("Open Discord with Sunbird when you sign in to your computer."),
+      config.auto_start,
+      Action::SetStartupSetting(|config, on| config.auto_start = on),
+   )];
    #[cfg(windows)]
    {
-      start_card = b.push_div(start_card, b.divider());
-      start_card = b.push_div(
-         start_card,
-         b.switch_row(
-            "sunbird-start-minimized",
-            "Start minimized on login",
-            Some("Open Discord in the system tray when Sunbird starts at Windows sign-in."),
-            config.start_minimized,
-            Action::SetStartupSetting(|config, on| config.start_minimized = on),
-         ),
-      );
+      rows.push(b.switch_row(
+         "sunbird-start-minimized",
+         "Start minimized on login",
+         Some("Open Discord in the system tray when Sunbird starts at Windows sign-in."),
+         config.start_minimized,
+         Action::SetStartupSetting(|config, on| config.start_minimized = on),
+      ));
    }
-   start_card = b.push_div(start_card, b.divider());
-   start_card = b.push_div(
-      start_card,
-      b.switch_row(
-         "sunbird-auto-update",
-         "Auto-update Sunbird on launch",
-         Some("Download the newest Sunbird loader each time the launcher starts Discord."),
-         config.auto_update,
-         Action::SetStartupSetting(|config, on| config.auto_update = on),
-      ),
-   );
-   let failed = crate::health::snapshot().feature_failures();
-   if !failed.is_empty() {
-      let names = failed
-         .iter()
-         .map(|patch| patch.name)
-         .collect::<Vec<_>>()
-         .join(", ");
-      start_card = b.push_div(start_card, b.divider());
-      start_card = b.push_div(
-         start_card,
-         b.text_block(
-            "Patch Health",
-            &format!(
-               "Some features did not hook on this Discord build and are off: {names}. The rest \
-                of Sunbird works."
-            ),
-         ),
-      );
-   }
-   start_card
+   rows.push(b.switch_row(
+      "sunbird-auto-update",
+      "Auto-update Sunbird on launch",
+      Some("Download the newest Sunbird loader each time the launcher starts Discord."),
+      config.auto_update,
+      Action::SetStartupSetting(|config, on| config.auto_update = on),
+   ));
+   rows
 }
 
-/// Sunbird's own update check, Discord's own update on Windows and Linux, then the
+/// Sunbird's own update check and Discord's on Windows and Linux, then the
 /// server invite.
-pub(super) fn updater_card(b: &Builder) -> RawDiv {
+pub(super) fn updater_tab(b: &Builder) -> RawDiv {
    let (desc, button, variant, action) = update_state();
-   let mut card = b.card(10.0, 16.0, 8.0, 0.20);
-   card = b.push_div(
-      card,
+   let mut rows = vec![
       b.action_row(
          "sunbird-updates",
          "Sunbird Updates",
@@ -200,24 +147,24 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
          BtnSize::Medium,
          action,
       ),
-   );
-   card = b.push_div(b.push_div(card, b.divider()), channel_row(b));
+      channel_row(b),
+   ];
    #[cfg(any(windows, target_os = "linux"))]
    {
       // A switch to prerelease shows its download under the switch.
       if !matches!(crate::channel_gate::gate(), crate::channel_gate::Gate::Staging(_)) {
-         card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
+         rows.push(discord_row(b));
       }
       if crate::config::load().developer_mode {
-         card = b.push_div(b.push_div(card, b.divider()), discord_manifest_row(b));
+         rows.push(discord_manifest_row(b));
       }
    }
    #[cfg(target_os = "macos")]
-   if let Some(row) = discord_info_row(b) {
-      card = b.push_div(b.push_div(card, b.divider()), row);
-   }
-   card = b.push_div(b.push_div(card, b.divider()), server_row(b));
-   card
+   rows.extend(discord_info_row(b));
+   sections(b, vec![
+      section(b, "Updates", rows),
+      section(b, "Community", vec![server_row(b)]),
+   ])
 }
 
 /// The Stable/Prerelease switch. The launcher fetches the chosen channel's

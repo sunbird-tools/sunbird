@@ -11,10 +11,14 @@ use super::{
    RawDiv,
    UiState,
    chain,
-   chrome::Theme,
+   chrome::{
+      self,
+      Theme,
+   },
    fraction,
    gpui_px,
    matches_query,
+   page::header,
 };
 
 /// Settings' gear, for a card whose plugin or theme has settings.
@@ -61,6 +65,9 @@ pub(super) fn render_tab(
          })
          .collect(),
    };
+   let on = plugins.iter().filter(|plugin| plugin.state.is_on()).count();
+   let about = format!("{on} of {} on", plugins.len());
+   let root = b.push_div(root, header(b, "Plugins", &about, None));
    let (root, query) = super::page::toolbar(b, root, search, &dropdown, toolbar_actions(b));
 
    let cards = plugins
@@ -76,7 +83,10 @@ pub(super) fn render_tab(
    } else {
       "No plugins match the current filters."
    };
-   b.push_div(root, grid(b, "Plugins", cards, empty, Some(bulk_links(b))))
+   b.push_div(
+      root,
+      grid(b, "Installed", cards, empty, Some(bulk_links(b))),
+   )
 }
 
 /// Enable All and Disable All as small green and red chips beside the plugin
@@ -159,6 +169,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
       ("LinkPlus", "Install from URL", Action::OpenInstallUrl),
       ("FileUp", "Install from File", Action::InstallFromFile),
       ("Folder", "Open Plugins Folder", Action::OpenPluginsFolder),
+      ("Refresh", "Reload All", Action::ReloadAll),
       ("Download", "Import Plugin List", Action::ImportPlugins),
       ("Upload", "Export Plugin List", Action::ExportPlugins),
    ];
@@ -178,22 +189,21 @@ const BROKEN: [f32; 4] = [0.0, 0.85, 0.68, 1.0];
 /// A plugin's card: its name, description and desktop support on the left,
 /// the gear or info icon and its switch on the right.
 fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
-   let mut desc = plugin.header.description.clone().unwrap_or_default();
-   // The modal shows the whole error; a stack trace would stretch the card.
-   if let Some(err) = plugin.state.error().and_then(|err| err.lines().next()) {
-      if !desc.is_empty() {
-         desc.push_str(" · ");
-      }
-      desc.push_str("Error: ");
-      desc.push_str(err);
-   }
+   let desc = plugin.header.description.as_deref().unwrap_or_default();
    let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
    let badge = if broken {
       b.chip("Broken on this Discord build", BROKEN, 0.14)
    } else {
       b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform))
    };
-   let text = card_text(b, &plugin.name, &desc, badge);
+   let mut text = card_text(b, &plugin.name, desc, badge);
+   // The modal shows the whole error; a stack trace would stretch the card.
+   if let Some(err) = plugin.state.error().and_then(|err| err.lines().next()) {
+      let line = b
+         .text_line(&format!("Error: {err}"), b.theme.danger, 13.0)
+         .unwrap_or_else(|| b.text_block("Error", err));
+      text = b.push_div(text, line);
+   }
 
    let mut controls = b.h_row(8.0, false);
    let (svg, fallback, label) = if plugin.settings.is_empty() {
@@ -262,8 +272,8 @@ pub(super) fn grid(
    let mut head = b.h_row(12.0, true);
    if let Some(label) = b.text_line_weighted(
       &format!("{title} ({})", cards.len()),
-      b.theme.text,
-      16.0,
+      b.theme.muted,
+      14.0,
       Some(600.0),
    ) {
       head = b.push_div(head, label);
@@ -273,7 +283,7 @@ pub(super) fn grid(
    }
    body = b.push_div(body, head);
    if cards.is_empty() {
-      let mut message = b.card(8.0, 16.0, 8.0, 0.18);
+      let mut message = b.card(8.0);
       message = b.push_div(message, b.text_block("Nothing here", empty));
       return b.push_div(body, message);
    }
@@ -290,7 +300,8 @@ pub(super) fn grid(
          let mut spacer = b.raw_div();
          b.style_div(&mut spacer, |s| {
             s.length(s.at.size[0], fraction(0.5));
-            s.float(s.at.flex_shrink, 0.0);
+            // Flexbox shrinks by the width inside the padding.
+            s.lengths(&s.at.padding, gpui_px(chrome::CARD_PAD));
          });
          row = b.push_div(row, spacer);
       }
@@ -308,13 +319,9 @@ pub(super) fn frame(b: &Builder, body: RawDiv, controls: RawDiv) -> RawDiv {
       s.lengths(&s.at.gap, gpui_px(12.0));
       s.set(s.at.align_items, ALIGN_START);
       s.set(s.at.justify_content, JUSTIFY_SPACE_BETWEEN);
-      s.lengths(&s.at.border_widths, gpui_px(1.0));
-      s.lengths(&s.at.corner_radii, gpui_px(10.0));
-      s.lengths(&s.at.padding, gpui_px(14.0));
-      s.hsla(s.at.border_color, Theme::alpha(b.theme.border, 0.24));
-      // A faint tint of the text color lifts the card off whatever the theme
-      // paints behind it, where a solid surface gray clashed with dark themes.
-      s.solid_background(Theme::alpha(b.theme.text, 0.03));
+      s.lengths(&s.at.corner_radii, gpui_px(chrome::CARD_RADIUS));
+      s.lengths(&s.at.padding, gpui_px(chrome::CARD_PAD));
+      s.solid_background(b.theme.surface());
       s.length(s.at.size[0], fraction(0.5));
       // Flex items keep their content's width unless allowed below it, which
       // pushed the pair past the page and the text past the controls.

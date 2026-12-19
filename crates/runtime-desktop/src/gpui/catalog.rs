@@ -84,6 +84,8 @@ pub(super) fn render_tab(
    let mut actions = b.h_row(12.0, false);
    actions = hide_installed(b, actions, ui.catalog_installed);
    actions = b.push_div(actions, buttons);
+   let about = "Official plugins and those of the repositories you add.";
+   let root = b.push_div(root, super::page::header(b, "Plugin Catalog", about, None));
    let (mut root, query) = super::page::toolbar(b, root, search, &dropdown, actions);
 
    repos::fetch_all(false);
@@ -123,7 +125,7 @@ pub(super) fn render_tab(
       root,
       super::plugins::grid(
          b,
-         "Plugin Catalog",
+         "Available",
          cards,
          "No plugins match the current filters.",
          None,
@@ -176,7 +178,7 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
    }
    match catalog {
       Catalog::Unfetched | Catalog::Loading => {
-         let mut message = b.card(8.0, 14.0, 8.0, 0.18);
+         let mut message = b.card(8.0);
          message = b.push_div(
             message,
             b.text_block(
@@ -187,7 +189,7 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
          (b.push_div(root, message), Vec::new())
       },
       Catalog::Failed(err) => {
-         let mut message = b.card(8.0, 14.0, 8.0, 0.22);
+         let mut message = b.card(8.0);
          message = b.push_div(
             message,
             b.action_row(
@@ -209,7 +211,7 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
 /// The repositories the user added, each with what its last fetch found and
 /// a button that removes it.
 fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
-   let mut card = b.card(10.0, 14.0, 8.0, 0.22);
+   let mut card = b.card(10.0);
    card = b.push_div(
       card,
       b.text_block(
@@ -294,11 +296,6 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    };
    let text = super::plugins::card_text(b, &item.name, &desc, badge);
 
-   let variant = if installed {
-      BtnVariant::Secondary
-   } else {
-      BtnVariant::Primary
-   };
    // Nothing this platform cannot run offers an install.
    let mut controls = b.h_row(8.0, false);
    if item.platform.supported() {
@@ -306,7 +303,7 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
          controls,
          &format!("sunbird-cat-{}", item.name),
          if installed { "Reinstall" } else { "Install" },
-         variant,
+         BtnVariant::Secondary,
          BtnSize::Small,
          item.repo.as_ref().map_or_else(
             || Action::InstallCatalog(item.name.clone()),
