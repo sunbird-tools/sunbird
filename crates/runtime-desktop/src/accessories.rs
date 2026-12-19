@@ -51,10 +51,6 @@ use crate::{
    },
 };
 
-/// Offset of the pending/sending message text color inside `RowColors`
-/// (verified at `0x14a741c1f`: `mov edx, [r12 + 0x34]`).
-const ROW_COLORS_MUTED_DELTA: usize = 0x34;
-
 /// Three arguments before build 2383, six from it and nine, the return slot
 /// first, from 2.0.100825 ([`settings::DeleteIds`]). Passing nine to older
 /// builds only hands them registers and stack slots they never read, and the
@@ -816,23 +812,14 @@ unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl F
 
    let base_off = ROW_COLORS_OFFSET.load(Ordering::Relaxed);
    // SAFETY: `config` lives on `MessageRow::render`'s thread-local stack frame;
-   // we temporarily override the two POD `u32` `0xRRGGBBAA` body text color
-   // slots (`row_colors + 0x00` default and `+ 0x34` pending/muted) and restore
-   // them on return.
+   // we temporarily override the POD `u32` `0xRRGGBBAA` body text color at
+   // `row_colors + 0x00` and restore it on return.
    unsafe {
-      let default_ptr = config.cast::<u8>().add(base_off);
-      let muted_ptr = config.cast::<u8>().add(base_off + ROW_COLORS_MUTED_DELTA);
-      let saved_default = default_ptr.cast::<u32>().read_unaligned();
-      let saved_muted = muted_ptr.cast::<u32>().read_unaligned();
-      default_ptr
-         .cast::<u32>()
-         .write_unaligned(color.over(saved_default));
-      muted_ptr
-         .cast::<u32>()
-         .write_unaligned(color.over(saved_muted));
+      let color_ptr = config.byte_add(base_off).cast::<u32>();
+      let saved = color_ptr.read_unaligned();
+      color_ptr.write_unaligned(color.over(saved));
       let out = build();
-      default_ptr.cast::<u32>().write_unaligned(saved_default);
-      muted_ptr.cast::<u32>().write_unaligned(saved_muted);
+      color_ptr.write_unaligned(saved);
       out
    }
 }
