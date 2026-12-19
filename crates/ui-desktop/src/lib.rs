@@ -12,6 +12,8 @@
 #[cfg(windows)] mod webview;
 #[cfg(windows)] pub use webview::alt_gr_down;
 #[cfg(windows)] mod windows;
+mod sound;
+#[cfg(any(target_os = "linux", all(test, unix)))] mod sound_process;
 
 use std::{
    path::PathBuf,
@@ -236,6 +238,10 @@ trait DesktopHost {
    }
 
    fn notify(_title: &str, _body: &str) {}
+
+   fn play_sound(_queue: bool) -> Result<(), Error> {
+      Err(Error::Unsupported)
+   }
 
    fn notify_caps() -> NotifyCaps {
       NotifyCaps::default()
@@ -596,6 +602,11 @@ pub fn notify(title: &str, body: Option<&str>) {
          }
       },
    }
+}
+
+/// Plays one soft completion tone, or three ascending tones for a finished queue.
+pub fn play_sound(queue: bool) -> Result<(), Error> {
+   sound::play(queue)
 }
 
 #[cfg(test)]

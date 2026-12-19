@@ -1248,6 +1248,18 @@ fn reg_err(what: &str, code: i32) -> Error {
 pub struct Host;
 
 impl DesktopHost for Host {
+   fn play_sound(queue: bool) -> Result<(), Error> {
+      #[link(name = "winmm")]
+      unsafe extern "system" {
+         fn PlaySoundW(sound: *const u16, module: *mut c_void, flags: u32) -> i32;
+      }
+      let wave = crate::sound::wave(queue);
+      // SAFETY: SND_MEMORY reads the complete WAV held by the shared worker;
+      // synchronous playback returns before its buffer is dropped.
+      let played = unsafe { PlaySoundW(wave.as_ptr().cast(), ptr::null_mut(), 0x0004 | 0x0002) };
+      if played == 0 { Err(Error::Platform { message: "PlaySoundW failed".to_owned() }) } else { Ok(()) }
+   }
+
    #[expect(
       clippy::cast_precision_loss,
       reason = "screen pixels stay far inside what f32 counts exactly"

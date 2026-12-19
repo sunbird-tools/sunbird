@@ -73,6 +73,7 @@ pub mod update;
 pub mod wasm;
 
 pub use platform::{
+   ActivityProtection,
    Align,
    BannerPicture,
    ButtonSpec,
@@ -347,6 +348,7 @@ pub struct Header {
    pub description: Option<String>,
    pub version:     Option<String>,
    pub author:      Option<String>,
+   pub source:      Option<String>,
    /// `// @enabled false`, for plugins that stay off until the user turns
    /// them on.
    pub default_off: bool,
@@ -382,6 +384,7 @@ impl From<&str> for Header {
             "description" => header.description = Some(value.to_owned()),
             "version" => header.version = Some(value.to_owned()),
             "author" => header.author = Some(value.to_owned()),
+            "source" => header.source = Some(value.to_owned()),
             "platform" => {
                let targets = value.split(',').map(|target| target.trim().to_owned()).collect();
                header.platform = PluginPlatform::AnyOf(targets);

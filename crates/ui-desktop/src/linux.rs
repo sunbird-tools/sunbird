@@ -315,6 +315,28 @@ const fn platform(message: String) -> Error {
 pub struct Host;
 
 impl DesktopHost for Host {
+   fn play_sound(queue: bool) -> Result<(), Error> {
+      let wave = crate::sound::wave(queue);
+      let mut child = Command::new("aplay")
+         .args(["--quiet", "-"])
+         .stdin(Stdio::piped())
+         .stdout(Stdio::null())
+         .stderr(Stdio::null())
+         .spawn()
+         .map_err(|err| {
+            Error::Platform {
+               message: format!("aplay: {err}"),
+            }
+         })?;
+      crate::sound_process::play(&mut child, &wave, std::time::Duration::from_secs(3)).map_err(
+         |error| {
+            Error::Platform {
+               message: format!("aplay: {error}"),
+            }
+         },
+      )
+   }
+
    fn pointer() -> Option<Pointer> {
       crate::pointer_source()
    }

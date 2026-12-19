@@ -147,6 +147,7 @@ struct Manifest {
    description: Option<String>,
    version:     Option<String>,
    author:      Option<String>,
+   source:      Option<String>,
    #[serde(default)]
    enabled:     Option<bool>,
    min_sunbird: Option<String>,
@@ -328,6 +329,11 @@ enum Lifecycle {
    Running { session: Arc<Session>, traps: u32 },
    Backoff { token: u64, traps: u32 },
    Failed(String),
+}
+
+/// Holds the requesting instance's lifecycle lock for a synchronous native mutation or IPC write.
+pub struct ActivityWrite<'a> {
+   _state: MutexGuard<'a, Lifecycle>,
 }
 
 fn token() -> u64 {
@@ -787,6 +793,7 @@ impl Host {
          description: manifest.description,
          version:     manifest.version,
          author:      manifest.author,
+         source:      manifest.source,
          default_off: manifest.enabled == Some(false),
          min_sunbird: manifest.min_sunbird,
          min_discord: manifest.min_discord,
@@ -1218,6 +1225,15 @@ impl Plugin {
       }
    }
 
+   fn activity_write(&self, owner: &Weak<Session>) -> Result<ActivityWrite<'_>, String> {
+      let state = lock(&self.state);
+      if matches!(&*state, Lifecycle::Running { session, .. } if Arc::as_ptr(session) == owner.as_ptr()) {
+         Ok(ActivityWrite { _state: state })
+      } else {
+         Err("plugin session ended".to_owned())
+      }
+   }
+
    fn requested(&self) -> bool {
       match *lock(&self.state) {
          Lifecycle::Unsupported { requested } => requested,
@@ -1585,6 +1601,53 @@ mod platform_tests {
       assert!(plugin.session().is_none());
       assert!(host.toggled().0.iter().any(|enabled| enabled == name));
       host.unload(name);
+   }
+
+   #[test]
+   fn activity_writes_are_exclusive_to_the_current_plugin_instance() {
+      let bytes = component(r#"{"enabled":false}"#);
+      let dir = std::env::temp_dir().join("sunbird-activity-owner-test");
+      let host = start(&dir).unwrap();
+      let name = "activity-owner-fixture";
+      let choices = Choices::default();
+      let checked = host.check_for_choices(name, &bytes, &choices).unwrap();
+      host.load_checked(
+         name,
+         Source::Bytes(bytes.clone().into()),
+         &bytes,
+         choices,
+         checked,
+         dir.join("storage.json"),
+      );
+      let plugin = host.plugin(name).unwrap();
+      let install = || {
+         let session = Arc::new(Session::new(Arc::clone(&plugin.shared), Arc::downgrade(&plugin)));
+         let owner = Arc::downgrade(&session);
+         *lock(&plugin.state) = Lifecycle::Running { session, traps: 0 };
+         owner
+      };
+      let first = install();
+      let write = plugin.activity_write(&first).unwrap();
+      assert!(plugin.state.try_lock().is_err());
+      drop(write);
+      plugin.stop(Lifecycle::Off);
+      assert!(plugin.activity_write(&first).is_err());
+      let second = install();
+      assert!(plugin.activity_write(&first).is_err());
+      assert!(plugin.activity_write(&second).is_ok());
+      host.unload(name);
+      assert!(plugin.activity_write(&second).is_err());
+   }
+
+   #[test]
+   fn source_link_survives_component_metadata() {
+      let bytes = component(r#"{"source":"https://example.com/plugin"}"#);
+      assert_eq!(manifest(&bytes).unwrap().source.as_deref(),
+         Some("https://example.com/plugin"));
+      assert!(manifest(&component("{}")).unwrap().source.is_none());
+      assert_eq!(crate::Header::from("// @source https://example.com/plugin").source.as_deref(),
+         Some("https://example.com/plugin"));
+      assert!(crate::Header::from("// @version 1.0").source.is_none());
    }
 
    #[test]

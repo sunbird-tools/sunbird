@@ -1018,6 +1018,14 @@ pub enum CommandOutcome {
    Send(String),
 }
 
+/// A retained native client's suppression, shared with explicitly protected IPC
+/// work.
+pub trait ActivityProtection: Send + Sync {
+   fn account(&self) -> u64;
+   /// Confirms the same front account and retained native client without writing.
+   fn current(&self) -> bool;
+}
+
 pub trait Platform: Sync {
    /// Sends `request` through the platform's own HTTP stack.
    fn send(&self, request: &Request) -> Result<Response, FetchError>;
@@ -1048,6 +1056,33 @@ pub trait Platform: Sync {
    /// own user settings update. Desktop only.
    fn set_game_activity(&self, _shown: bool) -> Result<(), DiscordError> {
       Err(DiscordError::NotOnThisPlatform)
+   }
+
+   fn suppress_game_activity(
+      &self,
+      _restore_shown: bool,
+   ) -> Result<Arc<dyn ActivityProtection>, DiscordError> {
+      Err(DiscordError::NotOnThisPlatform)
+   }
+
+   /// Reads and hides the confirmed account's current native setting
+   /// atomically.
+   fn suppress_game_activity_for<'a>(
+      &self,
+      _expected: u64,
+      _acquire: &dyn Fn() -> Result<crate::wasm::ActivityWrite<'a>, String>,
+   ) -> Result<Arc<dyn ActivityProtection>, String> {
+      Err("native activity suppression is unavailable on this platform".to_owned())
+   }
+
+   fn start_game_session<'a>(
+      &self,
+      _application: u64,
+      _user: u64,
+      _protection: Option<Arc<dyn ActivityProtection>>,
+      _acquire: &dyn Fn() -> Result<crate::wasm::ActivityWrite<'a>, String>,
+   ) -> Result<Box<dyn Send + Sync>, String> {
+      Err("local game sessions are unavailable on this platform".to_owned())
    }
 
    /// Turns the account's switch `key`, a dotted settings key like
@@ -1135,6 +1170,11 @@ pub trait Platform: Sync {
    fn logged(&self, _target: &str) {}
 
    fn toast(&self, message: &str);
+
+   /// Plays one completion tone, or three ascending tones for a finished queue.
+   fn play_sound(&self, _queue: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
 
    fn notify(&self, notice: Notice<'_>);
 

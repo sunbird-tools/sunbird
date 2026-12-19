@@ -1231,6 +1231,7 @@ dependencies = [
  "phoenix-themes",
  "phoenix-ui-desktop",
  "rquickjs",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1286,6 +1287,7 @@ name = "phoenix-ui-desktop"
 version = "0.8.5"
 dependencies = [
  "flub",
+ "libc",
  "log",
 ]
 
