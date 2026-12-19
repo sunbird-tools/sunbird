@@ -470,9 +470,7 @@ impl State {
       session.into_iter().chain([&self.dms])
    }
 
-   /// The account `supplemental` is for, by the servers both events list.
-   /// `None` when that doesn't settle it, as a DM missing from the menu is
-   /// better than another account's in it.
+   /// `None` when unsure, as a missing DM is better than another account's.
    fn started(&mut self, supplemental: &Value) -> Option<u64> {
       let guilds = guild_ids(supplemental);
       let at = if let [only] = self.starting.as_slice() {
