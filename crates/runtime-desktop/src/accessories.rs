@@ -5,12 +5,15 @@
 //! a text color.
 
 use std::{
+   collections::HashSet,
    ffi::c_void,
    ptr,
    sync::{
       Arc,
       LazyLock,
+      Mutex,
       OnceLock,
+      PoisonError,
       RwLock,
       atomic::{
          AtomicBool,
@@ -101,24 +104,34 @@ type RenderRowFn = unsafe extern "C" fn(
 /// One rendered plugin message accessory line for Desktop GPUI.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderedAccessory {
-   pub priority:   i32,
-   pub text:       String,
-   pub color:      Option<u32>,
-   pub tint:       Option<u32>,
+   pub priority:       i32,
+   pub text:           String,
+   pub color:          Option<u32>,
+   pub tint:           Option<u32>,
    /// Mixed into the body text's own color, its alpha the share. Only the body
    /// text takes it, and a tint wins over it.
-   pub text_color: Option<u32>,
+   pub text_color:     Option<u32>,
+   /// Mentions of these users in the body drawn in these colors, the way
+   /// Discord draws a mention of a colored role.
+   pub mention_colors: Vec<MentionColor>,
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
-   pub icons:      Vec<gpui::Icon>,
+   pub icons:          Vec<gpui::Icon>,
    /// Where in a channel row it draws.
-   pub side:       Side,
+   pub side:           Side,
    /// From a `message-header` decorator: drawn after the author's name where
    /// the message has a header, under its content where it has none.
-   pub header:     bool,
+   pub header:         bool,
    /// `text` as Discord markup with the names it shows, drawn in its place
    /// under a message.
-   pub markup:     Option<Arc<crate::markup::Prepared>>,
+   pub markup:         Option<Arc<crate::markup::Prepared>>,
+}
+
+/// A plugin's color for mentions of one user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MentionColor {
+   pub user_id: u64,
+   pub argb:    u32,
 }
 
 /// Where a channel decoration draws in its row.
@@ -143,6 +156,7 @@ impl RenderedAccessory {
          color: rendered.color(),
          tint: rendered.tint,
          text_color: None,
+         mention_colors: Vec::new(),
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          side,
          header: false,
@@ -327,6 +341,35 @@ pub fn clear_cache() {
    }
 }
 
+/// Messages whose accessories rendered before their row staged the drawn
+/// message, so their renders saw no `message`.
+static UNDRAWN: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Undrawn messages kept before starting over.
+const MAX_UNDRAWN: usize = 1024;
+
+/// Notes that `message_id`'s accessories rendered without its drawn message.
+pub fn rendered_undrawn(message_id: u64) {
+   let mut undrawn = UNDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+   if undrawn.len() >= MAX_UNDRAWN {
+      undrawn.clear();
+   }
+   undrawn.insert(message_id);
+}
+
+/// Renders `message_id`'s accessories again once its row stages the drawn
+/// message, when they rendered without it, so what a render read from
+/// `message` (its mentions' colors, say) is not left out until the next
+/// update.
+pub fn row_drawn(message_id: u64) {
+   if UNDRAWN
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .remove(&message_id)
+   {
+      redecorate(Some(message_id));
+   }
+}
+
 /// An explicit update supersedes the previous render and its promises.
 pub fn begin_render(message_id: u64) -> Option<u64> {
    let mut map = CACHE.write().ok()?;
@@ -481,31 +524,37 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
          .collect::<Vec<_>>();
       (!items.is_empty()).then_some(items)
    };
-   if CACHE.read().is_ok_and(|map| map.contains_key(message_id)) {
-      return cached();
+   if !CACHE.read().is_ok_and(|map| map.contains_key(message_id)) && render_missing(message_id) {
+      // The body's colors were read earlier in this render, so new ones need
+      // another.
+      render.redraw_tint();
    }
-   let revision = CACHE.write().ok().and_then(|mut map| {
+   cached()
+}
+
+/// Renders `message_id`'s accessories when the cache has no entry for it:
+/// inline when the plugin engine is free, else on the worker. True when an
+/// inline render published colors for the message's body.
+fn render_missing(message_id: u64) -> bool {
+   let Some(revision) = CACHE.write().ok().and_then(|mut map| {
       if map.contains_key(message_id) {
          return None;
       }
       map.insert(message_id, CacheEntry::Pending(Vec::new()));
       map.revision(message_id)
-   })?;
+   }) else {
+      return false;
+   };
    let Some(items) = render_now(&SLOW, |engine| {
       crate::js::ui::render_accessories(engine, message_id, revision)
    }) else {
       let _ = ensure_worker().send(message_id);
-      return None;
+      return false;
    };
-   // The body's colors were read earlier in this render, so new ones need
-   // another.
-   let recolors = items
-      .iter()
-      .any(|item| item.tint.is_some() || item.text_color.is_some());
-   if publish(message_id, items, revision) && recolors {
-      render.redraw_tint();
-   }
-   cached()
+   let recolors = items.iter().any(|item| {
+      item.tint.is_some() || item.text_color.is_some() || !item.mention_colors.is_empty()
+   });
+   publish(message_id, items, revision) && recolors
 }
 
 /// Whether message accessories took too long to render inline.
@@ -542,6 +591,23 @@ pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
       },
       _ => Vec::new(),
    }
+}
+
+/// The color plugins gave mentions of a user `mentioned` accepts in
+/// `message_id`'s body, for the mention style detour (called inside
+/// `MessageRow::render`). The last accessory naming the user wins: the
+/// highest priority, and among equal priorities the last to settle.
+#[cfg(x86_desktop)]
+pub fn mention_color(message_id: u64, mentioned: impl Fn(u64) -> bool) -> Option<u32> {
+   CACHE
+      .read()
+      .ok()?
+      .get(message_id)?
+      .shown()
+      .iter()
+      .rev()
+      .flat_map(|item| item.mention_colors.iter())
+      .find_map(|color| mentioned(color.user_id).then_some(color.argb))
 }
 
 /// Fast read-only tint lookup for the header detours (called inside
@@ -885,6 +951,15 @@ unsafe extern "C" fn render_row_detour(
             crate::rows::rendering(rc.add(ROW_VALUE.load(Ordering::Relaxed)), message_id);
          }
       }
+   }
+   // Rendered ahead of the row, once its drawn message is staged, so the body
+   // reads the colors a synchronous render gives on this frame.
+   if message_id != 0
+      && WRAPS_ROWS.load(Ordering::Acquire)
+      && active()
+      && !CACHE.read().is_ok_and(|map| map.contains_key(message_id))
+   {
+      let _ = render_missing(message_id);
    }
    let prev = RENDERING.with(|slot| slot.replace(message_id));
    // SAFETY: forwards all arguments verbatim to the original
