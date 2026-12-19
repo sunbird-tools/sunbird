@@ -233,6 +233,18 @@ scenario!(offers_no_dm_only_another_account_has, |app| {
    );
 });
 
+scenario!(offers_no_dm_of_a_session_that_started_unseen, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   assert_eq!(pinned_after(app, &[Arrival::TheirDm]), None);
+   assert_eq!(
+      pinned_after(app, &[Arrival::MySession, Arrival::TheirDm,]),
+      None
+   );
+   assert_eq!(pinned_after(app, &[Arrival::MyDm]), Some(21));
+});
+
 scenario!(
    collapse_survives_a_restart_and_the_layout_leaves_with_the_plugin,
    |app| {

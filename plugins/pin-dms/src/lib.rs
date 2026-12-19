@@ -470,25 +470,25 @@ impl State {
       session.into_iter().chain([&self.dms])
    }
 
-   /// The account `supplemental` is for: the one starting or, of several, the
-   /// one in the same servers. `None` when that doesn't settle it, as a DM
-   /// missing from the menu is better than another account's in it.
+   /// The account `supplemental` is for, by the servers both events list.
+   /// `None` when that doesn't settle it, as a DM missing from the menu is
+   /// better than another account's in it.
    fn started(&mut self, supplemental: &Value) -> Option<u64> {
-      let at = match self.starting.len() {
-         0 => return current_user(),
-         1 => 0,
-         _ => {
-            let guilds = guild_ids(supplemental);
-            let mut same = self
-               .starting
-               .iter()
-               .enumerate()
-               .filter(|(_, session)| session.guilds == guilds)
-               .map(|(at, _)| at);
-            same.next().filter(|_| same.next().is_none())?
-         },
+      let guilds = guild_ids(supplemental);
+      let at = if let [only] = self.starting.as_slice() {
+         let apart =
+            !guilds.is_empty() && !only.guilds.is_empty() && only.guilds.is_disjoint(&guilds);
+         (!apart).then_some(0)
+      } else {
+         let mut same = self
+            .starting
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| session.guilds == guilds)
+            .map(|(at, _)| at);
+         same.next().filter(|_| same.next().is_none())
       };
-      Some(self.starting.swap_remove(at).account)
+      Some(self.starting.swap_remove(at?).account)
    }
 
    fn resolve_target(&self, target: MenuTarget, id: u64) -> Option<u64> {
@@ -1146,6 +1146,11 @@ impl Plugin for PinDms {
             Hook::ReadySupplemental => {
                if let Some(account) = state.started(&json) {
                   ingest_private_channels(state, &json, account);
+               } else {
+                  write(
+                     Level::Warn,
+                     "pin-dms: can't tell whose READY_SUPPLEMENTAL this is, new DMs may be missing",
+                  );
                }
             },
             Hook::ChannelCreate | Hook::ChannelUpdate => state.dms.record(&json, me),
