@@ -777,21 +777,43 @@ fn cached_message_and_me(channel_id: u64, message_id: u64) -> (Option<String>, O
    let Ok(db) = store::database(&state.files_dir()) else {
       return (None, None);
    };
+   (message_in(&db, channel_id, message_id), me_id_in(&db))
+}
+
+/// Message `message_id` as Phoenix's message store holds it.
+pub fn stored_message(channel_id: u64, message_id: u64) -> Option<String> {
+   let state = phoenix_runtime::state()?;
+   let db = store::database(&state.files_dir()).ok()?;
+   message_in(&db, channel_id, message_id)
+}
+
+fn message_in(db: &std::path::Path, channel_id: u64, message_id: u64) -> Option<String> {
    // Phoenix keys messages `<channel>:<message>`, each zero-padded to 20
    // digits.
    let rows = if channel_id != 0 {
-      store::query(&db, "SELECT v FROM messages WHERE k = ?", &[format!(
+      store::query(db, "SELECT v FROM messages WHERE k = ?", &[format!(
          "{channel_id:020}:{message_id:020}"
       )])
    } else {
-      store::query(&db, "SELECT v FROM messages WHERE k LIKE ? LIMIT 1", &[
+      store::query(db, "SELECT v FROM messages WHERE k LIKE ? LIMIT 1", &[
          format!("%:{message_id:020}"),
       ])
    };
-   let msg_json = rows
+   // A failed read is a miss to the menu or press, but not to the log.
+   rows
+      .inspect_err(|error| log::warn!("message store: can't read message {message_id}: {error}"))
       .ok()
-      .and_then(|rows| rows.first("v").and_then(Cell::text).map(str::to_owned));
-   (msg_json, me_id_in(&db))
+      .and_then(|rows| rows.first("v").and_then(Cell::text).map(str::to_owned))
+}
+
+/// Where a message context takes the message from.
+enum MessageAt {
+   /// A chat row's message, as double tap reads it: the chat menu's copy,
+   /// then the row cache. A search result's copy is skipped.
+   Row,
+   /// The menu's copy from when a row was pressed, if it had one. A later
+   /// menu's copy can hold another version of the message, so it is skipped.
+   Pressed(Option<String>),
 }
 
 fn build_message_context<'js>(
@@ -799,6 +821,7 @@ fn build_message_context<'js>(
    message_id: u64,
    channel_id: u64,
    include_message: bool,
+   at: MessageAt,
 ) -> rquickjs::Result<Object<'js>> {
    let arg = Object::new(ctx.clone())?;
    let id_str = message_id.to_string();
@@ -810,10 +833,21 @@ fn build_message_context<'js>(
       arg.set("channelId", Value::new_null(ctx.clone()))?;
    }
    let (msg_json, me_id) = if include_message {
-      let memory = context_menu::menu_message(message_id)
-         .or_else(|| crate::rows::json(message_id).map(|json| json.to_string()));
-      let (cached, me) = cached_message_and_me(channel_id, message_id);
-      (memory.or(cached), me)
+      let row = || crate::rows::json(message_id).map(|json| json.to_string());
+      let memory = match at {
+         // An old chat copy may predate an edit the row cache already has.
+         MessageAt::Row => {
+            context_menu::chat_menu_message(message_id, true)
+               .or_else(row)
+               .or_else(|| context_menu::chat_menu_message(message_id, false))
+         },
+         MessageAt::Pressed(pressed) => pressed.or_else(row),
+      };
+      // The store is read for the message only when no copy has it.
+      memory.map_or_else(
+         || cached_message_and_me(channel_id, message_id),
+         |json| (Some(json), me_id()),
+      )
    } else {
       (None, None)
    };
@@ -889,19 +923,36 @@ pub fn check_action_visible(
    action_id: u64,
    message_id: u64,
    channel_id: u64,
+   held: Option<String>,
 ) -> bool {
+   // What the rows press with, so a row shows for the message it acts on.
+   let at = MessageAt::Pressed(held);
    engine.with(|ctx| {
       check_visible(&ctx, action_id, "addMessageAction", |ctx| {
-         build_message_context(ctx, message_id, channel_id, true)
+         build_message_context(ctx, message_id, channel_id, true, at)
       })
    })
 }
 
 /// Invokes a registered `addMessageAction`'s `onPress(ctx)` callback.
-pub fn invoke_message_action(engine: &Engine, action_id: u64, message_id: u64, channel_id: u64) {
+/// `pressed` is the message's JSON from when the row was pressed, when the
+/// menu had it.
+pub fn invoke_message_action(
+   engine: &Engine,
+   action_id: u64,
+   message_id: u64,
+   channel_id: u64,
+   pressed: Option<String>,
+) {
    engine.with(|ctx| {
       invoke_action(&ctx, action_id, "addMessageAction", |ctx| {
-         build_message_context(ctx, message_id, channel_id, true)
+         build_message_context(
+            ctx,
+            message_id,
+            channel_id,
+            true,
+            MessageAt::Pressed(pressed),
+         )
       });
    });
 }
@@ -2664,7 +2715,7 @@ pub fn press_header_button(engine: &Engine, id: u64) {
       let Some((plugin, press)) = found else {
          return;
       };
-      let Ok(arg) = build_message_context(&ctx, 0, 0, false) else {
+      let Ok(arg) = build_message_context(&ctx, 0, 0, false, MessageAt::Pressed(None)) else {
          return;
       };
       if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
@@ -3079,7 +3130,7 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
       let Some((plugin, press)) = found else {
          return;
       };
-      let Ok(arg) = build_message_context(&ctx, 0, 0, false) else {
+      let Ok(arg) = build_message_context(&ctx, 0, 0, false, MessageAt::Pressed(None)) else {
          return;
       };
       if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
@@ -3328,7 +3379,7 @@ fn row_event<'js>(
    message_id: u64,
    held: Option<HeldKeys>,
 ) -> rquickjs::Result<Object<'js>> {
-   let ev = build_message_context(ctx, message_id, 0, true)?;
+   let ev = build_message_context(ctx, message_id, 0, true, MessageAt::Row)?;
    if let Some(held) = held {
       let keys = Object::new(ctx.clone())?;
       keys.set("backspace", held.backspace)?;

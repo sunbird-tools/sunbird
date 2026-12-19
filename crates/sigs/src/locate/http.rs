@@ -613,12 +613,12 @@ impl RequestWalk {
 /// offset`: x86 `movups`-style moves, arm64 `ldr`/`str` of a `q` register, or
 /// its `stp` of two.
 #[derive(Clone, Copy)]
-struct VectorMove {
-   load:   bool,
-   vreg:   usize,
-   base:   Reg,
-   offset: isize,
-   len:    usize,
+pub(crate) struct VectorMove {
+   pub(crate) load:   bool,
+   pub(crate) vreg:   usize,
+   pub(crate) base:   Reg,
+   pub(crate) offset: isize,
+   pub(crate) len:    usize,
 }
 
 /// The vector register `step` moves through memory, or one it overwrites
@@ -628,7 +628,7 @@ struct VectorMove {
    clippy::cast_possible_wrap,
    reason = "each field is masked to its encoded width before the cast"
 )]
-fn vector_move(image: &Image<'_>, step: &Step) -> Option<VectorMove> {
+pub(crate) fn vector_move(image: &Image<'_>, step: &Step) -> Option<VectorMove> {
    match step.native {
       Native::X86(mnemonic) if matches!(step.op, Op::Other) => {
          use iced_x86::{
@@ -718,7 +718,7 @@ fn rep_width(image: &Image<'_>, step: &Step) -> Option<usize> {
       .then_some(width)
 }
 
-fn x86_insn(image: &Image<'_>, step: &Step) -> Option<iced_x86::Instruction> {
+pub(crate) fn x86_insn(image: &Image<'_>, step: &Step) -> Option<iced_x86::Instruction> {
    let code = image.read(step.at, usize::from(step.len))?;
    let insn =
       iced_x86::Decoder::with_ip(64, code, step.at as u64, iced_x86::DecoderOptions::NONE).decode();

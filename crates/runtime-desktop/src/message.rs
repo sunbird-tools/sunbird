@@ -52,7 +52,7 @@ pub unsafe fn json(message: *const u8, id: u64) -> Option<String> {
    let (_, Some(dealloc)) = crate::discord::host_allocator() else {
       return None;
    };
-   let held = x86::read_memory(message.addr() + id_at, 8)?;
+   let held = x86::read_memory(message.addr().checked_add(id_at)?, 8)?;
    if held.as_slice() != id.to_le_bytes() {
       return None;
    }
@@ -65,6 +65,11 @@ pub unsafe fn json(message: *const u8, id: u64) -> Option<String> {
    // SAFETY: `message` is live, and the serializer is a `&mut Vec<u8>`
    // that Discord's allocator grows.
    let error = unsafe { serialize(message, &raw mut serializer) };
+   // Nothing to read or free: the allocator never gives out a null or oversized
+   // buffer.
+   if out.ptr.is_null() || out.cap > isize::MAX as usize {
+      return None;
+   }
    let json = (error.is_null() && out.len <= out.cap)
       // SAFETY: `out` holds `len` bytes the serializer wrote.
       .then(|| unsafe { slice::from_raw_parts(out.ptr, out.len) })

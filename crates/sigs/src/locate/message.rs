@@ -557,6 +557,41 @@ pub struct MessageWriter {
 /// keys and no `kind`. It passes `&message.id` in the fourth argument
 /// register beside the `id` key.
 pub fn message_writer(ix: &Index<'_>) -> Found<MessageWriter> {
+   let (serialize, message_id) = the_serializer(ix, |func, code| Some((func.start, code.id(ix)?)))?;
+   Ok(MessageWriter {
+      serialize: entry(ix, &ix.func(serialize)?)?,
+      message_id,
+   })
+}
+
+/// Where a `Message` keeps its id and its channel's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageIds {
+   /// `Message::id`.
+   pub id:         usize,
+   /// `Message::channel_id`.
+   pub channel_id: usize,
+}
+
+/// [`MessageIds`], as the [`MessageWriter`] serializer reads them, each
+/// beside its own key. The serializer is picked as [`message_writer`] picks
+/// it, so the two never settle on different ones.
+pub fn message_ids(ix: &Index<'_>) -> Found<MessageIds> {
+   let (id, channel_id) = the_serializer(ix, |_, code| {
+      Some((code.id(ix)?, code.field(ix, b"channel_id")))
+   })?;
+   Ok(MessageIds {
+      id,
+      channel_id: channel_id.ok_or("no channel_id beside its key in the Message serializer")?,
+   })
+}
+
+/// What `read` makes of the one serializer among the functions loading
+/// `"mention_everyone"`.
+fn the_serializer<T>(
+   ix: &Index<'_>,
+   read: impl Fn(&Func<'_>, &Serializer) -> Option<T>,
+) -> Found<T> {
    let mut loaders = ix
       .text(b"mention_everyone")
       .into_iter()
@@ -564,21 +599,123 @@ pub fn message_writer(ix: &Index<'_>) -> Found<MessageWriter> {
       .collect::<Vec<_>>();
    loaders.sort_unstable_by_key(|func| func.start);
    loaders.dedup_by_key(|func| func.start);
-   let found = loaders
+   let mut found = loaders
       .iter()
-      .filter_map(|func| serializer(ix, func))
+      .filter_map(|func| {
+         let code = serializer(ix, func)?;
+         read(func, &code)
+      })
       .collect::<Vec<_>>();
-   let &[(serialize, message_id)] = found.as_slice() else {
+   if found.len() != 1 {
       return Err(format!("{} Message serializers", found.len()));
-   };
-   Ok(MessageWriter {
-      serialize: entry(ix, &ix.func(serialize)?)?,
-      message_id,
-   })
+   }
+   Ok(found.remove(0))
 }
 
-/// `(func, message_id)` when `func` is the serializer.
-fn serializer(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize)> {
+/// The serializer's code, its key loads and the register it keeps the
+/// message in.
+struct Serializer {
+   code:  Vec<Step>,
+   keys:  Vec<KeyLoad>,
+   moved: usize,
+   base:  Reg,
+}
+
+/// A string the serializer loads the address of.
+struct KeyLoad {
+   /// The index in the serializer's code of the step that loads it.
+   step:  usize,
+   bytes: Vec<u8>,
+}
+
+impl Serializer {
+   /// The offset of the field serialized beside the one key `key`. `None`
+   /// unless exactly one call takes it.
+   fn field(&self, ix: &Index<'_>, key: &[u8]) -> Option<usize> {
+      let mut keys = self
+         .keys
+         .iter()
+         .filter(|load| load.bytes.starts_with(key) && self.takes(ix, load.step, key.len()));
+      let key_at = keys.next()?.step;
+      if keys.next().is_some() {
+         return None;
+      }
+      self.beside(ix, key_at)
+   }
+
+   /// The offset of `Message::id`, beside the `id` key the serializer opens
+   /// with, so a later key that starts with `id` doesn't make it ambiguous.
+   fn id(&self, ix: &Index<'_>) -> Option<usize> {
+      let key_at = self.keys.get(1)?.step;
+      self.takes(ix, key_at, 2).then_some(())?;
+      self.beside(ix, key_at)
+   }
+
+   /// Whether the call after the key loaded at step `key_at` takes it, `len`
+   /// bytes long, so a longer key that starts with it doesn't count.
+   fn takes(&self, ix: &Index<'_>, key_at: usize, len: usize) -> bool {
+      let sized = ix
+         .isa
+         .arg(2)
+         .zip(u64::try_from(len).ok())
+         .map(|(reg, value)| Op::Imm { reg, value });
+      sized.is_some() && self.last_write(ix, key_at, 2) == sized && self.takes_last(key_at)
+   }
+
+   /// The offset of the field the call after the key loaded at step `key_at`
+   /// serializes, from the address in its fourth argument register. The scan
+   /// covers both sides of the key: x86 forms the address before it, arm64
+   /// after.
+   fn beside(&self, ix: &Index<'_>, key_at: usize) -> Option<usize> {
+      let value = ix.isa.arg(3)?;
+      match self.last_write(ix, key_at, 3)? {
+         Op::Offset { reg, base, offset } if reg == value && base == self.base => {
+            self.moved.checked_add_signed(offset)
+         },
+         _ => None,
+      }
+   }
+
+   /// Whether the call after the key loaded at step `key_at` takes that key:
+   /// no other key is loaded between them.
+   fn takes_last(&self, key_at: usize) -> bool {
+      self.around(key_at).is_some_and(|(_, to)| {
+         !self
+            .keys
+            .iter()
+            .any(|other| other.step > key_at && other.step < to)
+      })
+   }
+
+   /// The steps from the call before the key loaded at step `key_at` to the
+   /// call after it, that one left out. `None` with no call after.
+   fn around(&self, key_at: usize) -> Option<(usize, usize)> {
+      let from = self
+         .code
+         .get(..key_at)?
+         .iter()
+         .rposition(flow::calls)
+         .map_or(0, |call| call + 1);
+      let to = key_at + self.code.get(key_at..)?.iter().position(flow::calls)?;
+      Some((from, to))
+   }
+
+   /// The last write to argument register `arg` from the call before the key
+   /// loaded at step `key_at` to the call after it, the one that takes the
+   /// key. `None` without one or with no call after.
+   fn last_write(&self, ix: &Index<'_>, key_at: usize, arg: usize) -> Option<Op> {
+      let reg = ix.isa.arg(arg)?;
+      let (from, to) = self.around(key_at)?;
+      self.code[from..to]
+         .iter()
+         .rev()
+         .find(|step| step.writes & 1 << reg != 0)
+         .map(|step| step.op)
+   }
+}
+
+/// `func`'s code when it is the serializer.
+fn serializer(ix: &Index<'_>, func: &Func<'_>) -> Option<Serializer> {
    let code = func.flat_steps();
    let loads = code
       .iter()
@@ -595,7 +732,7 @@ fn serializer(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize)> {
       .iter()
       .filter_map(|&(at, target)| Some((at, ix.image.read(target, 16)?)))
       .collect::<Vec<_>>();
-   let [(_, open), (id_at, id), ..] = strings.as_slice() else {
+   let [(_, open), (_, id), ..] = strings.as_slice() else {
       return None;
    };
    let has = |key: &[u8]| strings.iter().any(|(_, text)| text.starts_with(key));
@@ -608,20 +745,20 @@ fn serializer(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize)> {
       return None;
    }
    let (moved, base) = message_base(ix, &code)?;
-   let value = ix.isa.arg(3)?;
-   // x86 forms `&message.id` just before the key, arm64 just after.
-   let near = code.get(id_at.saturating_sub(6)..(id_at + 6).min(code.len()))?;
-   let field = near.iter().find_map(|step| {
-      match step.op {
-         Op::Offset {
-            reg,
-            base: from,
-            offset,
-         } if reg == value && from == base => usize::try_from(offset).ok(),
-         _ => None,
-      }
-   })?;
-   Some((func.start, moved.checked_add(field)?))
+   Some(Serializer {
+      code,
+      keys: strings
+         .into_iter()
+         .map(|(step, bytes)| {
+            KeyLoad {
+               step,
+               bytes: bytes.to_vec(),
+            }
+         })
+         .collect(),
+      moved,
+      base,
+   })
 }
 
 /// The register the serializer keeps `&Message` in and how far it moved it
@@ -644,4 +781,126 @@ fn message_base(ix: &Index<'_>, code: &[Step]) -> Option<(usize, Reg)> {
          _ => None,
       }
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use phoenix_hook::image::Format;
+
+   use super::{
+      KeyLoad,
+      Serializer,
+   };
+   use crate::index::{
+      Index,
+      Isa,
+      op,
+      test_image::{
+         BASE,
+         image,
+      },
+   };
+
+   const SYSV: Isa = Isa::X86_64 { win64: false };
+
+   /// `lea rcx, [rbx + offset]`, the address of a field.
+   fn lea(offset: i8) -> Vec<u8> {
+      vec![0x48, 0x8D, 0x4B, offset.to_le_bytes()[0]]
+   }
+
+   /// `mov edx, 2`, standing in for a key's load: the length of `id`.
+   const KEY: [u8; 5] = [0xBA, 2, 0, 0, 0];
+   /// `mov edx, 15`, for a longer key.
+   const LONG_KEY: [u8; 5] = [0xBA, 15, 0, 0, 0];
+   /// `call` to the next instruction, standing in for a field's serializer.
+   const CALL: [u8; 5] = [0xE8, 0, 0, 0, 0];
+
+   /// What `read` makes of a serializer of `code`, with the message in `rbx`
+   /// moved by 0x100, loading each of `keys` at its step.
+   fn serializer_at(
+      code: &[&[u8]],
+      keys: &[(usize, &[u8])],
+      read: impl Fn(&Serializer, &Index<'_>) -> Option<usize>,
+   ) -> Option<usize> {
+      let bytes = code.concat();
+      let image = image(Format::Elf, bytes.clone());
+      let ix = Index::new(&image, SYSV);
+      let serializer = Serializer {
+         code:  op::decode(&image, SYSV, BASE, BASE + bytes.len()),
+         keys:  keys
+            .iter()
+            .map(|&(step, bytes)| {
+               KeyLoad {
+                  step,
+                  bytes: bytes.to_vec(),
+               }
+            })
+            .collect(),
+         moved: 0x100,
+         base:  3,
+      };
+      read(&serializer, &ix)
+   }
+
+   fn id_field(code: &[&[u8]], keys: &[(usize, &[u8])]) -> Option<usize> {
+      serializer_at(code, keys, |serializer, ix| serializer.field(ix, b"id"))
+   }
+
+   #[test]
+   fn a_field_is_the_address_its_call_gets_beside_its_key() {
+      let one = id_field(&[&lea(0x18), &KEY, &CALL], &[(1, b"id")]);
+      assert_eq!(one, Some(0x118));
+      // The later address is the one the call reads.
+      let two = id_field(&[&lea(0x18), &lea(0x20), &KEY, &CALL], &[(2, b"id")]);
+      assert_eq!(two, Some(0x120));
+      // A field before an arm64 base that moved past it.
+      let back = id_field(&[&lea(-8), &KEY, &CALL], &[(1, b"id")]);
+      assert_eq!(back, Some(0xF8));
+      // A second load of the key leaves which one is the field's unknown.
+      let twice = id_field(&[&lea(0x18), &KEY, &CALL, &lea(0x18), &KEY, &CALL], &[
+         (1, b"id"),
+         (4, b"id"),
+      ]);
+      assert_eq!(twice, None);
+   }
+
+   #[test]
+   fn a_field_is_none_unless_its_own_call_gets_the_address() {
+      // `mov rcx, [rbx + 0x18]` passes the field by value, so the address
+      // the call before formed isn't this one's.
+      let loaded = [0x48, 0x8B, 0x4B, 0x18];
+      let code: [&[u8]; 6] = [&lea(0x10), &KEY, &CALL, &loaded, &KEY, &CALL];
+      assert_eq!(id_field(&code, &[(1, b"{"), (4, b"id")]), None);
+      // `mov rcx, r12` replaces the address before the call.
+      let replaced = [0x4C, 0x89, 0xE1];
+      assert_eq!(
+         id_field(&[&lea(0x18), &replaced, &KEY, &CALL], &[(2, b"id")]),
+         None
+      );
+      // No call reads it.
+      assert_eq!(id_field(&[&lea(0x18), &KEY], &[(1, b"id")]), None);
+   }
+
+   #[test]
+   fn the_id_is_beside_the_key_the_serializer_opens_with() {
+      let code: [&[u8]; 6] = [&KEY, &lea(0x18), &KEY, &CALL, &LONG_KEY, &CALL];
+      let keys: [(usize, &[u8]); 3] = [(0, b"{"), (2, b"id"), (4, b"idempotency_key")];
+      // The longer key is passed with its own length, so `id` is only the
+      // first.
+      assert_eq!(id_field(&code, &keys), Some(0x118));
+      assert_eq!(serializer_at(&code, &keys, Serializer::id), Some(0x118));
+      // Read as a prefix without that, the one key is a longer one.
+      let long = [(1, b"idempotency_key".as_slice())];
+      assert_eq!(id_field(&[&lea(0x18), &LONG_KEY, &CALL], &long), None);
+      // Nor is a serializer that opens with it.
+      let opens_long: [&[u8]; 4] = [&KEY, &lea(0x18), &LONG_KEY, &CALL];
+      let keys_long: [(usize, &[u8]); 2] = [(0, b"{"), (2, b"idempotency_key")];
+      assert_eq!(serializer_at(&opens_long, &keys_long, Serializer::id), None);
+      // A key loaded after it, before the call, is the one the call takes,
+      // the opening `id` too.
+      let replaced: [&[u8]; 5] = [&KEY, &lea(0x18), &KEY, &KEY, &CALL];
+      let keys: [(usize, &[u8]); 3] = [(0, b"{"), (2, b"id"), (3, b"type")];
+      assert_eq!(id_field(&replaced, &keys), None);
+      assert_eq!(serializer_at(&replaced, &keys, Serializer::id), None);
+   }
 }

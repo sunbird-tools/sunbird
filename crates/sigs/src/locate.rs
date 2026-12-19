@@ -997,6 +997,35 @@ pub const LOCATORS: &[Locator] = &[
          Ok(format!("{menus:x?}"))
       },
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "search result menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            let menu = menu::message_context_menu(ix)?;
+            let found = menu::search_result_menu(ix, &menu)?;
+            Ok(format!("{} {found:x?}", hookable(ix, found.build)?))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "menu aligns",
+      families: DESKTOP,
+      run:      |ix| {
+         let chat = menu::message_context_menu(ix)?;
+         let message = menu::push_align(ix, chat.vec_push)?;
+         if menu::linux_arm64(ix) {
+            return Ok(format!("message {message:#x}, no target menus yet"));
+         }
+         let targets = menu::target_menus(ix, chat.layout.size)?;
+         let targets = menu::target_aligns(ix, &targets)?;
+         Ok(format!("message {message:#x} {targets:x?}"))
+      },
+   },
    Locator {
       name:     "menu submenu",
       families: DESKTOP,

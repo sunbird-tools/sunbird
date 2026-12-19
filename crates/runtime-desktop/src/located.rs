@@ -120,7 +120,9 @@ use phoenix_sigs::{
          self,
          MarkRead,
          MessageMenu,
+         SearchResultMenu,
          SubmenuLayout,
+         TargetAligns,
          TargetMenus,
       },
       message::{
@@ -306,6 +308,18 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
    menu::target_menus(ix, item)
 });
+pub static MESSAGE_ITEM_ALIGN: Locator<usize> = Locator::new("menu::message_item_align", |ix| {
+   menu::push_align(ix, MESSAGE_CONTEXT_MENU.get(ix)?.vec_push)
+});
+pub static TARGET_ALIGNS: Locator<TargetAligns> = Locator::new("menu::target_aligns", |ix| {
+   menu::target_aligns(ix, &TARGET_MENUS.get(ix)?)
+});
+pub static SEARCH_RESULT_MENU: Locator<SearchResultMenu> =
+   Locator::new("menu::search_result_menu", |ix| {
+      // The message menu is located and cached already.
+      let message = MESSAGE_CONTEXT_MENU.get(ix)?;
+      menu::search_result_menu(ix, &message)
+   });
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(x86_desktop)]
 pub static PROFILE_NAME: Locator<ProfileName> = Locator::new("profiles::profile_name", |ix| {
@@ -525,7 +539,10 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(all(target_os = "linux", x86_desktop))]
       &LINUX_EVENT_LOOP,
       &MESSAGE_CONTEXT_MENU,
+      &MESSAGE_ITEM_ALIGN,
       &TARGET_MENUS,
+      &TARGET_ALIGNS,
+      &SEARCH_RESULT_MENU,
       &DM_ROW,
       #[cfg(x86_desktop)]
       &PROFILE_NAME,
