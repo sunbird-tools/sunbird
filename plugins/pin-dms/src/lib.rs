@@ -65,6 +65,9 @@ use sunbird::plugin::{
       Node,
       Select,
       SelectEntry,
+      Scroll,
+      Slider,
+      SliderMark,
       Space,
       Stack,
       Text,
@@ -72,14 +75,17 @@ use sunbird::plugin::{
       UiError,
    },
 };
-use sunbird_sdk::Event as GatewayEvent;
+use sunbird_sdk::{
+   Event as GatewayEvent,
+   Slot,
+};
 
 const STATE_KEY: &str = "state";
 const PIN_ORDER_KEY: &str = "pinOrder";
 const COLLAPSE_DM_KEY: &str = "canCollapseDmSection";
 const ADD_CATEGORY_KEY: &str = "addCategory";
+const FRIENDS_SECTION_ID: &str = "__friends__";
 const DEFAULT_COLOR: u32 = 0x99AAB5;
-
 const SWATCHES: [(u32, &str); 21] = [
    (DEFAULT_COLOR, "Default"),
    (0x1ABC9C, "Teal"),
@@ -91,7 +97,7 @@ const SWATCHES: [(u32, &str); 21] = [
    (0xE67E22, "Orange"),
    (0xE74C3C, "Red"),
    (0x95A5A6, "Slate"),
-   (0x607D8B, "Cyan"),
+   (0x607D8B, "Blue Grey"),
    (0x11806A, "Dark Teal"),
    (0x1F8B4C, "Dark Green"),
    (0x206694, "Dark Blue"),
@@ -104,6 +110,18 @@ const SWATCHES: [(u32, &str); 21] = [
    (0x546E7A, "Dark Grey"),
 ];
 
+const PICKER_SWATCHES: [u32; 10] = [
+   0x99AAB5, 0x1ABC9C, 0x2ECC71, 0x3498DB, 0x9B59B6, 0xE91E63, 0xF1C40F, 0xE67E22, 0xE74C3C,
+   0x607D8B,
+];
+
+const EMOJI_CHOICES: [&str; 40] = [
+   "😀", "😂", "🥰", "😎", "🤔", "😭", "😤", "🥺", "😈", "🤡",
+   "💖", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎",
+   "🔥", "✨", "🌟", "⭐", "🌸", "🍀", "🎮", "🎵", "📌", "🎉",
+   "🐱", "🐶", "🦊", "🐻", "🐼", "🐸", "🐙", "🦄", "👻", "💀",
+];
+
 const CHANNELS_SQL: &str = "SELECT json_extract(CAST(v AS TEXT), '$.id'), json_extract(CAST(v AS \
                             TEXT), '$.type'), json_extract(CAST(v AS TEXT), '$.recipient_ids'), \
                             json_extract(CAST(v AS TEXT), '$.recipients') FROM channels WHERE \
@@ -113,6 +131,8 @@ const CHANNELS_SQL: &str = "SELECT json_extract(CAST(v AS TEXT), '$.id'), json_e
 struct Category {
    id:        String,
    name:      String,
+   #[json(default)]
+   emoji:     String,
    color:     u32,
    #[json(default)]
    channels:  Vec<String>,
@@ -120,10 +140,18 @@ struct Category {
    collapsed: bool,
 }
 
+impl Category {
+   fn display_name(&self) -> String {
+      compose_name(&self.name, &self.emoji)
+   }
+}
+
 #[derive(Default, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct SavedState {
    #[json(rename = "dmSectionCollapsed", default)]
    dm_section_collapsed: bool,
+   #[json(rename = "restCollapsed", default)]
+   rest_collapsed:       BTreeMap<String, bool>,
    #[json(default)]
    users:                BTreeMap<String, Vec<Category>>,
 }
@@ -140,10 +168,65 @@ enum Hook {
    MenuMoveDown,
    DialogRoot,
    DialogName,
+   DialogEmoji,
    DialogColorSelect,
+   DialogColorHue,
+   DialogColorSaturation,
+   DialogColorValue,
    DialogColorHex,
    DialogSave,
    DialogCancel,
+   HeaderNewCategory,
+   EmojiPick0,
+   EmojiPick1,
+   EmojiPick2,
+   EmojiPick3,
+   EmojiPick4,
+   EmojiPick5,
+   EmojiPick6,
+   EmojiPick7,
+   EmojiPick8,
+   EmojiPick9,
+   EmojiPick10,
+   EmojiPick11,
+   EmojiPick12,
+   EmojiPick13,
+   EmojiPick14,
+   EmojiPick15,
+   EmojiPick16,
+   EmojiPick17,
+   EmojiPick18,
+   EmojiPick19,
+   EmojiPick20,
+   EmojiPick21,
+   EmojiPick22,
+   EmojiPick23,
+   EmojiPick24,
+   EmojiPick25,
+   EmojiPick26,
+   EmojiPick27,
+   EmojiPick28,
+   EmojiPick29,
+   EmojiPick30,
+   EmojiPick31,
+   EmojiPick32,
+   EmojiPick33,
+   EmojiPick34,
+   EmojiPick35,
+   EmojiPick36,
+   EmojiPick37,
+   EmojiPick38,
+   EmojiPick39,
+   ColorSwatch0,
+   ColorSwatch1,
+   ColorSwatch2,
+   ColorSwatch3,
+   ColorSwatch4,
+   ColorSwatch5,
+   ColorSwatch6,
+   ColorSwatch7,
+   ColorSwatch8,
+   ColorSwatch9,
 }
 
 struct CategoryDialog {
@@ -152,17 +235,74 @@ struct CategoryDialog {
    editing_id:      Option<String>,
    initial_channel: Option<u64>,
    name:            String,
+   emoji:           String,
    color:           u32,
+   hue:             f32,
+   saturation:      f32,
+   value:           f32,
+   sent_hue:        f32,
+   sent_saturation: f32,
+   sent_value:      f32,
    hex_input:       String,
+   emoji_node:      Node,
+   color_select_node: Node,
+   swatch_nodes:    Vec<Node>,
+   hue_node:        Option<Node>,
+   saturation_node: Option<Node>,
+   value_node:      Option<Node>,
    hex_node:        Node,
    preview_node:    Node,
    error_node:      Node,
 }
 
 impl CategoryDialog {
+   fn sync_color_nodes(&mut self, update_hex: bool, keep_hsv: bool, skip_slider: Option<u8>) {
+      if !keep_hsv {
+         let (hue, saturation, value) = rgb_to_hsv(self.color);
+         self.hue = hue;
+         self.saturation = saturation;
+         self.value = value;
+      }
+      let entries = swatch_entries();
+      let selected = entries
+         .iter()
+         .find(|entry| entry.value == swatch_value(self.color))
+         .map(|entry| entry.value.clone());
+      let _ = self.color_select_node.update_select(&Select { entries, selected });
+      for (node, rgb) in self.swatch_nodes.iter().zip(PICKER_SWATCHES) {
+         let selected = (rgb & 0x00FF_FFFF) == (self.color & 0x00FF_FFFF);
+         let _ = node.update(&Component::Button(Button {
+            label:    swatch_name(rgb).to_owned(),
+            icon:     Some(Icon::Svg(swatch_svg(rgb, selected))),
+            style:    ButtonStyle::Icon,
+            active:   false,
+            disabled: false,
+         }));
+      }
+      if update_hex {
+         self.hex_node.set_input(&format_hex(self.color));
+      }
+      if let Some(node) = &self.hue_node
+         && skip_slider != Some(0)
+      {
+         update_slider(node, &mut self.sent_hue, self.hue, 360.0, "Hue");
+      }
+      if let Some(node) = &self.saturation_node
+         && skip_slider != Some(1)
+      {
+         update_slider(node, &mut self.sent_saturation, self.saturation, 100.0, "Sat");
+      }
+      if let Some(node) = &self.value_node
+         && skip_slider != Some(2)
+      {
+         update_slider(node, &mut self.sent_value, self.value, 100.0, "Bright");
+      }
+      self.set_preview();
+   }
+
    fn set_preview(&self) {
       let _ = self.preview_node.update(&text_comp(
-         preview_text(&self.name, self.color),
+         preview_text(&self.name, &self.emoji),
          TextStyle::Heading,
          Some(self.color & 0x00FF_FFFF),
       ));
@@ -176,6 +316,11 @@ impl CategoryDialog {
    }
 }
 
+struct HeaderButton {
+   _node:    Node,
+   _mounted: Mounted,
+}
+
 #[derive(Default)]
 struct State {
    saved:                   SavedState,
@@ -185,12 +330,14 @@ struct State {
    custom_order:            bool,
    can_collapse_dm_section: bool,
    user_to_dm:              HashMap<u64, u64>,
+   dm_channels:             HashSet<u64>,
    group_dms:               HashSet<u64>,
    dm_list:                 Option<DmList>,
    _static_actions:         Vec<Action>,
    pin_actions:             Vec<Action>,
    _subs:                   Vec<Subscription>,
    dialog:                  Option<CategoryDialog>,
+   header_button:           Option<HeaderButton>,
    next_seq:                u64,
 }
 
@@ -254,10 +401,33 @@ impl State {
       })
    }
 
+   fn is_active_channel(&self, channel_id: u64) -> bool {
+      self.dm_channels.contains(&channel_id) || self.group_dms.contains(&channel_id)
+   }
+
+   fn active_channel_positions(&self, category: usize) -> Vec<usize> {
+      self.categories()[category]
+         .channels
+         .iter()
+         .enumerate()
+         .filter_map(|(position, id)| {
+            id.parse::<u64>()
+               .ok()
+               .filter(|id| self.is_active_channel(*id))
+               .map(|_| position)
+         })
+         .collect()
+   }
+
    fn can_move_channel(&self, channel_id: u64, delta: isize) -> bool {
-      self
-         .find_channel(channel_id)
-         .is_some_and(|(ci, pi)| shifted(pi, delta, self.categories()[ci].channels.len()).is_some())
+      let Some((category, position)) = self.find_channel(channel_id) else {
+         return false;
+      };
+      let active = self.active_channel_positions(category);
+      let Some(index) = active.iter().position(|&at| at == position) else {
+         return false;
+      };
+      shifted(index, delta, active.len()).is_some()
    }
 
    fn can_move_category(&self, id: &str, delta: isize) -> bool {
@@ -297,14 +467,19 @@ impl State {
    }
 
    fn move_channel(&mut self, channel_id: u64, delta: isize) -> bool {
-      let Some((ci, pi)) = self.find_channel(channel_id) else {
+      let Some((category, position)) = self.find_channel(channel_id) else {
          return false;
       };
-      let chs = &mut self.categories_mut()[ci].channels;
-      let Some(next) = shifted(pi, delta, chs.len()) else {
+      let active = self.active_channel_positions(category);
+      let Some(index) = active.iter().position(|&at| at == position) else {
          return false;
       };
-      chs.swap(pi, next);
+      let Some(next) = shifted(index, delta, active.len()).map(|at| active[at]) else {
+         return false;
+      };
+      self.categories_mut()[category]
+         .channels
+         .swap(position, next);
       true
    }
 
@@ -321,22 +496,26 @@ impl State {
    }
 
    fn move_section_to(&mut self, section_id: &str, target_id: &str, after: bool) -> bool {
-      if section_id == target_id {
+      if section_id == FRIENDS_SECTION_ID || section_id == target_id {
          return false;
       }
       let cats = self.categories_mut();
       let Some(old_pos) = cats.iter().position(|c| c.id == section_id) else {
          return false;
       };
-      if !cats.iter().any(|c| c.id == target_id) {
+      if target_id != FRIENDS_SECTION_ID && !cats.iter().any(|c| c.id == target_id) {
          return false;
       }
       let moved = cats.remove(old_pos);
-      let tgt_pos = cats
-         .iter()
-         .position(|c| c.id == target_id)
-         .unwrap_or(cats.len());
-      let insert_at = (tgt_pos + usize::from(after)).min(cats.len());
+      let insert_at = if target_id == FRIENDS_SECTION_ID {
+         cats.len()
+      } else {
+         let tgt_pos = cats
+            .iter()
+            .position(|c| c.id == target_id)
+            .unwrap_or(cats.len());
+         (tgt_pos + usize::from(after)).min(cats.len())
+      };
       cats.insert(insert_at, moved);
       insert_at != old_pos
    }
@@ -348,7 +527,7 @@ impl State {
       target: Option<u64>,
       after: bool,
    ) -> ChannelMoveResult {
-      let Some(sec_id) = section else {
+      let Some(sec_id) = section.filter(|id| *id != FRIENDS_SECTION_ID) else {
          return ChannelMoveResult {
             changed:     self.remove_channel(channel_id),
             warn_recent: false,
@@ -401,27 +580,63 @@ impl State {
       }
    }
 
+   fn friends_collapsed(&self) -> bool {
+      self
+         .saved
+         .rest_collapsed
+         .get(&self.user_key)
+         .copied()
+         .unwrap_or(false)
+   }
+
+   fn unclaimed_channels(&self) -> Vec<u64> {
+      let claimed: HashSet<u64> = self
+         .categories()
+         .iter()
+         .flat_map(|cat| cat.channels.iter().filter_map(|ch| ch.parse().ok()))
+         .collect();
+      let mut ids: Vec<u64> = self
+         .dm_channels
+         .iter()
+         .chain(self.group_dms.iter())
+         .copied()
+         .filter(|id| !claimed.contains(id))
+         .collect();
+      ids.sort_unstable();
+      ids.dedup();
+      ids
+   }
+
    fn layout(&self) -> DmListLayout {
       let order = self.pin_order();
+      let mut sections: Vec<DmSection> = self
+         .categories()
+         .iter()
+         .map(|cat| {
+            DmSection {
+               id:        cat.id.clone(),
+               name:      cat.display_name(),
+               color:     Some(cat.color & 0x00FF_FFFF),
+               channels:  cat
+                  .channels
+                  .iter()
+                  .filter_map(|ch| ch.parse().ok())
+                  .collect(),
+               collapsed: cat.collapsed,
+               order,
+            }
+         })
+         .collect();
+      sections.push(DmSection {
+         id:        FRIENDS_SECTION_ID.to_owned(),
+         name:      "Friends".to_owned(),
+         color:     None,
+         channels:  self.unclaimed_channels(),
+         collapsed: self.friends_collapsed(),
+         order:     DmSectionOrder::Recent,
+      });
       DmListLayout {
-         sections:               self
-            .categories()
-            .iter()
-            .map(|cat| {
-               DmSection {
-                  id: cat.id.clone(),
-                  name: cat.name.clone(),
-                  color: Some(cat.color & 0x00FF_FFFF),
-                  channels: cat
-                     .channels
-                     .iter()
-                     .filter_map(|ch| ch.parse().ok())
-                     .collect(),
-                  collapsed: cat.collapsed,
-                  order,
-               }
-            })
-            .collect(),
+         sections,
          dm_section_collapsible: self.can_collapse_dm_section,
          dm_section_collapsed:   self.saved.dm_section_collapsed,
       }
@@ -458,7 +673,12 @@ impl State {
 
    fn pin_menu_children(&self) -> Vec<Choice> {
       std::iter::once(choice("Add Category", false))
-         .chain(self.categories().iter().map(|c| choice(&c.name, false)))
+         .chain(
+            self
+               .categories()
+               .iter()
+               .map(|c| choice(c.display_name(), false)),
+         )
          .collect()
    }
 
@@ -484,6 +704,7 @@ impl State {
       self.user_key = new_key;
       self.account_gen = self.account_gen.wrapping_add(1);
       self.user_to_dm.clear();
+      self.dm_channels.clear();
       self.group_dms.clear();
       self.dialog = None;
       self.rebuild_pin_menus();
@@ -521,12 +742,13 @@ fn define_settings() {
       },
       SettingSpec {
          key:         COLLAPSE_DM_KEY.to_owned(),
-         title:       "Can Collapse DM Section".to_owned(),
+         title:       "Collapse Direct Messages".to_owned(),
          description: Some(
-            "Allow uncategorized Direct Messages section to be collapsible".to_owned(),
+            "Fold every category and the Friends section from the Direct Messages header"
+               .to_owned(),
          ),
          kind:        SettingKind::Switch(settings::SwitchSpec {
-            default: false,
+            default: true,
             holds:   None,
          }),
       },
@@ -615,6 +837,7 @@ async fn load_cached_channels() {
          if kind == 3 {
             state.group_dms.insert(ch_id);
          } else if kind == 1 {
+            state.dm_channels.insert(ch_id);
             for cell in row.iter().skip(2).take(2) {
                let text = match cell {
                   SqlCell::Text(s) => Some(s.as_str()),
@@ -628,6 +851,7 @@ async fn load_cached_channels() {
          }
       }
    });
+   STATE.with_borrow(State::sync_layout);
 }
 
 fn ingest_channel_json(state: &mut State, obj: &Value, me: Option<u64>) {
@@ -640,6 +864,7 @@ fn ingest_channel_json(state: &mut State, obj: &Value, me: Option<u64>) {
    if kind == 3 {
       state.group_dms.insert(ch_id);
    } else if kind == 1 {
+      state.dm_channels.insert(ch_id);
       let recorded = obj
          .get("recipient_ids")
          .is_some_and(|a| record_dm_recipients(state, ch_id, &a, me));
@@ -664,13 +889,237 @@ fn swatch_value(rgb: u32) -> String {
    format!("{:06x}", rgb & 0x00FF_FFFF)
 }
 
-fn preview_text(name: &str, color: u32) -> String {
-   let label = if name.trim().is_empty() {
-      "PREVIEW"
+fn swatch_entries() -> Vec<SelectEntry> {
+   SWATCHES
+      .iter()
+      .map(|&(rgb, name)| {
+         SelectEntry {
+            value: swatch_value(rgb),
+            label: format!("{name} ({})", format_hex(rgb)),
+         }
+      })
+      .collect()
+}
+
+fn swatch_name(rgb: u32) -> &'static str {
+   SWATCHES
+      .iter()
+      .find(|&&(color, _)| (color & 0x00FF_FFFF) == (rgb & 0x00FF_FFFF))
+      .map_or("Color", |&(_, name)| name)
+}
+
+fn swatch_svg(rgb: u32, selected: bool) -> String {
+   let hex = format!("{:06X}", rgb & 0x00FF_FFFF);
+   if selected {
+      format!(
+         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#{hex}" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zm0 2a8 8 0 1 0 0 16a8 8 0 1 0 0-16z"/><circle cx="12" cy="12" r="3.5"/></svg>"##
+      )
    } else {
-      name.trim()
+      format!(
+         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#{hex}"/></svg>"##
+      )
+   }
+}
+
+fn slider_marks(max: f32, label: &str) -> Vec<SliderMark> {
+   vec![
+      SliderMark {
+         value: 0.0,
+         label: Some(label.to_owned()),
+      },
+      SliderMark {
+         value: max,
+         label: Some(format!("{max:.0}")),
+      },
+   ]
+}
+
+fn update_slider(node: &Node, last: &mut f32, value: f32, max: f32, label: &str) {
+   let mut send = value.clamp(0.0, max);
+   if (send - *last).abs() < 0.0005 {
+      send = if send < max {
+         (send + 0.001).min(max)
+      } else {
+         (send - 0.001).max(0.0)
+      };
+   }
+   let _ = node.update_slider(&Slider {
+      min:   0.0,
+      max,
+      step:  1.0,
+      value: send,
+      marks: slider_marks(max, label),
+   });
+   *last = send;
+}
+
+fn rgb_to_hsv(rgb: u32) -> (f32, f32, f32) {
+   let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+   let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+   let b = (rgb & 0xFF) as f32 / 255.0;
+   let max = r.max(g).max(b);
+   let min = r.min(g).min(b);
+   let delta = max - min;
+   let hue = if delta == 0.0 {
+      0.0
+   } else if max == r {
+      60.0 * (((g - b) / delta) % 6.0)
+   } else if max == g {
+      60.0 * (((b - r) / delta) + 2.0)
+   } else {
+      60.0 * (((r - g) / delta) + 4.0)
    };
-   format!("▾  {} ({})", label.to_uppercase(), format_hex(color))
+   let hue = if hue < 0.0 { hue + 360.0 } else { hue };
+   let saturation = if max == 0.0 { 0.0 } else { delta / max * 100.0 };
+   (hue.rem_euclid(360.0), saturation, max * 100.0)
+}
+
+fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> u32 {
+   let h = hue.rem_euclid(360.0) / 60.0;
+   let s = (saturation / 100.0).clamp(0.0, 1.0);
+   let v = (value / 100.0).clamp(0.0, 1.0);
+   let c = v * s;
+   let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+   let m = v - c;
+   let (r, g, b) = match h.floor() as i32 {
+      0 => (c, x, 0.0),
+      1 => (x, c, 0.0),
+      2 => (0.0, c, x),
+      3 => (0.0, x, c),
+      4 => (x, 0.0, c),
+      _ => (c, 0.0, x),
+   };
+   let byte = |channel: f32| ((channel + m) * 255.0).round().clamp(0.0, 255.0) as u32;
+   (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+fn emoji_hook(index: usize) -> Hook {
+   let tag = u32::from(Hook::EmojiPick0) + index as u32;
+   Hook::try_from(tag).unwrap_or(Hook::DialogCancel)
+}
+
+fn emoji_for_hook(tag: Hook) -> Option<&'static str> {
+   let index = u32::from(tag).checked_sub(u32::from(Hook::EmojiPick0))? as usize;
+   EMOJI_CHOICES.get(index).copied()
+}
+
+fn swatch_hook(index: usize) -> Hook {
+   let tag = u32::from(Hook::ColorSwatch0) + index as u32;
+   Hook::try_from(tag).unwrap_or(Hook::DialogCancel)
+}
+
+fn swatch_for_hook(tag: Hook) -> Option<u32> {
+   let index = u32::from(tag).checked_sub(u32::from(Hook::ColorSwatch0))? as usize;
+   PICKER_SWATCHES.get(index).copied()
+}
+
+fn compose_name(name: &str, emoji: &str) -> String {
+   match (name.trim(), emoji.trim()) {
+      ("", "") => String::new(),
+      (name, "") => name.to_owned(),
+      ("", emoji) => emoji.to_owned(),
+      (name, emoji) => format!("{emoji} {name}"),
+   }
+}
+
+fn valid_emoji(emoji: &str) -> bool {
+   if emoji.is_empty() {
+      return true;
+   }
+   let chars: Vec<char> = emoji.chars().collect();
+   if chars.len() > 16
+      || chars
+         .iter()
+         .any(|&c| c.is_whitespace() || c.is_control())
+   {
+      return false;
+   }
+   if chars.last() == Some(&'\u{20E3}') && matches!(chars[0], '0'..='9' | '#' | '*') {
+      let mut index = 1;
+      if index + 1 < chars.len() && chars[index] == '\u{FE0F}' {
+         index += 1;
+      }
+      return index + 1 == chars.len();
+   }
+   if chars.len() == 2 && chars.iter().all(|&c| is_regional_indicator(c)) {
+      return true;
+   }
+   if !is_emoji_base(chars[0]) {
+      return false;
+   }
+   let mut index = 1;
+   while index < chars.len() {
+      let c = chars[index];
+      if is_emoji_modifier(c) {
+         index += 1;
+      } else if c == '\u{200D}'
+         && chars
+            .get(index + 1)
+            .is_some_and(|&next| is_emoji_base(next))
+      {
+         index += 2;
+      } else {
+         return false;
+      }
+   }
+   true
+}
+
+fn is_regional_indicator(c: char) -> bool {
+   ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
+fn is_emoji_modifier(c: char) -> bool {
+   matches!(c, '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}')
+      || ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
+      || ('\u{E0020}'..='\u{E007F}').contains(&c)
+}
+
+fn is_emoji_base(c: char) -> bool {
+   let code = u32::from(c);
+   matches!(
+      code,
+      0x00A9
+         | 0x00AE
+         | 0x203C
+         | 0x2049
+         | 0x2122
+         | 0x2139
+         | 0x2194..=0x2199
+         | 0x21A9..=0x21AA
+         | 0x231A..=0x231B
+         | 0x2328
+         | 0x23CF
+         | 0x23E9..=0x23F3
+         | 0x23F8..=0x23FA
+         | 0x24C2
+         | 0x25AA..=0x25AB
+         | 0x25B6
+         | 0x25C0
+         | 0x25FB..=0x25FE
+         | 0x2600..=0x27BF
+         | 0x2934..=0x2935
+         | 0x2B05..=0x2B07
+         | 0x2B1B..=0x2B1C
+         | 0x2B50
+         | 0x2B55
+         | 0x3030
+         | 0x303D
+         | 0x3297
+         | 0x3299
+         | 0x1F000..=0x1FAFF
+   ) && !is_regional_indicator(c)
+      && !('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
+}
+
+fn preview_text(name: &str, emoji: &str) -> String {
+   let composed = compose_name(name, emoji);
+   let label = if composed.is_empty() {
+      "PREVIEW".to_owned()
+   } else {
+      composed.to_uppercase()
+   };
+   format!("▾  {}", label)
 }
 
 fn open_category_dialog(editing_id: Option<String>, initial_channel: Option<u64>) {
@@ -689,20 +1138,20 @@ fn try_open_category_dialog(
 ) -> Result<(), UiError> {
    STATE.with_borrow_mut(|s| s.dialog = None);
 
-   let (initial_name, initial_color, is_edit) = STATE.with_borrow(|s| {
+   let (initial_name, initial_emoji, initial_color, is_edit) = STATE.with_borrow(|s| {
       editing_id
          .as_deref()
          .and_then(|id| s.categories().iter().find(|c| c.id == id))
          .map_or_else(
-            || (String::new(), DEFAULT_COLOR, false),
-            |c| (c.name.clone(), c.color, true),
+            || (String::new(), String::new(), DEFAULT_COLOR, false),
+            |c| (c.name.clone(), c.emoji.clone(), c.color, true),
          )
    });
 
    let root = Node::create(
       Hook::DialogRoot.into(),
       &Component::Column(Stack {
-         gap:   Space::Sm,
+         gap:   Space::Xs,
          align: Align::Stretch,
          wrap:  false,
       }),
@@ -718,19 +1167,25 @@ fn try_open_category_dialog(
          }),
       )
    };
-   let entries: Vec<SelectEntry> = SWATCHES
-      .iter()
-      .map(|&(rgb, name)| {
-         SelectEntry {
-            value: swatch_value(rgb),
-            label: format!("{name} ({})", format_hex(rgb)),
-         }
-      })
-      .collect();
+   let entries = swatch_entries();
    let selected = entries
       .iter()
       .find(|e| e.value == swatch_value(initial_color))
       .map(|e| e.value.clone());
+   let (hue, saturation, value) = rgb_to_hsv(initial_color);
+   let make_slider = |tag: Hook, value: f32, max: f32, label: &str| {
+      Node::create_slider(
+         tag.into(),
+         &Slider {
+            min:   0.0,
+            max,
+            step:  1.0,
+            value,
+            marks: slider_marks(max, label),
+         },
+      )
+      .ok()
+   };
 
    let name_label = Node::create(
       Hook::DialogRoot.into(),
@@ -741,6 +1196,43 @@ fn try_open_category_dialog(
       initial_name.clone(),
       "Enter a category name",
    )?;
+   let emoji_label = Node::create(
+      Hook::DialogRoot.into(),
+      &text_comp("Emoji (optional)", TextStyle::Label, None),
+   )?;
+   let emoji_node = plain_input(
+      Hook::DialogEmoji,
+      initial_emoji.clone(),
+      "Optional, e.g. 💖",
+   )?;
+   let emoji_grid = Node::create(
+      Hook::DialogRoot.into(),
+      &Component::Scroll(Scroll {
+         max_height: Some(70),
+         columns:    8,
+      }),
+   )?;
+   for (index, emoji) in EMOJI_CHOICES.iter().enumerate() {
+      let button = Node::create(
+         emoji_hook(index).into(),
+         &Component::Button(Button {
+            label:    (*emoji).to_owned(),
+            icon:     None,
+            style:    ButtonStyle::Pill,
+            active:   false,
+            disabled: false,
+         }),
+      )?;
+      emoji_grid.insert(&button, None);
+   }
+   let preview_node = Node::create(
+      Hook::DialogRoot.into(),
+      &text_comp(
+         preview_text(&initial_name, &initial_emoji),
+         TextStyle::Heading,
+         Some(initial_color & 0x00FF_FFFF),
+      ),
+   )?;
    let color_label = Node::create(
       Hook::DialogRoot.into(),
       &text_comp("Category Color", TextStyle::Label, None),
@@ -749,16 +1241,38 @@ fn try_open_category_dialog(
       entries,
       selected,
    })?;
+   let swatch_row = Node::create(
+      Hook::DialogRoot.into(),
+      &Component::Row(Stack {
+         gap:   Space::Xs,
+         align: Align::Center,
+         wrap:  true,
+      }),
+   )?;
+   let mut swatch_nodes = Vec::with_capacity(PICKER_SWATCHES.len());
+   for (index, &rgb) in PICKER_SWATCHES.iter().enumerate() {
+      let button = Node::create(
+         swatch_hook(index).into(),
+         &Component::Button(Button {
+            label:    swatch_name(rgb).to_owned(),
+            icon:     Some(Icon::Svg(swatch_svg(
+               rgb,
+               (rgb & 0x00FF_FFFF) == (initial_color & 0x00FF_FFFF),
+            ))),
+            style:    ButtonStyle::Icon,
+            active:   false,
+            disabled: false,
+         }),
+      )?;
+      swatch_row.insert(&button, None);
+      swatch_nodes.push(button);
+   }
+   let hue_node = make_slider(Hook::DialogColorHue, hue, 360.0, "Hue");
+   let saturation_node =
+      make_slider(Hook::DialogColorSaturation, saturation, 100.0, "Sat");
+   let value_node = make_slider(Hook::DialogColorValue, value, 100.0, "Bright");
    let hex_input = format_hex(initial_color);
    let hex_node = plain_input(Hook::DialogColorHex, hex_input.clone(), "#99AAB5")?;
-   let preview_node = Node::create(
-      Hook::DialogRoot.into(),
-      &text_comp(
-         preview_text(&initial_name, initial_color),
-         TextStyle::Heading,
-         Some(initial_color & 0x00FF_FFFF),
-      ),
-   )?;
    let error_node = Node::create(
       Hook::DialogRoot.into(),
       &text_comp("", TextStyle::Muted, Some(0x00FF_7B72)),
@@ -766,14 +1280,24 @@ fn try_open_category_dialog(
    for node in [
       &name_label,
       &name_node,
-      &color_label,
-      &select_node,
-      &hex_node,
+      &emoji_label,
+      &emoji_node,
+      &emoji_grid,
       &preview_node,
       &error_node,
+      &color_label,
+      &select_node,
+      &swatch_row,
    ] {
       root.insert(node, None);
    }
+   for node in [&hue_node, &saturation_node, &value_node]
+      .into_iter()
+      .flatten()
+   {
+      root.insert(node, None);
+   }
+   root.insert(&hex_node, None);
 
    let footer = Node::create(
       Hook::DialogRoot.into(),
@@ -817,7 +1341,7 @@ fn try_open_category_dialog(
          }
          .to_owned(),
          subtitle: None,
-         size:     DialogSize::Small,
+         size:     DialogSize::Medium,
       },
       &root,
       Some(&footer),
@@ -831,8 +1355,21 @@ fn try_open_category_dialog(
          editing_id,
          initial_channel,
          name: initial_name,
+         emoji: initial_emoji,
          color: initial_color,
+         hue,
+         saturation,
+         value,
+         sent_hue: hue,
+         sent_saturation: saturation,
+         sent_value: value,
          hex_input,
+         emoji_node,
+         color_select_node: select_node,
+         swatch_nodes,
+         hue_node,
+         saturation_node,
+         value_node,
          hex_node,
          preview_node,
          error_node,
@@ -856,6 +1393,11 @@ fn save_dialog_if_valid() {
          dialog.set_error("Category name cannot be empty");
          return;
       }
+      let emoji = dialog.emoji.trim().to_owned();
+      if !valid_emoji(&emoji) {
+         dialog.set_error("Emoji must be one emoji, like 💖");
+         return;
+      }
       let Some(color) = parse_hex_color(&dialog.hex_input) else {
          dialog.set_error("Color must be a valid 6-digit hex code (e.g. #3498DB)");
          return;
@@ -866,6 +1408,7 @@ fn save_dialog_if_valid() {
       if let Some(id) = editing_id {
          if let Some(cat) = state.categories_mut().iter_mut().find(|c| c.id == id) {
             cat.name = name;
+            cat.emoji = emoji;
             cat.color = color;
          }
       } else {
@@ -873,6 +1416,7 @@ fn save_dialog_if_valid() {
          state.categories_mut().push(Category {
             id: id.clone(),
             name,
+            emoji,
             color,
             channels: Vec::new(),
             collapsed: false,
@@ -934,7 +1478,7 @@ struct PinDms;
    grants: [gateway],
    platform: "desktop",
    description: "Pin private channels and group DMs into collapsible colored categories",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "Based on Vencord's PinDMs by Ven and Aria",
 )]
 impl Plugin for PinDms {
@@ -998,6 +1542,44 @@ impl Plugin for PinDms {
          },
          Err(err) => return Err(err.name().to_owned()),
       }
+      match Node::create(
+         Hook::HeaderNewCategory.into(),
+         &Component::Button(Button {
+            label:    "New category".to_owned(),
+            icon:     Some(Icon::Mana("FolderPlus".to_owned())),
+            style:    ButtonStyle::Icon,
+            active:   false,
+            disabled: false,
+         }),
+      ) {
+         Ok(node) => {
+            match ui::mount(Slot::DmHeaderActions.name(), &node) {
+               Ok(mounted) => {
+                  STATE.with_borrow_mut(|s| {
+                     s.header_button = Some(HeaderButton {
+                        _node:    node,
+                        _mounted: mounted,
+                     });
+                  });
+               },
+               Err(err) => {
+                  write(
+                     Level::Info,
+                     &format!("pin-dms: no DM header button: {}", err.name()),
+                  )
+               },
+            }
+         },
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!(
+                  "pin-dms: could not build the DM header button: {}",
+                  err.name()
+               ),
+            )
+         },
+      }
 
       load_cached_channels().await;
       Ok(())
@@ -1049,15 +1631,21 @@ impl Plugin for PinDms {
                }
                state.sync_layout();
             },
-            Hook::ChannelCreate | Hook::ChannelUpdate => ingest_channel_json(state, &json, me),
+            Hook::ChannelCreate | Hook::ChannelUpdate => {
+               ingest_channel_json(state, &json, me);
+               state.sync_layout();
+            },
             Hook::ChannelDelete => {
                if let Some(ch_id) = json.get("id").and_then(|v| parse_value_id(&v)) {
                   state.user_to_dm.retain(|_, known| *known != ch_id);
-                  state.group_dms.remove(&ch_id);
-                  if state.remove_channel(ch_id) {
+                  state.dm_channels.remove(&ch_id);
+                  let group = state.group_dms.remove(&ch_id)
+                     || json.get("type").and_then(|v| v.unsigned()) == Some(3);
+                  if group && state.remove_channel(ch_id) {
                      let _ = state.save_and_sync();
                   }
                }
+               state.sync_layout();
             },
             _ => {},
          }
@@ -1135,7 +1723,11 @@ impl Plugin for PinDms {
       match event {
          DmSectionEvent::Toggle(id) => {
             STATE.with_borrow_mut(|s| {
-               if let Some(cat) = s.categories_mut().iter_mut().find(|c| c.id == id) {
+               if id == FRIENDS_SECTION_ID {
+                  let collapsed = !s.friends_collapsed();
+                  s.saved.rest_collapsed.insert(s.user_key.clone(), collapsed);
+                  let _ = s.save_and_sync();
+               } else if let Some(cat) = s.categories_mut().iter_mut().find(|c| c.id == id) {
                   cat.collapsed = !cat.collapsed;
                   let _ = s.save_and_sync();
                }
@@ -1164,7 +1756,7 @@ impl Plugin for PinDms {
                }
                options.push(choice("Delete Category", true));
                ops.push(CategoryMenuOp::Delete);
-               (cat.name.clone(), options, ops)
+               (cat.display_name(), options, ops)
             });
             if ops.is_empty() {
                return;
@@ -1229,12 +1821,48 @@ impl Plugin for PinDms {
    }
 
    async fn ui_event(tag: Hook, event: UiEvent, _place: Place) {
+      if let Some(emoji) = emoji_for_hook(tag) {
+         if matches!(event, UiEvent::Press) {
+            STATE.with_borrow_mut(|s| {
+               if let Some(d) = s.dialog.as_mut() {
+                  d.emoji = emoji.to_owned();
+                  d.emoji_node.set_input(emoji);
+                  d.set_preview();
+                  d.set_error("");
+               }
+            });
+         }
+         return;
+      }
+      if let Some(color) = swatch_for_hook(tag) {
+         if matches!(event, UiEvent::Press) {
+            STATE.with_borrow_mut(|s| {
+               if let Some(d) = s.dialog.as_mut() {
+                  d.color = color & 0x00FF_FFFF;
+                  d.hex_input = format_hex(d.color);
+                  d.sync_color_nodes(true, false, None);
+                  d.set_error("");
+               }
+            });
+         }
+         return;
+      }
       match (tag, event) {
          (Hook::DialogName, UiEvent::Input(text)) => {
             STATE.with_borrow_mut(|s| {
                if let Some(d) = s.dialog.as_mut() {
                   d.name = text;
                   d.set_preview();
+                  d.set_error("");
+               }
+            })
+         },
+         (Hook::DialogEmoji, UiEvent::Input(text)) => {
+            STATE.with_borrow_mut(|s| {
+               if let Some(d) = s.dialog.as_mut() {
+                  d.emoji = text;
+                  d.set_preview();
+                  d.set_error("");
                }
             })
          },
@@ -1245,12 +1873,38 @@ impl Plugin for PinDms {
                   if let Some(d) = s.dialog.as_mut() {
                      d.color = color;
                      d.hex_input = formatted.clone();
-                     d.hex_node.set_input(&formatted);
-                     d.set_preview();
+                     d.sync_color_nodes(true, false, None);
                      d.set_error("");
                   }
                });
             }
+         },
+         (
+            Hook::DialogColorHue | Hook::DialogColorSaturation | Hook::DialogColorValue,
+            UiEvent::Input(text),
+         ) => {
+            let Ok(value) = text.parse::<f32>() else {
+               return;
+            };
+            STATE.with_borrow_mut(|s| {
+               if let Some(d) = s.dialog.as_mut() {
+                  let (channel, max) = match tag {
+                     Hook::DialogColorHue => (0, 360.0),
+                     Hook::DialogColorSaturation => (1, 100.0),
+                     _ => (2, 100.0),
+                  };
+                  let value = value.clamp(0.0, max);
+                  match channel {
+                     0 => d.hue = value,
+                     1 => d.saturation = value,
+                     _ => d.value = value,
+                  }
+                  d.color = hsv_to_rgb(d.hue, d.saturation, d.value);
+                  d.hex_input = format_hex(d.color);
+                  d.sync_color_nodes(true, true, Some(channel));
+                  d.set_error("");
+               }
+            });
          },
          (Hook::DialogColorHex, UiEvent::Input(text)) => {
             STATE.with_borrow_mut(|s| {
@@ -1258,17 +1912,18 @@ impl Plugin for PinDms {
                   d.hex_input = text.clone();
                   if let Some(color) = parse_hex_color(&text) {
                      d.color = color;
-                     d.set_preview();
+                     d.sync_color_nodes(false, false, None);
                      d.set_error("");
                   }
                }
             })
          },
-         (Hook::DialogName | Hook::DialogColorHex, UiEvent::Submit(_))
+         (Hook::DialogName | Hook::DialogEmoji | Hook::DialogColorHex, UiEvent::Submit(_))
          | (Hook::DialogSave, UiEvent::Press) => save_dialog_if_valid(),
          (Hook::DialogCancel, UiEvent::Press) | (Hook::DialogRoot, UiEvent::Dismissed) => {
             STATE.with_borrow_mut(|s| s.dialog = None);
          },
+         (Hook::HeaderNewCategory, UiEvent::Press) => open_category_dialog(None, None),
          _ => {},
       }
    }

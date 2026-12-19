@@ -37,8 +37,11 @@ use super::{
    CATEGORY_HEADER_HEIGHT,
    DIRTY,
    HOOKED,
+   HeaderButton,
    VirtualRow,
    build_virtual_rows,
+   has_header_buttons,
+   header_buttons,
    invalidate_dms,
    state_lock,
 };
@@ -62,6 +65,16 @@ const TOKEN_DM_HEADER: usize = 1;
 const TOKEN_SECTION_BASE: usize = 2;
 const CHANNEL_TOKEN_BIT: usize = 1usize << (usize::BITS - 1);
 const DRAG_THRESHOLD_PX: f32 = 5.0;
+const HEADER_ACTION_SIZE_PX: f32 = 22.0;
+const HEADER_ACTION_ICON_PX: f32 = 16.0;
+/// Discord's DM header controls sit 35 px below our wrapper's top at 100% zoom,
+/// so a 22 px button starts 24 px down.
+const HEADER_ACTION_TOP_PX: f32 = 24.0;
+/// Space left for Discord's own More and Add DM buttons in the DM header.
+const HEADER_ACTIONS_RIGHT_PX: f32 = 68.0;
+/// The top strip of the header wrapper kept out of the reveal hitbox so the
+/// space above the header does not reveal the actions.
+const HEADER_ACTION_REVEAL_TOP_PX: f32 = 18.0;
 
 type RenderDmListFn = unsafe extern "C" fn(
    *mut RawAnyElement,
@@ -155,6 +168,7 @@ static DRAG_TRACKING: AtomicBool = AtomicBool::new(false);
 static HEADER_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(header_press as *const c_void);
 static CHANNEL_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(channel_press as *const c_void);
 static ROW_MOVE_VTBL: RcFnVtbl = RcFnVtbl::zst(row_move as *const c_void);
+static HEADER_BUTTON_VTBL: RcFnVtbl = RcFnVtbl::zst(header_button_press as *const c_void);
 
 #[derive(Default)]
 struct Snapshot {
@@ -249,7 +263,7 @@ unsafe fn ids_detour(channels: *mut c_void, app: *mut c_void, returns_to: usize)
          snap.revision = state.revision;
          snap.skip = usize::from(matches!(
             built.rows.first(),
-            Some(VirtualRow::Category { .. })
+            Some(VirtualRow::Category { .. } | VirtualRow::DmHeader { .. })
          ));
          snap.ids = built.ids;
          snap.rows = built.rows;
@@ -261,7 +275,8 @@ unsafe fn ids_detour(channels: *mut c_void, app: *mut c_void, returns_to: usize)
 }
 
 /// The rewritten row at list index `index`, past the `top_count` native top
-/// items (the last of them the DM header, whose slot a first category takes).
+/// items (the last of them the DM header, whose slot the first rewritten row
+/// takes).
 fn row_at(index: usize, top_count: usize) -> Option<VirtualRow> {
    SNAPSHOT.with_borrow(|snap| {
       snap
@@ -436,10 +451,19 @@ unsafe extern "C" fn render_item_detour(
    let Some(&orig) = ORIG_RENDER_ITEM.get() else {
       return out;
    };
-   let (Some((has_sections, dm_collapsible)), Some(top_count)) =
-      (layout_flags(), read_top_count(top_items))
-   else {
-      // SAFETY: no active DM list override or unreadable `top_items`.
+   let has_actions = has_header_buttons();
+   let Some(top_count) = read_top_count(top_items) else {
+      // SAFETY: unreadable `top_items`.
+      return unsafe { orig(out, channels, view, index, top_items, window, cx) };
+   };
+   let Some((has_sections, dm_collapsible)) = layout_flags() else {
+      if has_actions && index + 1 == top_count {
+         // SAFETY: renders the native DM header row with no layout override.
+         let rendered = unsafe { orig(out, channels, view, index, top_items, window, cx) };
+         wrap_dm_header(rendered, false, false);
+         return rendered;
+      }
+      // SAFETY: no active DM list override.
       return unsafe { orig(out, channels, view, index, top_items, window, cx) };
    };
    let _guard = RewriteGuard::enter();
@@ -474,8 +498,8 @@ unsafe extern "C" fn render_item_detour(
       Some(VirtualRow::Channel { .. }) | None => {
          // SAFETY: renders native top item or DM row with rewritten IDs active.
          let rendered = unsafe { orig(out, channels, view, index, top_items, window, cx) };
-         if index + 1 == top_count && dm_collapsible {
-            wrap_dm_header(rendered, true, false);
+         if index + 1 == top_count && (dm_collapsible || has_actions) {
+            wrap_dm_header(rendered, dm_collapsible, false);
          }
          rendered
       },
@@ -752,22 +776,206 @@ fn wrap_dm_header(out: *mut RawAnyElement, collapsible: bool, drag_target: bool)
          s.solid_background(accent_tint);
       }
    });
+   let Some(mut native) = gpui::v_stack(0.0) else {
+      return;
+   };
+   gpui::style_div(&mut native, |s| {
+      s.length(s.at.size[0], gpui::W_FULL);
+   });
    if collapsible {
-      gpui::pointing(&mut wrapper);
+      gpui::pointing(&mut native);
    }
-   if !wrap_native(out, &mut wrapper) {
+   if !wrap_native(out, &mut native) {
       return;
    }
    if show_drop_bar {
-      wrapper = push_drop_bar(wrapper, false, accent);
+      native = push_drop_bar(native, false, accent);
    }
    if collapsible {
-      crate::modal::listen_mouse_down(&mut wrapper, TOKEN_DM_HEADER as *mut u8, &HEADER_PRESS_VTBL);
+      crate::modal::listen_mouse_down(&mut native, TOKEN_DM_HEADER as *mut u8, &HEADER_PRESS_VTBL);
    }
+   let mut wrapper = gpui::push_div(wrapper, native);
    if drag_target {
       attach_row_move(&mut wrapper, TOKEN_DM_HEADER);
    }
+   wrapper = render_header_buttons(wrapper);
    gpui::write_any(wrapper, out);
+}
+
+fn render_header_buttons(wrapper: gpui::RawDiv) -> gpui::RawDiv {
+   let buttons = header_buttons();
+   if buttons.is_empty() {
+      return wrapper;
+   }
+   let Some(mut row) = gpui::h_row(2.0, false) else {
+      return wrapper;
+   };
+   let reveal = can_reveal_header_actions();
+   gpui::style_div(&mut row, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      let top = if reveal {
+         HEADER_ACTION_TOP_PX - HEADER_ACTION_REVEAL_TOP_PX
+      } else {
+         HEADER_ACTION_TOP_PX
+      };
+      s.length(s.at.inset[0], gpui::zoomed(top));
+      s.length(s.at.inset[1], gpui::zoomed(HEADER_ACTIONS_RIGHT_PX));
+   });
+   let mut drawn = false;
+   for HeaderButton { id, button } in buttons {
+      if let Some(mut cell) = header_button(id, &button)
+         && gpui::push_any(&mut row, &mut cell)
+      {
+         drawn = true;
+      }
+   }
+   if drawn {
+      crate::health::slot_drawn(phoenix_runtime::MountSlot::DmHeaderActions);
+   }
+   if !reveal {
+      return gpui::push_div(wrapper, row);
+   }
+   let Some(mut layer) = gpui::v_stack(0.0) else {
+      return gpui::push_div(wrapper, row);
+   };
+   gpui::style_div(&mut layer, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui::zoomed(HEADER_ACTION_REVEAL_TOP_PX));
+      s.lengths(
+         &[s.at.inset[1], s.at.inset[2], s.at.inset[3]],
+         gpui::gpui_px(0.0),
+      );
+      s.float(s.at.opacity, 0.0);
+   });
+   if !reveal_header_actions(&mut layer) {
+      gpui::style_div(&mut row, |s| {
+         s.length(s.at.inset[0], gpui::zoomed(HEADER_ACTION_TOP_PX));
+      });
+      return gpui::push_div(wrapper, row);
+   }
+   gpui::push_div(wrapper, gpui::push_div(layer, row))
+}
+
+#[cfg(x86_desktop)]
+fn can_reveal_header_actions() -> bool {
+   gpui::supports_hover_style()
+}
+
+#[cfg(not(x86_desktop))]
+fn can_reveal_header_actions() -> bool {
+   false
+}
+
+#[cfg(x86_desktop)]
+fn reveal_header_actions(layer: &mut gpui::RawDiv) -> bool {
+   gpui::hover_style(layer, "sunbird-dm-header-actions", |s| {
+      s.float(s.at.opacity, 1.0);
+   })
+}
+
+#[cfg(not(x86_desktop))]
+fn reveal_header_actions(_layer: &mut gpui::RawDiv) -> bool {
+   false
+}
+
+fn header_button(
+   id: u64,
+   button: &phoenix_runtime::ButtonSpec,
+) -> Option<RawAnyElement> {
+   let pal = crate::mana_theme::sunbird_palette();
+   let danger = button.style == phoenix_runtime::ButtonStyle::Danger;
+   let base = if danger {
+      crate::mana_theme::color_to_hsla(pal.danger, None)
+   } else if button.active {
+      crate::mana_theme::color_to_hsla(pal.accent, None)
+   } else {
+      crate::mana_theme::color_to_hsla(pal.text, None)
+   };
+   let color = base;
+   let dim_at_rest = !danger && !button.active && !button.disabled;
+   let icon = button.icon.as_ref().and_then(crate::icons::path);
+   let mut cell = gpui::h_row(0.0, false)?;
+   gpui::style_div(&mut cell, |s| {
+      if icon.is_some() {
+         let size = gpui::zoomed(HEADER_ACTION_SIZE_PX);
+         s.length(s.at.size[0], size);
+         s.length(s.at.size[1], size);
+         s.set(s.at.align_items, ALIGN_CENTER);
+         s.set(s.at.justify_content, ALIGN_CENTER);
+      } else {
+         s.pad_xy(6.0, 2.0);
+      }
+      s.lengths(&s.at.corner_radii, gpui::zoomed(4.0));
+      if button.disabled {
+         s.float(s.at.opacity, 0.4);
+      } else if dim_at_rest {
+         s.float(s.at.opacity, 0.5);
+      }
+      if danger {
+         s.solid_background(crate::mana_theme::color_to_hsla(
+            pal.danger,
+            Some(0.18),
+         ));
+      }
+   });
+   #[cfg(x86_desktop)]
+   if !button.disabled {
+      gpui::hover_style(&mut cell, &format!("sunbird-dm-header-{id}"), |s| {
+         if dim_at_rest {
+            s.float(s.at.opacity, 1.0);
+         }
+         s.solid_background(crate::mana_theme::color_to_hsla(
+            pal.text_muted,
+            Some(0.12),
+         ));
+      });
+   }
+   let drawn = if let Some(path) = icon
+      && let Some(mut svg) = gpui::svg_any(path, gpui::zoomed(HEADER_ACTION_ICON_PX), color)
+   {
+      gpui::push_any(&mut cell, &mut svg)
+   } else {
+      false
+   };
+   if !drawn {
+      let mut label = gpui::raw_div()?;
+      gpui::style_div(&mut label, |s| {
+         s.length(s.at.font_size, gpui::zoomed(11.0));
+         s.length(s.at.line_height, gpui::zoomed(14.0));
+         s.hsla(s.at.text_color, color);
+      });
+      let short: String = button.label.chars().take(12).collect();
+      let mut text = gpui::str_to_any(&short)?;
+      if !gpui::push_any(&mut label, &mut text) {
+         return None;
+      }
+      cell = gpui::push_div(cell, label);
+   }
+   if !button.disabled {
+      gpui::pointing(&mut cell);
+      crate::modal::listen_mouse_down(&mut cell, id as *mut u8, &HEADER_BUTTON_VTBL);
+   }
+   crate::composer::buttons::with_tooltip(cell, &format!("sunbird-dm-header-{id}"), &button.label)
+}
+
+unsafe fn header_button_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE
+         && crate::modal::hovered(hitbox, window)
+         && pressed(event, LEFT)
+      {
+         // SAFETY: `app` is the live `&mut App` passed by GPUI.
+         unsafe { crate::modal::stop_propagation(app) };
+         crate::composer::buttons::press_id(data as usize as u64);
+      }
+   });
 }
 
 fn wrap_dm_channel(out: *mut RawAnyElement, channel_id: u64) {
@@ -817,7 +1025,16 @@ fn write_category_header(
    let pal = crate::mana_theme::sunbird_palette();
    let text_hsla = section.color.map_or_else(
       || crate::mana_theme::color_to_hsla(pal.text_muted, None),
-      |rgb| gpui::argb_to_hsla(0xFF00_0000 | rgb),
+      |rgb| {
+         let mut hsla = gpui::argb_to_hsla(0xFF00_0000 | rgb);
+         let bg_lightness = crate::mana_theme::color_to_hsla(pal.bg_surface, None)[2];
+         if bg_lightness < 0.5 {
+            hsla[2] = hsla[2].max(0.55);
+         } else {
+            hsla[2] = hsla[2].min(0.4);
+         }
+         hsla
+      },
    );
    let (drag_source, drop_target) = active_drag_visual();
    let is_source = matches!(drag_source, Some(DragSource::Category(ref id)) if id == &section.id);
@@ -847,15 +1064,17 @@ fn write_category_header(
    });
    let token = intern_section_token(&section.id);
    gpui::pointing(&mut row);
-   #[cfg(all(windows, x86_desktop))]
-   gpui::hover_background(
-      &mut row,
-      &format!(
-         "sunbird-dm-cat-{}",
-         token.saturating_sub(TOKEN_SECTION_BASE)
-      ),
-      crate::mana_theme::color_to_hsla(pal.text_muted, Some(0.08)),
-   );
+   #[cfg(x86_desktop)]
+   if drop_placement.is_none() {
+      gpui::hover_style(
+         &mut row,
+         &format!(
+            "sunbird-dm-cat-{}",
+            token.saturating_sub(TOKEN_SECTION_BASE)
+         ),
+         |s| s.solid_background(crate::mana_theme::color_to_hsla(pal.text_muted, Some(0.08))),
+      );
+   }
 
    let chevron = if section.collapsed { "▸" } else { "▾" };
    let text = format!("{chevron}  {} — {count}", section.name.to_uppercase());
@@ -1209,4 +1428,60 @@ unsafe fn row_move(
          invalidate_dms();
       }
    });
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn channels_drop_into_category_headers() {
+      let source = DragSource::Channel {
+         id:         900_000_000_000_000_001,
+         section_id: None,
+      };
+      let target = compute_drop_target(&source, &HoveredRow::Category("empty".to_owned()), false);
+      assert_eq!(
+         target,
+         Some(DropTarget::Category {
+            section_id: "empty".to_owned(),
+            placement:  DropPlacement::Into,
+         })
+      );
+   }
+
+   #[test]
+   fn channels_move_between_categories_and_back_out() {
+      let group = 900_000_000_000_000_002;
+      let source = DragSource::Channel {
+         id:         group,
+         section_id: Some("alpha".to_owned()),
+      };
+      assert_eq!(
+         compute_drop_target(&source, &HoveredRow::Category("beta".to_owned()), false),
+         Some(DropTarget::Category {
+            section_id: "beta".to_owned(),
+            placement:  DropPlacement::Into,
+         })
+      );
+      assert_eq!(
+         compute_drop_target(&source, &HoveredRow::DmHeader, false),
+         Some(DropTarget::DmHeader)
+      );
+      assert_eq!(
+         compute_drop_target(
+            &source,
+            &HoveredRow::Channel {
+               id:         900_000_000_000_000_003,
+               section_id: Some("beta".to_owned()),
+            },
+            true
+         ),
+         Some(DropTarget::Channel {
+            id:         900_000_000_000_000_003,
+            section_id: Some("beta".to_owned()),
+            placement:  DropPlacement::After,
+         })
+      );
+   }
 }

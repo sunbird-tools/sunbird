@@ -1142,6 +1142,10 @@ pub mod buttons {
       let _ = worker().send(id);
    }
 
+   pub fn press_id(id: u64) {
+      let _ = worker().send(id);
+   }
+
    fn worker() -> &'static mpsc::Sender<u64> {
       static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
       WORKER.get_or_init(|| {

@@ -51,12 +51,13 @@ use sunbird_sdk::{
    Slot,
 };
 
-const SLOTS: [Slot; 5] = [
+const SLOTS: [Slot; 6] = [
    Slot::ComposerActions,
    Slot::AccountActions,
    Slot::HeaderActions,
    Slot::ServerList,
    Slot::GifPicker,
+   Slot::DmHeaderActions,
 ];
 
 const DECORATIONS: [Decoration; 9] = [
@@ -138,7 +139,7 @@ struct Canary;
 #[sunbird_sdk::plugin(
    grants: [gateway],
    description: "Reports which plugin surfaces this Discord build still has, for Sunbird's own checks",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "amaanq",
    enabled: false,
    unlisted: true,

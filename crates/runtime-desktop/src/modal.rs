@@ -4997,14 +4997,23 @@ fn icon_button(
    let pal = crate::mana_theme::sunbird_palette();
    let filled = size.is_some() && (active || matches!(style, ButtonStyle::Primary));
    let color = |color| crate::mana_theme::color_to_hsla(color, None);
-   let text = match style {
-      ButtonStyle::Danger if !filled => color(pal.danger),
-      ButtonStyle::Primary if size.is_none() => color(pal.accent),
-      // On the accent, Discord's own primary label is white.
-      _ if filled => [0.0, 0.0, 1.0, 1.0],
-      _ if size.is_none() => color(pal.text_muted),
-      _ => color(pal.text),
-   };
+   let own_fill = (style == ButtonStyle::Icon)
+      .then(|| icon.and_then(|icon| match icon {
+         IconSpec::Svg(svg) => crate::icons::fill(svg),
+         _ => None,
+      }))
+      .flatten();
+   let text = own_fill.map_or_else(
+      || match style {
+         ButtonStyle::Danger if !filled => color(pal.danger),
+         ButtonStyle::Primary if size.is_none() => color(pal.accent),
+         // On the accent, Discord's own primary label is white.
+         _ if filled => [0.0, 0.0, 1.0, 1.0],
+         _ if size.is_none() => color(pal.text_muted),
+         _ => color(pal.text),
+      },
+      argb_to_hsla,
+   );
    let mut row = gpui::h_row(6.0, false)?;
    let icon_only = path.is_some() && (matches!(style, ButtonStyle::Icon) || label.is_empty());
    // The row is ours rather than Mana's, so each size carries its own.
@@ -6094,8 +6103,12 @@ unsafe fn page_field(
          initial.clone_into(&mut field.given);
          field.reported.clear();
          Some(initial.to_owned())
+      } else if let Some(write) = field.write.take() {
+         Some(write)
+      } else if follows(&mut field.given, &mut field.reported, initial) {
+         Some(initial.to_owned())
       } else {
-         field.write.take()
+         None
       };
       let entity = field.entity;
       drop(fields);

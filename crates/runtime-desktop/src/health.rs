@@ -87,12 +87,13 @@ pub fn slot_drawn(slot: MountSlot) {
 /// Every [`MountSlot`] where Discord has rendered at least one plugin button.
 #[must_use]
 pub fn drawn_slots() -> Vec<MountSlot> {
-   const ALL: [MountSlot; 5] = [
+   const ALL: [MountSlot; 6] = [
       MountSlot::ComposerActions,
       MountSlot::AccountActions,
       MountSlot::HeaderActions,
       MountSlot::ServerList,
       MountSlot::GifPicker,
+      MountSlot::DmHeaderActions,
    ];
    let bits = DRAWN_SLOTS.load(Ordering::Relaxed);
    ALL.into_iter()

@@ -28,6 +28,7 @@ pub use app::{
    Event,
    Message,
    Method,
+   Page,
    Panel,
    Posted,
    Read,

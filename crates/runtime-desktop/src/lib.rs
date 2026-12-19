@@ -962,6 +962,7 @@ impl Platform for Desktop {
          MountSlot::HeaderActions => toolbar::ready(),
          MountSlot::ServerList => server_list::ready(),
          MountSlot::GifPicker => gif_picker::buttons_ready(),
+         MountSlot::DmHeaderActions => dm_list::ready(),
       };
       if !drawn {
          return Err(UiRefusal::NotFoundInThisBuild);
@@ -1042,6 +1043,7 @@ impl Platform for Desktop {
             },
             button.menu.clone(),
          ),
+         Some(MountSlot::DmHeaderActions) => dm_list::set_header_button(id, button.clone()),
          None => {},
       }
    }
@@ -1056,6 +1058,7 @@ impl Platform for Desktop {
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          Some(MountSlot::GifPicker) => gif_picker::remove(id),
+         Some(MountSlot::DmHeaderActions) => dm_list::remove_header_button(id),
          None => folder_icons::remove(id),
       }
    }

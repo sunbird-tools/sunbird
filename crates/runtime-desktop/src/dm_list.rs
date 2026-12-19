@@ -17,6 +17,7 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
+   ButtonSpec,
    DmListLayoutSpec,
    DmSectionOrder,
    DmSectionSpec,
@@ -66,6 +67,14 @@ static STATE: Mutex<State> = Mutex::new(State {
 });
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static DIRTY: AtomicBool = AtomicBool::new(false);
+static HAS_HEADER_BUTTONS: AtomicBool = AtomicBool::new(false);
+static HEADER_BUTTONS: Mutex<Vec<HeaderButton>> = Mutex::new(Vec::new());
+
+#[derive(Clone)]
+pub struct HeaderButton {
+   pub id:     u64,
+   pub button: ButtonSpec,
+}
 
 fn state_lock() -> std::sync::MutexGuard<'static, State> {
    STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -108,6 +117,17 @@ pub fn build_virtual_rows(raw_ids: &[u64], layout: &DmListLayoutSpec) -> BuiltLi
    let cap = raw_ids.len() + layout.sections.len() + 1;
    let (mut ids, mut rows) = (Vec::with_capacity(cap), Vec::with_capacity(cap));
 
+   // The native header is the parent of every custom section and the other
+   // DMs. When it is folded the whole sectioned list goes away.
+   ids.push(SENTINEL_DM_HEADER);
+   rows.push(VirtualRow::DmHeader {
+      collapsible: layout.dm_section_collapsible,
+      collapsed:   layout.dm_section_collapsed,
+   });
+   if layout.dm_section_collapsible && layout.dm_section_collapsed {
+      return BuiltList { ids, rows };
+   }
+
    for section in &layout.sections {
       let mut channels: Vec<u64> = section
          .channels
@@ -138,20 +158,13 @@ pub fn build_virtual_rows(raw_ids: &[u64], layout: &DmListLayoutSpec) -> BuiltLi
       }
    }
 
-   ids.push(SENTINEL_DM_HEADER);
-   rows.push(VirtualRow::DmHeader {
-      collapsible: layout.dm_section_collapsible,
-      collapsed:   layout.dm_section_collapsed,
-   });
-   if !(layout.dm_section_collapsible && layout.dm_section_collapsed) {
-      for &id in raw_ids {
-         if !seen_pinned.contains(&id) {
-            ids.push(id);
-            rows.push(VirtualRow::Channel {
-               id,
-               section_id: None,
-            });
-         }
+   for &id in raw_ids {
+      if !seen_pinned.contains(&id) {
+         ids.push(id);
+         rows.push(VirtualRow::Channel {
+            id,
+            section_id: None,
+         });
       }
    }
 
@@ -162,8 +175,50 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    desktop_hooks::install(image, ix);
 }
 
+pub fn ready() -> bool {
+   HOOKED.load(Ordering::Acquire)
+}
+
+pub fn set_header_button(id: u64, button: ButtonSpec) {
+   let mut buttons = HEADER_BUTTONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   match buttons.iter_mut().find(|known| known.id == id) {
+      Some(known) => known.button = button,
+      None => buttons.push(HeaderButton { id, button }),
+   }
+   HAS_HEADER_BUTTONS.store(!buttons.is_empty(), Ordering::Release);
+   drop(buttons);
+   invalidate_dms();
+}
+
+pub fn remove_header_button(id: u64) {
+   let mut buttons = HEADER_BUTTONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let before = buttons.len();
+   buttons.retain(|button| button.id != id);
+   let changed = buttons.len() != before;
+   HAS_HEADER_BUTTONS.store(!buttons.is_empty(), Ordering::Release);
+   drop(buttons);
+   if changed {
+      invalidate_dms();
+   }
+}
+
+pub fn header_buttons() -> Vec<HeaderButton> {
+   HEADER_BUTTONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone()
+}
+
+pub fn has_header_buttons() -> bool {
+   HAS_HEADER_BUTTONS.load(Ordering::Acquire)
+}
+
 pub fn set_layout(id: u64, layout: DmListLayoutSpec) -> Result<(), UiRefusal> {
-   if !HOOKED.load(Ordering::Acquire) {
+   if !ready() {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
    desktop_hooks::prune_sections(&layout);
@@ -277,16 +332,20 @@ mod tests {
          ),
       );
       assert_eq!(built.ids, vec![
+         SENTINEL_DM_HEADER,
          category_sentinel("recent-cat"),
          200,
          400,
          category_sentinel("custom-cat"),
          500,
          300,
-         SENTINEL_DM_HEADER,
-         100,
+        100,
       ]);
-      assert_eq!(built.rows[1], VirtualRow::Channel {
+      assert_eq!(built.rows[0], VirtualRow::DmHeader {
+         collapsible: true,
+         collapsed:   false,
+      });
+      assert_eq!(built.rows[2], VirtualRow::Channel {
          id:         200,
          section_id: Some("recent-cat".to_owned()),
       });
@@ -308,12 +367,12 @@ mod tests {
          ),
       );
       assert_eq!(cat_closed.ids, vec![
-         category_sentinel("friends"),
          SENTINEL_DM_HEADER,
+         category_sentinel("friends"),
          1,
          3
       ]);
-      assert!(matches!(&cat_closed.rows[0], VirtualRow::Category {
+      assert!(matches!(&cat_closed.rows[1], VirtualRow::Category {
          count: 2,
          ..
       }));
@@ -326,10 +385,10 @@ mod tests {
             true,
          ),
       );
-      assert_eq!(dm_closed.ids, vec![
-         category_sentinel("vip"),
-         3,
-         SENTINEL_DM_HEADER
-      ]);
+      assert_eq!(dm_closed.ids, vec![SENTINEL_DM_HEADER]);
+      assert_eq!(dm_closed.rows, vec![VirtualRow::DmHeader {
+         collapsible: true,
+         collapsed:   true,
+      }]);
    }
 }

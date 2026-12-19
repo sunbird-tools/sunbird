@@ -2779,6 +2779,7 @@ impl ui::Host for Guest {
          "header-actions" => MountSlot::HeaderActions,
          "server-list" => MountSlot::ServerList,
          "gif-picker" => MountSlot::GifPicker,
+         "dm-header-actions" => MountSlot::DmHeaderActions,
          "settings-page" => return Err(ui::UiError::NotOnThisPlatform),
          _ => return Err(ui::UiError::NotFoundInThisBuild),
       };

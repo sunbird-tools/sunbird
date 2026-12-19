@@ -258,6 +258,8 @@ names! {
       ServerList = "server-list",
       GifPicker = "gif-picker",
       SettingsPage = "settings-page",
+      /// In the Direct Messages header, beside Discord's own controls, on Desktop.
+      DmHeaderActions = "dm-header-actions",
    }
 }
 

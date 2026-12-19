@@ -127,6 +127,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`no-telemetry`](plugins/no-telemetry) | Blocks Discord's analytics events and client metrics |
 | [`no-profile-themes`](plugins/no-profile-themes) | Strips profile themes, effects, avatar decorations, and name styles |
 | [`notification-volume`](plugins/notification-volume) | Plays notification, call and other app sounds quieter (Desktop) |
+| [`pin-dms`](plugins/pin-dms) | Pins private channels and group DMs into collapsible colored categories, from the DM header or right-click menus (Desktop) |
 | [`plain-folder-icons`](plugins/plain-folder-icons) | Shows a plain folder icon on collapsed server folders instead of their servers' icons (Desktop) |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |
 | [`taptap`](plugins/taptap) | Double-tap a message to reply, or your own to edit |

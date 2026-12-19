@@ -1,3 +1,4 @@
+use phoenix_runtime::MountSlot;
 use plugin_harness::{
    Change,
    DmChannelMove,
@@ -7,6 +8,28 @@ use plugin_harness::{
    Host,
    scenario,
 };
+
+const FRIENDS_ID: &str = "__friends__";
+
+fn category_sections(app: &plugin_harness::App) -> Vec<phoenix_runtime::DmSectionSpec> {
+   app
+      .dm_list()
+      .unwrap()
+      .sections
+      .into_iter()
+      .filter(|section| section.id != FRIENDS_ID)
+      .collect()
+}
+
+fn friends_section(app: &plugin_harness::App) -> phoenix_runtime::DmSectionSpec {
+   app
+      .dm_list()
+      .unwrap()
+      .sections
+      .into_iter()
+      .find(|section| section.id == FRIENDS_ID)
+      .expect("friends catch-all section")
+}
 
 fn user_action<'a>(app: &'a plugin_harness::App, label: &str) -> plugin_harness::UserAction<'a> {
    app.user_actions()
@@ -36,18 +59,22 @@ fn create_cat(
    assert_eq!(dialog.title(), "New Category");
    dialog.type_text(0, name);
    if let Some(color) = hex {
-      dialog.type_text(1, color);
+      dialog.type_text(2, color);
    }
-   dialog.press(1);
+   press_submit(&dialog);
 }
 
 fn section_names(app: &plugin_harness::App) -> Vec<String> {
-   app.dm_list()
-      .unwrap()
-      .sections
-      .into_iter()
-      .map(|s| s.name)
-      .collect()
+   category_sections(app).into_iter().map(|s| s.name).collect()
+}
+
+fn press_submit(dialog: &plugin_harness::Page<'_>) {
+   let at = dialog
+      .buttons()
+      .iter()
+      .rposition(|label| *label == "Create" || *label == "Save")
+      .expect("dialog submit button");
+   dialog.press(at);
 }
 
 fn move_section(app: &plugin_harness::App, section: &str, target: &str, after: bool) {
@@ -89,7 +116,7 @@ scenario!(pins_and_unpins_dms_and_group_dms, |app| {
 
    create_cat(app, alice, "Best Friends", Some("#E74C3C"));
    let layout = app.dm_list().unwrap();
-   assert_eq!(layout.sections.len(), 1);
+   assert_eq!(layout.sections.len(), 2);
    assert_eq!(layout.sections[0].name, "Best Friends");
    assert_eq!(layout.sections[0].color, Some(0x00E7_4C3C));
    assert_eq!(layout.sections[0].channels, [dm.id()]);
@@ -112,7 +139,7 @@ scenario!(pins_and_unpins_dms_and_group_dms, |app| {
    pin.press_row(0, gdm);
    let dialog = app.page();
    dialog.type_text(0, "Squad");
-   dialog.press(1);
+   press_submit(&dialog);
    let layout = app.dm_list().unwrap();
    assert_eq!(layout.sections[1].name, "Squad");
    assert_eq!(layout.sections[1].channels, [gdm.id()]);
@@ -131,14 +158,18 @@ scenario!(
       let dm = app.dm_with(coworker);
       app.change(Change::SignedIn);
       let layout = app.dm_list().expect("dm list registered on start");
-      assert_eq!(layout.sections, []);
-      assert!(!layout.dm_section_collapsible && !layout.dm_section_collapsed);
+      assert!(layout.dm_section_collapsible && !layout.dm_section_collapsed);
+      assert_eq!(layout.sections.len(), 1);
+      assert_eq!(layout.sections[0].id, FRIENDS_ID);
+      assert_eq!(layout.sections[0].channels, [dm.id()]);
       create_cat(app, coworker, "Work", None);
 
       let cat_id = app.dm_list().unwrap().sections[0].id.clone();
       app.dm_section(DmSectionEvent::Toggle(cat_id));
       assert!(app.dm_list().unwrap().sections[0].collapsed);
 
+      app.setting("canCollapseDmSection").switch(false);
+      assert!(!app.dm_list().unwrap().dm_section_collapsible);
       app.setting("canCollapseDmSection").switch(true);
       app.dm_section(DmSectionEvent::ToggleDmSection);
       let collapsed = app.dm_list().unwrap();
@@ -213,8 +244,8 @@ scenario!(
       let edit = app.page();
       assert_eq!(edit.title(), "Edit Category");
       edit.type_text(0, "VIP");
-      edit.type_text(1, "#2ECC71");
-      edit.press(1);
+      edit.type_text(2, "#2ECC71");
+      press_submit(&edit);
       let edited = app.dm_list().unwrap();
       assert_eq!(edited.sections[1].name, "VIP");
       assert_eq!(edited.sections[1].color, Some(0x002E_CC71));
@@ -312,12 +343,12 @@ scenario!(
       let dialog = app.page();
       assert_eq!(dialog.title(), "New Category");
       dialog.type_text(0, "Palette");
-      dialog.type_text(1, "not-a-hex");
-      dialog.press(1);
-      assert!(app.dm_list().unwrap().sections.is_empty());
+      dialog.type_text(2, "not-a-hex");
+      press_submit(&dialog);
+      assert!(category_sections(app).is_empty());
 
       dialog.pick(0, "1abc9c");
-      dialog.press(1);
+      press_submit(&dialog);
       let layout = app.dm_list().unwrap();
       assert_eq!(layout.sections[0].name, "Palette");
       assert_eq!(layout.sections[0].color, Some(0x001A_BC9C));
@@ -325,14 +356,178 @@ scenario!(
 );
 
 scenario!(
-   tracks_gateway_channel_lifecycle_and_unpins_deleted_channels,
+   header_button_creates_categories_with_emoji_and_edits_them,
    |app| {
       if matches!(app.host(), Host::Android | Host::Ios) {
          return;
       }
-      let (alice, bob) = (app.user(), app.user());
+      app.change(Change::SignedIn);
+      app.button(MountSlot::DmHeaderActions).press();
+      let dialog = app.page();
+      assert_eq!(dialog.title(), "New Category");
+      dialog.type_text(0, "Besties");
+      dialog.type_text(1, "💖");
+      dialog.pick(0, "2ecc71");
+      press_submit(&dialog);
+      let layout = app.dm_list().unwrap();
+      assert_eq!(layout.sections[0].name, "💖 Besties");
+      assert_eq!(layout.sections[0].color, Some(0x002E_CC71));
+
+      app.restart();
+      assert_eq!(section_names(app), ["💖 Besties"]);
+      let id = layout.sections[0].id.clone();
+      app.pick(0);
+      app.dm_section(DmSectionEvent::ContextMenu(id.clone()));
+      let edit = app.page();
+      assert_eq!(edit.title(), "Edit Category");
+      for bad in ["abc", "café", "💖🎮", "\u{200B}"] {
+         edit.type_text(1, bad);
+         press_submit(&edit);
+         assert_eq!(app.dm_list().unwrap().sections[0].name, "💖 Besties");
+      }
+      edit.type_text(1, "👍🏽");
+      press_submit(&edit);
+      assert_eq!(app.dm_list().unwrap().sections[0].name, "👍🏽 Besties");
+      app.pick(0);
+      app.dm_section(DmSectionEvent::ContextMenu(id));
+      let edit = app.page();
+      edit.type_text(1, "");
+      edit.type_text(0, "Close Friends");
+      press_submit(&edit);
+      assert_eq!(app.dm_list().unwrap().sections[0].name, "Close Friends");
+
+      app.restart();
+      assert_eq!(section_names(app), ["Close Friends"]);
+      assert!(app.dm_list().unwrap().sections[0].channels.is_empty());
+   }
+);
+
+scenario!(
+   group_dms_drag_into_empty_collapsed_and_between_categories,
+   |app| {
+      if matches!(app.host(), Host::Android | Host::Ios) {
+         return;
+      }
+      let alice = app.user();
+      let bob = app.user();
+      let gdm = app.group_dm(&[alice, bob]);
+      app.change(Change::SignedIn);
+      app.button(MountSlot::DmHeaderActions).press();
+      let dialog = app.page();
+      dialog.type_text(0, "Alpha");
+      press_submit(&dialog);
+      app.button(MountSlot::DmHeaderActions).press();
+      let dialog = app.page();
+      dialog.type_text(0, "Beta");
+      press_submit(&dialog);
+      let secs = app.dm_list().unwrap().sections;
+      let (alpha, beta) = (secs[0].id.clone(), secs[1].id.clone());
+
+      move_channel(app, gdm.id(), Some(&alpha), None, false);
+      assert_eq!(app.dm_list().unwrap().sections[0].channels, [gdm.id()]);
+      app.dm_section(DmSectionEvent::Toggle(alpha.clone()));
+      assert!(app.dm_list().unwrap().sections[0].collapsed);
+      assert_eq!(app.dm_list().unwrap().sections[0].channels, [gdm.id()]);
+      app.dm_section(DmSectionEvent::Toggle(alpha));
+      assert!(!app.dm_list().unwrap().sections[0].collapsed);
+
+      app.dm_section(DmSectionEvent::Toggle(beta.clone()));
+      assert!(app.dm_list().unwrap().sections[1].collapsed);
+      move_channel(app, gdm.id(), Some(&beta), None, false);
+      let moved = app.dm_list().unwrap();
+      assert_eq!(moved.sections[0].channels, [0u64; 0]);
+      assert!(moved.sections[1].collapsed);
+      assert_eq!(moved.sections[1].channels, [gdm.id()]);
+      app.dm_section(DmSectionEvent::Toggle(beta));
+      assert!(!app.dm_list().unwrap().sections[1].collapsed);
+
+      move_channel(app, gdm.id(), None, None, false);
+      assert_eq!(app.dm_list().unwrap().sections[1].channels, [0u64; 0]);
+   }
+);
+
+scenario!(
+   color_and_emoji_pickers_update_the_dialog,
+   |app| {
+      if matches!(app.host(), Host::Android | Host::Ios) {
+         return;
+      }
+      app.change(Change::SignedIn);
+      app.button(MountSlot::DmHeaderActions).press();
+      let dialog = app.page();
+      dialog.type_text(0, "Picked");
+      let emoji = dialog
+         .buttons()
+         .iter()
+         .position(|label| *label == "🔥")
+         .expect("emoji picker button");
+      dialog.press(emoji);
+      let swatch = dialog
+         .buttons()
+         .iter()
+         .position(|label| *label == "Magenta")
+         .expect("color swatch button");
+      dialog.press(swatch);
+      press_submit(&app.page());
+
+      let layout = app.dm_list().unwrap();
+      assert_eq!(layout.sections[0].name, "🔥 Picked");
+      assert_eq!(layout.sections[0].color, Some(0x00E9_1E63));
+
+      let id = layout.sections[0].id.clone();
+      app.pick(0);
+      app.dm_section(DmSectionEvent::ContextMenu(id));
+      let edit = app.page();
+      let emoji = edit
+         .buttons()
+         .iter()
+         .position(|label| *label == "👻")
+         .expect("emoji picker button");
+      edit.press(emoji);
+      let swatch = edit
+         .buttons()
+         .iter()
+         .position(|label| *label == "Teal")
+         .expect("color swatch button");
+      edit.press(swatch);
+      press_submit(&app.page());
+
+      let updated = app.dm_list().unwrap();
+      assert_eq!(updated.sections[0].name, "👻 Picked");
+      assert_eq!(updated.sections[0].color, Some(0x001A_BC9C));
+   }
+);
+
+scenario!(
+   color_sliders_pick_an_hsv_color,
+   |app| {
+      if matches!(app.host(), Host::Android | Host::Ios) {
+         return;
+      }
+      app.change(Change::SignedIn);
+      app.button(MountSlot::DmHeaderActions).press();
+      let dialog = app.page();
+      dialog.type_text(0, "Sliders");
+      dialog.slide(0, "120");
+      dialog.slide(1, "100");
+      dialog.slide(2, "100");
+      press_submit(&app.page());
+      assert_eq!(app.dm_list().unwrap().sections[0].color, Some(0x0000_FF00));
+   }
+);
+
+scenario!(
+   closed_dms_stay_pinned_and_deleted_group_dms_leave_categories,
+   |app| {
+      if matches!(app.host(), Host::Android | Host::Ios) {
+         return;
+      }
+      let alice = app.user();
+      let bob = app.user();
+      let gdm = app.group_dm(&[alice, bob]);
       let (created_dm_id, updated_dm_id) = (9_100_000_001_u64, 9_100_000_002_u64);
       app.change(Change::SignedIn);
+      app.setting("pinOrder").pick("custom");
       assert!(
          !user_action(app, "Pin DMs").shown_on(alice) && !user_action(app, "Pin DMs").shown_on(bob)
       );
@@ -351,18 +546,113 @@ scenario!(
 
       create_cat(app, alice, "Live", None);
       user_action(app, "Pin DMs").press_row(1, bob);
+      channel_action(app, "Pin DMs").press_row(1, gdm);
+      assert_eq!(app.dm_list().unwrap().sections[0].channels, [
+         created_dm_id,
+         updated_dm_id,
+         gdm.id()
+      ]);
+
+      app.change(Change::ChannelDeleted {
+         channel: updated_dm_id,
+      });
+      assert_eq!(app.dm_list().unwrap().sections[0].channels, [
+         created_dm_id,
+         updated_dm_id,
+         gdm.id()
+      ]);
+      assert!(
+         !user_action(app, "Pin DMs").shown_on(bob)
+            && !user_action(app, "Unpin DM").shown_on(bob)
+      );
+      let move_up = channel_action(app, "Move Pin Up");
+      assert!(move_up.shown_on(gdm));
+      move_up.press(gdm);
+      assert_eq!(app.dm_list().unwrap().sections[0].channels, [
+         gdm.id(),
+         updated_dm_id,
+         created_dm_id
+      ]);
+      assert!(!channel_action(app, "Move Pin Up").shown_on(gdm));
+      channel_action(app, "Move Pin Down").press(gdm);
+      assert_eq!(app.dm_list().unwrap().sections[0].channels, [
+         created_dm_id,
+         updated_dm_id,
+         gdm.id()
+      ]);
+      app.change(Change::DmCreated {
+         channel:   updated_dm_id,
+         recipient: bob.id(),
+      });
+      assert!(user_action(app, "Unpin DM").shown_on(bob));
+
+      app.change(Change::ChannelDeleted { channel: gdm.id() });
       assert_eq!(app.dm_list().unwrap().sections[0].channels, [
          created_dm_id,
          updated_dm_id
       ]);
+   }
+);
 
-      app.change(Change::ChannelDeleted {
-         channel: created_dm_id,
-      });
-      assert_eq!(app.dm_list().unwrap().sections[0].channels, [updated_dm_id]);
-      assert!(
-         !user_action(app, "Pin DMs").shown_on(alice)
-            && !user_action(app, "Unpin DM").shown_on(alice)
-      );
+scenario!(
+   friends_catchall_and_direct_messages_header_fold_everything,
+   |app| {
+      if matches!(app.host(), Host::Android | Host::Ios) {
+         return;
+      }
+      let (alice, bob) = (app.user(), app.user());
+      let dm = app.dm_with(alice);
+      let gdm = app.group_dm(&[alice, bob]);
+      app.change(Change::SignedIn);
+
+      let layout = app.dm_list().unwrap();
+      assert_eq!(layout.sections.len(), 1);
+      let friends = &layout.sections[0];
+      assert_eq!(friends.id, FRIENDS_ID);
+      assert_eq!(friends.name, "Friends");
+      assert_eq!(friends.color, None);
+      assert_eq!(friends.order, DmSectionOrder::Recent);
+      assert_eq!(friends.channels, [dm.id(), gdm.id()]);
+
+      create_cat(app, alice, "Besties", None);
+      let cat_id = category_sections(app)[0].id.clone();
+      assert_eq!(category_sections(app)[0].channels, [dm.id()]);
+      assert_eq!(friends_section(app).channels, [gdm.id()]);
+
+      // Dropping a pinned DM on the catch-all (or the parent header) unpins it.
+      move_channel(app, dm.id(), Some(FRIENDS_ID), None, false);
+      assert!(category_sections(app)[0].channels.is_empty());
+      assert_eq!(friends_section(app).channels, [dm.id(), gdm.id()]);
+      move_channel(app, dm.id(), Some(&cat_id), None, false);
+      assert_eq!(category_sections(app)[0].channels, [dm.id()]);
+      assert_eq!(friends_section(app).channels, [gdm.id()]);
+      move_channel(app, dm.id(), Some(FRIENDS_ID), Some(gdm.id()), true);
+      assert!(category_sections(app)[0].channels.is_empty());
+
+      // Categories can move before the catch-all, while Friends stays last.
+      move_section(app, &cat_id, FRIENDS_ID, false);
+      assert_eq!(app.dm_list().unwrap().sections.last().unwrap().id, FRIENDS_ID);
+      move_section(app, FRIENDS_ID, &cat_id, false);
+      assert_eq!(app.dm_list().unwrap().sections.last().unwrap().id, FRIENDS_ID);
+
+      // The catch-all folds itself and remembers it across restarts.
+      app.dm_section(DmSectionEvent::Toggle(FRIENDS_ID.to_owned()));
+      assert!(friends_section(app).collapsed);
+      app.restart();
+      assert!(friends_section(app).collapsed);
+
+      // The Direct Messages header folds all sections and the catch-all.
+      app.dm_section(DmSectionEvent::ToggleDmSection);
+      let folded = app.dm_list().unwrap();
+      assert!(folded.dm_section_collapsible && folded.dm_section_collapsed);
+      app.restart();
+      assert!(app.dm_list().unwrap().dm_section_collapsed);
+      app.turn(false);
+      assert!(app.dm_list().is_none());
+      app.turn(true);
+      assert!(app.dm_list().unwrap().dm_section_collapsed);
+
+      // Right-clicking Friends does nothing.
+      app.dm_section(DmSectionEvent::ContextMenu(FRIENDS_ID.to_owned()));
    }
 );

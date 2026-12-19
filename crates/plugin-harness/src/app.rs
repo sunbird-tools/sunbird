@@ -1987,6 +1987,26 @@ impl Page<'_> {
       self.app.settle();
    }
 
+   /// Drags its slider `slider`, counted from 0 from the top, to `value`.
+   ///
+   /// # Panics
+   ///
+   /// When it has no such slider, or the plugin is still running ten seconds
+   /// later.
+   pub fn slide(&self, slider: usize, value: &str) {
+      let sliders = self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| match node.kind {
+            PageKind::Slider { .. } => Some(node.key),
+            _ => None,
+         })
+         .collect::<Vec<_>>();
+      let key = sliders[slider];
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Typed(key, value.to_owned()));
+      self.app.settle();
+   }
+
    /// Presses its button `button`, counted from 0 as [`Page::buttons`]
    /// lists them.
    ///

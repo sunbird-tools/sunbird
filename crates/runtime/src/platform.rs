@@ -73,6 +73,9 @@ pub enum MountSlot {
    ServerList,
    /// Beside the search bar in the GIF picker.
    GifPicker,
+   /// In the Direct Messages header, beside Discord's own controls.
+   /// Desktop only.
+   DmHeaderActions,
 }
 
 #[derive(Clone, Debug)]
