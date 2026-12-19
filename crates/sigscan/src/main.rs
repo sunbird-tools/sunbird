@@ -683,6 +683,16 @@ fn check(
                      )
                   })
             });
+            checks.report("node style", || {
+               let header = header
+                  .as_ref()
+                  .map_err(|_| "needs the message header".to_owned())?;
+               let layout = layouts
+                  .as_ref()
+                  .map_err(|_| "needs the layouts".to_owned())?;
+               let text = locate::header::node_text(ix, header)?;
+               locate::header::node_style(ix, &text, layout.style.text_color).map(at)
+            });
          },
          // Desktop Phoenix built for arm64, on macOS or Linux.
          Machine::Aarch64 if !image.find_data(DESKTOP_GATE).is_empty() => {
