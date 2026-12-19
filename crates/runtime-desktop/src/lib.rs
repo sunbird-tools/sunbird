@@ -126,6 +126,10 @@ mod views;
 mod voice;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
+#[cfg(all(target_os = "windows", x86_desktop))]
+mod voice_native;
+#[cfg(all(target_os = "windows", x86_desktop))]
+mod voice_sync;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 #[cfg(all(target_os = "linux", x86_desktop))] mod window_track;
 
@@ -661,6 +665,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          "discord",
          require(discord::hooked(), "the HTTP transport is not hooked"),
       );
+      #[cfg(all(target_os = "windows", x86_desktop))]
+      voice_native::prepare(home, &image, &ix);
       feature("gateway_send", || gateway_send::install(&image, &ix));
       feature("dispatch_observers", || observers::install(&image, &ix));
       feature("optimistic_delete", || {
@@ -1261,6 +1267,14 @@ impl Platform for Desktop {
          Tweak::PlainFolderIcons => Hold::PlainFolders,
          Tweak::Folders(act) => Hold::Folders(act),
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
+         #[cfg(all(target_os = "windows", x86_desktop))]
+         Tweak::PreserveVoiceVolume => Hold::PreserveVoiceVolume,
+         #[cfg(all(target_os = "windows", x86_desktop))]
+         Tweak::NativeVoiceVolume(steps) => Hold::NativeVoiceVolume(steps),
+         #[cfg(not(all(target_os = "windows", x86_desktop)))]
+         Tweak::PreserveVoiceVolume => return Err(UiRefusal::NotOnThisPlatform),
+         #[cfg(not(all(target_os = "windows", x86_desktop)))]
+         Tweak::NativeVoiceVolume(_) => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::StreamCodecs(options) => return phoenix_runtime::codecs::take(options),
          Tweak::SoundVolume(percent) => Hold::SoundVolume(percent),
          Tweak::NoHaptics => return Err(UiRefusal::NotOnThisPlatform),
@@ -1513,11 +1527,44 @@ impl Platform for Desktop {
       unsafe { staff::apply(store) };
    }
 
+   #[cfg(all(target_os = "windows", x86_desktop))]
+   fn voice_settings_owner(&self) -> Option<u64> {
+      if voice_sync::active() {
+         voice_sync::single_owner()
+      } else {
+         None
+      }
+   }
+
+   #[cfg(all(target_os = "windows", x86_desktop))]
+   fn merge_voice_response(&self, owner: u64, snapshot: bool, body: &[u8]) -> Option<Vec<u8>> {
+      if !voice_sync::active() {
+         return None;
+      }
+      voice_sync::response(owner, snapshot, body)
+   }
+
+   #[cfg(all(target_os = "windows", x86_desktop))]
+   fn merge_voice_update(&self, data: &str) -> Option<String> {
+      if voice_sync::active() {
+         voice_sync::update(data)
+      } else {
+         None
+      }
+   }
+
    fn deliver(&self, event: &str, data: &str, expires: Instant) {
       gateway_send::inject_raw(event, data, expires);
    }
 
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   fn initializing(&self, plugin: &str) -> Option<Holding> {
+      voice_native::protect_settings(plugin).map(Holding::Tweak)
+   }
+
    fn started(&self, _first_run: bool, _plugins: &[String]) {
+      #[cfg(all(target_os = "windows", x86_desktop))]
+      voice_native::started();
       // The start thread usually gets here before Discord's first frame, so a
       // hidden saved theme doesn't flash.
       looks::follow_theme_plugins();
@@ -2339,6 +2386,7 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
 
 fn restart_after_update() {
    let Some(slot) = phoenix_runtime::update::begin("Restarting Sunbird...") else {
+      phoenix_ui_desktop::toast("An update is in progress. Restart Discord when it finishes.");
       return;
    };
    std::thread::spawn(move || {

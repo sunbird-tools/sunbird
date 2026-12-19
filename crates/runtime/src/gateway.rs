@@ -865,6 +865,10 @@ fn trace(name: &str, data: Option<&str>) {
    }
 }
 
+#[expect(
+   clippy::too_many_lines,
+   reason = "dispatch and voice settings redaction share one frame scope"
+)]
 unsafe fn run_detour(
    store: *mut c_void,
    event: *const GatewayEvent,
@@ -936,7 +940,11 @@ unsafe fn run_detour(
       return call(event);
    }
    let owners = gateway.owners(id);
-   let (true, Some(state), false) = (owners != 0, STATE.get(), IN_JS.get()) else {
+   let settings = name == "USER_SETTINGS_PROTO_UPDATE"
+      && crate::platform()
+         .and_then(crate::Platform::voice_settings_owner)
+         .is_some();
+   let (true, Some(state), false) = (owners != 0 || settings, STATE.get(), IN_JS.get()) else {
       return call(event);
    };
    let Some(data) = data() else {
@@ -948,7 +956,22 @@ unsafe fn run_detour(
       rest: event.rest,
    }));
    let original_data = data;
-   let (before, parsed) = before_all(state, owners, id, name, data);
+   let (mut before, mut parsed) = if owners == 0 {
+      (Before::Keep, None)
+   } else {
+      before_all(state, owners, id, name, data)
+   };
+   if settings {
+      let effective = match &before {
+         Before::Drop => None,
+         Before::Keep => Some(data),
+         Before::Replace(json) => Some(json.as_str()),
+      };
+      if let Some(json) = effective.and_then(|data| crate::platform()?.merge_voice_update(data)) {
+         before = Before::Replace(json);
+         parsed = None;
+      }
+   }
    let (result, data) = match &before {
       Before::Drop => {
          #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -973,7 +996,9 @@ unsafe fn run_detour(
    if let (Before::Replace(json), "MESSAGE_CREATE" | "MESSAGE_UPDATE") = (&before, name) {
       remember_original(original_data, json);
    }
-   after_all(state, owners, id, name, data, result.is(gateway.ok), parsed);
+   if owners != 0 {
+      after_all(state, owners, id, name, data, result.is(gateway.ok), parsed);
+   }
    HANDLING.set(None);
    result
 }

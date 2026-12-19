@@ -88,7 +88,10 @@ let
         ++ map files selected
         ++ lib.optional config ../.cargo
         ++ lib.optional (has "phoenix-hook") ../crates/platform.rs
+        # The host imports shared volume modules by path. Keep the SDK
+        # library target visible to Cargo even when the SDK isn't a root.
         ++ lib.optional (has "phoenix-runtime") ../wit
+        ++ lib.optional (has "phoenix-runtime") ../crates/sdk/src
         ++ lib.optional (has "phoenix-runtime-desktop") ../crates/inject
         ++ lib.optional (has "phoenix-inject") ../crates/loader/winres.rs
         ++ lib.optional (tests && has "phoenix-themes") ../docs/element-rules.md

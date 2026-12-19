@@ -45,10 +45,15 @@ const ENDS: usize = 64;
 static HANDLER: OnceLock<HandlerFn> = OnceLock::new();
 static SUPPLEMENTAL: OnceLock<SupplementalFn> = OnceLock::new();
 static SOURCE: OnceLock<SourceFn> = OnceLock::new();
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn available() -> bool {
+   HANDLER.get().is_some() && SOURCE.get().is_some()
+}
+
 /// The last rewritten READYs, newest last.
 static REWRITTEN: Mutex<Vec<Rewrite>> = Mutex::new(Vec::new());
-/// The last READY text plugin hooks saw, so the handler's later reads of the
-/// same frame don't run them again when they kept it as it was.
+/// The first read fixes the decision even when no plugin is listening yet.
 static SEEN: Mutex<Option<Text>> = Mutex::new(None);
 
 thread_local! {
@@ -151,22 +156,48 @@ fn swapped(ptr: *const u8, len: usize) -> Option<(*const u8, usize)> {
       .map(|rewrite| (rewrite.json.as_ptr(), rewrite.json.len()))
 }
 
+fn first_read(seen: &Mutex<Option<Text>>, text: Text) -> bool {
+   let mut last = seen.lock().unwrap_or_else(PoisonError::into_inner);
+   if last.as_ref() == Some(&text) {
+      return false;
+   }
+   *last = Some(text);
+   true
+}
+
+#[test]
+fn late_subscription_waits_for_the_next_ready() {
+   let seen = Mutex::new(None);
+   let mut frame = *b"first";
+   assert!(first_read(&seen, Text::of(&frame)));
+   assert!(!first_read(&seen, Text::of(&frame)));
+   frame[0] = b'F';
+   assert!(first_read(&seen, Text::of(&frame)));
+}
+
 /// Runs plugin hooks on READY's text at `ptr` once, and keeps their JSON for
 /// every later read of its frame.
 fn rewrite(ptr: *const u8, len: usize) -> Option<(*const u8, usize)> {
    let event = gateway::event("READY")?;
-   if ptr.is_null() || !gateway::listened(event) {
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   let sync = crate::voice_sync::active();
+   #[cfg(not(all(windows, target_arch = "x86_64")))]
+   let sync = false;
+   if ptr.is_null() {
       return None;
    }
    // SAFETY: Phoenix's accessor just returned this text from a live frame.
    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-   let text = Text::of(bytes);
-   {
-      let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-      if seen.as_ref() == Some(&text) {
-         return None;
+   if !first_read(&SEEN, Text::of(bytes)) {
+      return None;
+   }
+   if !(sync || gateway::listened(event)) {
+      // The first voice hold may arrive after login. Keep only the account ID.
+      #[cfg(all(windows, target_arch = "x86_64"))]
+      if len <= TEXT_MAX {
+         crate::voice_sync::observe_ready(std::str::from_utf8(bytes).ok()?);
       }
-      *seen = Some(Text::of(bytes));
+      return None;
    }
    let original = std::str::from_utf8(bytes).ok()?;
    if len > TEXT_MAX {
@@ -174,11 +205,22 @@ fn rewrite(ptr: *const u8, len: usize) -> Option<(*const u8, usize)> {
       gateway::observe(event, original);
       return None;
    }
-   let json = gateway::intercept(event, original)?;
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   let owner = crate::voice_sync::observe_ready(original);
+   let json = gateway::intercept(event, original);
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   let json = if sync {
+      owner
+         .and_then(|id| crate::voice_sync::ready(id, json.as_deref().unwrap_or(original)))
+         .or(json)
+   } else {
+      json
+   };
+   let json = json?;
    log::info!("ready: READY rewritten ({} KB)", len / 1024);
    let at = (json.as_ptr(), json.len());
    let mut kept = REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-   kept.push(Rewrite { from: text, json });
+   kept.push(Rewrite { from: Text::of(bytes), json });
    let stale = kept.len().saturating_sub(KEPT);
    kept.drain(..stale);
    drop(kept);

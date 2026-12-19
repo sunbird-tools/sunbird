@@ -130,6 +130,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`plain-folder-icons`](plugins/plain-folder-icons) | Shows a plain folder icon on collapsed server folders instead of their servers' icons (Desktop) |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |
 | [`taptap`](plugins/taptap) | Double-tap a message to reply, or your own to edit |
+| [`volume-booster`](docs/volume-booster.md) | Extends Phoenix's native voice and Go Live sliders independently up to 1000%. Phoenix keeps each person's levels (Windows x64) |
 
 </details>
 

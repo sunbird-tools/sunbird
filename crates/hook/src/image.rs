@@ -90,10 +90,11 @@ pub(crate) fn alloc_exec(at: usize, len: usize) -> Option<usize> {
    (page != libc::MAP_FAILED).then_some(page as usize)
 }
 
-/// Releases a mapping [`alloc_exec`] made at the wrong place.
+/// Releases a mapping [`alloc_exec`] made.
 #[cfg(all(windows, target_arch = "x86_64"))]
-const fn free_exec(_: usize, _: usize) {
-   // `VirtualAlloc` at an address places the memory there or fails.
+fn free_exec(addr: usize, _: usize) {
+   // SAFETY: unmaps the fresh mapping nothing else uses.
+   unsafe { win32::VirtualFree(addr as *mut c_void, 0, win32::MEM_RELEASE) };
 }
 
 /// Releases a mapping [`alloc_exec`] made at the wrong place: the kernel takes
@@ -908,6 +909,8 @@ pub(crate) mod win32 {
 
    pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
    pub const MEM_COMMIT_RESERVE: u32 = 0x3000;
+   #[cfg(target_arch = "x86_64")]
+   pub const MEM_RELEASE: u32 = 0x8000;
    pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
    pub const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
    pub const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
@@ -934,6 +937,8 @@ pub(crate) mod win32 {
       pub fn FlushInstructionCache(process: *mut c_void, addr: *const c_void, size: usize) -> i32;
       pub fn VirtualAlloc(addr: *const c_void, size: usize, kind: u32, protect: u32)
       -> *mut c_void;
+      #[cfg(target_arch = "x86_64")]
+      pub fn VirtualFree(addr: *mut c_void, size: usize, free_type: u32) -> i32;
       pub fn VirtualProtect(
          addr: *mut c_void,
          size: usize,
@@ -957,6 +962,17 @@ pub(crate) mod win32 {
 
 #[cfg(windows)]
 impl Image<'static> {
+   /// View one PE module retained for the process lifetime.
+   ///
+   /// # Safety
+   ///
+   /// The handle must belong to this process and stay mapped. Only inspect
+   /// sections that cannot change during the scan.
+   pub unsafe fn retained_module(module: *mut c_void) -> Option<Self> {
+      // SAFETY: the caller retains this module in the current process.
+      unsafe { Self::from_hmodule(win32::GetCurrentProcess(), module) }
+   }
+
    /// Every loaded PE module in the current process.
    ///
    /// # Safety
@@ -1258,6 +1274,35 @@ impl Image<'static> {
       prefix: &[u8],
       detour: usize,
    ) -> Result<usize, crate::Error> {
+      // SAFETY: the decoder still requires an internal call.
+      unsafe { self.redirect_call(site, prefix, detour, None) }
+   }
+
+   /// Redirect only this call through a resolved Windows import.
+   ///
+   /// # Safety
+   ///
+   /// The import and replacement must have identical ABIs. The site and
+   /// import slot must be stable and the caller must not yet be running.
+   #[cfg(all(windows, x86_desktop))]
+   pub unsafe fn hook_import_call(
+      &self,
+      site: usize,
+      expected: usize,
+      detour: usize,
+   ) -> Result<usize, crate::Error> {
+      // SAFETY: forwarded from the caller.
+      unsafe { self.redirect_call(site, &[], detour, Some(expected)) }
+   }
+
+   #[cfg(x86_desktop)]
+   unsafe fn redirect_call(
+      &self,
+      site: usize,
+      prefix: &[u8],
+      detour: usize,
+      import: Option<usize>,
+   ) -> Result<usize, crate::Error> {
       /// `call rel32`.
       const CALL: u8 = 0xE8;
       const CALL_LEN: usize = 5;
@@ -1277,8 +1322,18 @@ impl Image<'static> {
          .read(site, 6)
          .or_else(|| self.read(site, CALL_LEN))
          .ok_or(crate::Error::Unmapped { addr: site })?;
-      let (len, target) = match call {
-         [CALL, ..] | [0xFF, 0x15, ..] => {
+      let (len, target) = match (import, call) {
+         (Some(target), [0xFF, 0x15, a, b, c, d]) => {
+            let disp = i32::from_le_bytes([*a, *b, *c, *d]);
+            let resolved = (site + 6)
+               .checked_add_signed(disp as isize)
+               .and_then(|slot| self.read_usize(slot));
+            if target == 0 || resolved != Some(target) {
+               return Err(refuse("unexpected import"));
+            }
+            (6, target)
+         },
+         (None, [CALL, ..] | [0xFF, 0x15, ..]) => {
             crate::x86::call_target(self, call, site).ok_or_else(|| refuse("not a call"))?
          },
          _ => return Err(refuse("not a call rel32 or through a slot")),
@@ -1311,12 +1366,18 @@ impl Image<'static> {
          .ok_or_else(|| refuse("no memory within reach of the call"))?;
       // SAFETY: `island` holds `code.len()` writable bytes.
       unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), island as *mut u8, code.len()) };
-      let rel = rel_to(island).ok_or_else(|| refuse("the island is out of reach"))?;
+      let Some(rel) = rel_to(island) else {
+         free_exec(island, code.len());
+         return Err(refuse("the island is out of reach"));
+      };
       let mut patch = vec![CALL];
       patch.extend(rel.to_le_bytes());
       patch.resize(len, NOP);
       // SAFETY: forwarded from the caller.
-      unsafe { self.write_code(site, &patch) }?;
+      if let Err(err) = unsafe { self.write_code(site, &patch) } {
+         free_exec(island, code.len());
+         return Err(err);
+      }
       Ok(target)
    }
 }

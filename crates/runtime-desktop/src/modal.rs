@@ -2723,6 +2723,10 @@ fn uncover(closing: &ActiveModal) -> Option<ActiveModal> {
    }
 }
 
+pub fn page_is_active(id: u64) -> bool {
+   matches!(&active_modal().active, Some(ActiveModal::Page { id: current, .. }) if *current == id)
+}
+
 /// Swaps the sections of page `id`, on screen or under a choose dialog.
 /// False when that page is gone.
 pub fn replace_page(id: u64, mut spec: PageModalSpec) -> bool {

@@ -2034,7 +2034,7 @@ impl Drop for Mounted {
 }
 
 /// A `tweaks` switch or hidden view a plugin holds.
-pub struct Held(Holding);
+pub struct Held(pub(super) Holding);
 
 impl Drop for Held {
    fn drop(&mut self) {

@@ -59,6 +59,8 @@ pub mod local;
 pub mod located;
 pub mod markup;
 pub mod native;
+#[path = "../../sdk/src/native_scale.rs"]
+pub mod native_scale;
 pub mod permissions;
 mod platform;
 pub mod plugin_list;
@@ -343,6 +345,8 @@ pub struct PluginInfo {
 /// The `// @key value` lines a bundle starts with.
 #[derive(Clone, Debug, Default)]
 pub struct Header {
+   /// Select settings that may be rendered as stepped sliders.
+   pub sliders:     Vec<String>,
    pub platform:    PluginPlatform,
    pub description: Option<String>,
    pub version:     Option<String>,

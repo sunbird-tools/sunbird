@@ -55,6 +55,10 @@ pub enum Hold {
    SuperReactions,
    QuickReactions(u8),
    SoundVolume(u8),
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   PreserveVoiceVolume,
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   NativeVoiceVolume(phoenix_runtime::native_scale::VolumeLimit),
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -93,6 +97,10 @@ impl Hold {
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
+         #[cfg(all(windows, target_arch = "x86_64"))]
+         Self::PreserveVoiceVolume => "voice volume synchronization",
+         #[cfg(all(windows, target_arch = "x86_64"))]
+         Self::NativeVoiceVolume(_) => "native voice volume",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -173,6 +181,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::Folders(_) => crate::folder_toggle::ready(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
+      #[cfg(all(windows, target_arch = "x86_64"))]
+      Hold::PreserveVoiceVolume => crate::voice_sync::available(),
+      #[cfg(all(windows, target_arch = "x86_64"))]
+      Hold::NativeVoiceVolume(_) => crate::voice_native::can_take(owner),
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::SpotifyPremium => crate::discord::rewrites_responses(),
@@ -199,12 +211,19 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
    {
       return None;
    }
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   let first_voice_request =
+      matches!(hold, Hold::NativeVoiceVolume(_)) && requested_limit(&holds).is_none();
    holds.push(Held {
       id,
       owner: owner.to_owned(),
       hold,
    });
    apply(&holds);
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   if first_voice_request && crate::voice_native::needs_restart() {
+      crate::voice_native::offer_restart();
+   }
    drop(holds);
    Some(id)
 }
@@ -222,6 +241,8 @@ pub fn forget(owner: &str) {
 fn drop_where(gone: impl Fn(&Held) -> bool) {
    let mut holds = HELD.lock().unwrap_or_else(PoisonError::into_inner);
    let mut reactions_gone = false;
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   let mut released_voice = false;
    holds.retain(|entry| {
       if !gone(entry) {
          return true;
@@ -242,6 +263,10 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          },
          Hold::Spotify(tweak) => spotify::release(tweak),
          Hold::QuickReactions(_) => reactions_gone = true,
+         #[cfg(all(windows, target_arch = "x86_64"))]
+         Hold::NativeVoiceVolume(_) => released_voice = true,
+         #[cfg(all(windows, target_arch = "x86_64"))]
+         Hold::PreserveVoiceVolume => {},
          Hold::AvatarViewer
          | Hold::FavoriteMedia
          | Hold::FolderColumn
@@ -263,11 +288,24 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
       }
       false
    });
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   if released_voice && crate::voice_native::needs_restart() && requested_limit(&holds).is_none() {
+      crate::voice_native::cancel_restart();
+   }
    if reactions_gone {
       reactions::set(quick_reactions(&holds));
    }
    apply(&holds);
    drop(holds);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn requested_limit(held: &[Held]) -> Option<phoenix_runtime::native_scale::VolumeLimit> {
+   // A multiplier change takes its replacement before dropping the old hold.
+   held.iter().rev().find_map(|entry| match entry.hold {
+      Hold::NativeVoiceVolume(limit) => Some(limit),
+      _ => None,
+   })
 }
 
 fn quick_reactions(held: &[Held]) -> Option<u8> {
@@ -276,8 +314,69 @@ fn quick_reactions(held: &[Held]) -> Option<u8> {
    })
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn voice_holds(
+   held: &[Held],
+) -> (Option<phoenix_runtime::native_scale::VolumeLimit>, bool) {
+   let requested = requested_limit(held);
+   let preserve = held
+      .iter()
+      .any(|entry| matches!(entry.hold, Hold::PreserveVoiceVolume));
+   (requested, preserve)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn apply_voice(held: &[Held]) {
+   let (requested, preserve) = voice_holds(held);
+   crate::voice_native::sync_holds(requested, preserve);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn offer_voice_restart_if_needed() {
+   let holds = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+   if requested_limit(&holds).is_some() && crate::voice_native::needs_restart() {
+      crate::voice_native::offer_restart();
+   }
+   drop(holds);
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn replacing_a_limit_preserves_the_restart_request_and_independent_sync() {
+   use phoenix_runtime::native_scale::VolumeLimit;
+
+   let native = |id, limit| {
+      Held {
+         id,
+         owner: "volume-booster".into(),
+         hold: Hold::NativeVoiceVolume(limit),
+      }
+   };
+   let mut held = vec![native(1, VolumeLimit::DEFAULT)];
+   assert_eq!(voice_holds(&held), (Some(VolumeLimit::DEFAULT), false));
+   held.push(native(2, VolumeLimit::MAX));
+   assert_eq!(voice_holds(&held), (Some(VolumeLimit::MAX), false));
+   held.remove(0);
+   assert_eq!(requested_limit(&held), Some(VolumeLimit::MAX));
+   held.push(Held {
+      id:    3,
+      owner: "sync".into(),
+      hold:  Hold::PreserveVoiceVolume,
+   });
+   assert_eq!(voice_holds(&held), (Some(VolumeLimit::MAX), true));
+   held[0] = native(4, VolumeLimit::STOCK);
+   assert_eq!(voice_holds(&held), (Some(VolumeLimit::STOCK), true));
+   held.remove(0);
+   assert_eq!(requested_limit(&held), None);
+   assert_eq!(voice_holds(&held), (None, true));
+   held.clear();
+   assert_eq!(voice_holds(&held), (None, false));
+}
+
 /// Sets the switches that take the whole set of holds at once.
 fn apply(held: &[Held]) {
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   apply_voice(held);
    counts::hide(held.iter().filter_map(|entry| {
       if let Hold::HiddenCount(count) = entry.hold { Some(count) } else { None }
    }));
