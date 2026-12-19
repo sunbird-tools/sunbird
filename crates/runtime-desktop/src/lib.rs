@@ -1078,6 +1078,18 @@ impl Platform for Desktop {
       shortcuts::release_wasm(id);
    }
 
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      if elements::supports_voice_status() {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
+   fn show_voice_status(&self, id: u64, text: Option<&str>) {
+      elements::voice_status(id, text);
+   }
+
    fn user_panels(&self) -> Result<(), UiRefusal> {
       if user_panel::hooked() {
          Ok(())

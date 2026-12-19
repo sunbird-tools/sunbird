@@ -1226,6 +1226,13 @@ pub trait Platform: Sync {
 
    fn remove_shortcut(&self, _id: u64) {}
 
+   /// Whether the voice connection panel can show an extra line.
+   fn voice_status(&self) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn show_voice_status(&self, _id: u64, _text: Option<&str>) {}
+
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)

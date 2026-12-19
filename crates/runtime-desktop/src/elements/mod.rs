@@ -185,6 +185,8 @@ impl Found {
 static FOUND: OnceLock<Found> = OnceLock::new();
 /// Why element rules are off for this run.
 static OFF: Mutex<Option<String>> = Mutex::new(None);
+static VOICE_LINES: Mutex<BTreeMap<u64, String>> = Mutex::new(BTreeMap::new());
+static VOICE_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Whether the debug shell is recording the IDs of the containers Discord
 /// lays out.
 static RECORDING: AtomicBool = AtomicBool::new(false);
@@ -293,10 +295,41 @@ pub fn recorded() -> Recorded {
    }
 }
 
-/// Whether the debug shell records or paints containers, which needs the
-/// layout hook.
+/// The same layout hook that draws theme pseudo-elements adds voice lines.
+pub fn supports_voice_status() -> bool {
+   FOUND.get().is_some()
+      && crate::modal::hooked()
+      && crate::mana_theme::is_supported()
+      && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
+      && crate::gpui::supports_accessories()
+}
+
+pub fn voice_status(id: u64, text: Option<&str>) {
+   let mut lines = VOICE_LINES.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(line) = text
+      .and_then(|text| text.lines().next())
+      .filter(|line| !line.is_empty())
+   {
+      lines.insert(id, line.chars().take(64).collect());
+   } else if lines.remove(&id).is_none() {
+      return;
+   }
+   let active = !lines.is_empty();
+   let changed = VOICE_ACTIVE.swap(active, Ordering::AcqRel) != active;
+   drop(lines);
+   if changed {
+      crate::mana_theme::apply_on_next_redraw();
+   }
+   crate::accessories::invalidate_discord_windows();
+}
+
+fn debugging() -> bool {
+   RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire)
+}
+
+/// Whether the debug shell or voice panel needs the layout hook.
 fn inspecting() -> bool {
-   (RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire))
+   (debugging() || VOICE_ACTIVE.load(Ordering::Acquire))
       && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
 }
 
@@ -395,8 +428,8 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
 }
 
 /// Puts in the hooks `sheet` needs and takes out the others. On the UI thread
-/// at the flush only. If one does not go in, element rules go off and every
-/// hook comes out.
+/// at the flush only. A hook needed only for voice status can fail without
+/// taking down the theme's paint hooks.
 fn sync(sheet: Option<&Sheet>) {
    let Some(found) = FOUND.get() else {
       return;
@@ -408,6 +441,14 @@ fn sync(sheet: Option<&Sheet>) {
          Ok(true) => {
             let way = if wanted { "in" } else { "out" };
             changed.push(format!("{} {target:#x} {way}", hook.what));
+         },
+         Err(err)
+            if wanted
+               && std::ptr::eq(hook, &raw const layout::DIV)
+               && !sheet.is_some_and(lays_out)
+               && !debugging() =>
+         {
+            log::warn!("voice status: {} did not hook: {err}", hook.what);
          },
          Err(err) if wanted => {
             off(format!("{} did not hook: {err}", hook.what));

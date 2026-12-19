@@ -1611,6 +1611,11 @@ impl App {
       phoenix_runtime::wasm_voice_join(channel.0)
    }
 
+   /// The line the plugin adds to the voice connection panel.
+   pub fn voice_status(&self) -> Option<String> {
+      RECORDER.voice_status()
+   }
+
    /// The panel the plugin draws above the account's own, when it draws one.
    #[must_use]
    pub fn panel(&self) -> Option<Panel> {

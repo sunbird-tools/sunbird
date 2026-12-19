@@ -2206,6 +2206,33 @@ impl Guest {
    }
 }
 
+pub struct VoiceStatus(Option<u64>);
+
+impl Drop for VoiceStatus {
+   fn drop(&mut self) {
+      if let Some(id) = self.0
+         && let Some(platform) = crate::platform()
+      {
+         platform.show_voice_status(id, None);
+      }
+   }
+}
+
+impl ui::HostVoiceStatus for Guest {
+   fn update(&mut self, held: Resource<VoiceStatus>, text: Option<String>) {
+      if let Ok(VoiceStatus(Some(id))) = self.table.get(&held)
+         && let Some(platform) = crate::platform()
+      {
+         platform.show_voice_status(*id, text.as_deref());
+      }
+   }
+
+   fn drop(&mut self, held: Resource<VoiceStatus>) -> wasmtime::Result<()> {
+      self.table.delete(held)?;
+      Ok(())
+   }
+}
+
 /// A wasm user panel, and the platform ids its buttons hold until it is drawn
 /// anew.
 pub struct UserPanel {
@@ -2801,6 +2828,16 @@ impl ui::Host for Guest {
          .table
          .push(Mounted::Button(id))
          .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn add_voice_status(&mut self) -> Result<Resource<VoiceStatus>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let id = match platform.voice_status() {
+         Ok(()) => Some(next_id()),
+         Err(UiRefusal::NotOnThisPlatform | UiRefusal::NotFoundInThisBuild) => None,
+         Err(UiRefusal::Failed) => return Err(ui::UiError::Failed),
+      };
+      self.table.push(VoiceStatus(id)).map_err(|_| ui::UiError::Failed)
    }
 
    fn add_user_panel(

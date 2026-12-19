@@ -1404,9 +1404,14 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
    }
 }
 
+/// Queues a flush for callers that already schedule a redraw.
+pub(crate) fn apply_on_next_redraw() {
+   PENDING_APPLY.store(true, Ordering::Release);
+}
+
 pub(crate) fn request_apply() {
    if HOOKS.get().is_some() {
-      PENDING_APPLY.store(true, Ordering::Release);
+      apply_on_next_redraw();
       crate::modal::force_redraw();
    }
    crate::backdrop::check_soon();
@@ -1753,6 +1758,9 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       let (colors, mode, hits, radius) =
          build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
       sync_radius_scale(radius);
+      // Consume queued changes before reading the layout hook state. A voice
+      // update during the flush must stay queued for the next overlay render.
+      PENDING_APPLY.swap(false, Ordering::AcqRel);
       state.repaint |= crate::elements::flush(mode) && running;
       let patched = if hits > 0 {
          Some(make_patched_theme(hooks, &mut state, &base_raw, &colors))
@@ -1773,7 +1781,6 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       state.active_mode = if hits > 0 { mode } else { base_mode };
       state.patched_installed = hits > 0;
       SUNBIRD_THEMED.store(state.patched_installed, Ordering::Relaxed);
-      PENDING_APPLY.store(false, Ordering::Release);
       // When Discord switches themes while running, as READY's settings sync
       // does on a build's first start, the table installed here leaves
       // Discord's colors on screen until a flush installs it again.

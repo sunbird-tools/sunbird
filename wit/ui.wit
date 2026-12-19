@@ -415,6 +415,14 @@ interface ui {
       buttons: list<panel-button>,
    }
 
+   /// A line under the channel name in the desktop voice connection panel.
+   /// Only the first line, up to 64 characters, is shown. Dropping it removes the line.
+   /// On clients without this panel, updates have no effect.
+   resource voice-status {
+      update: func(text: option<string>);
+   }
+   add-voice-status: func() -> result<voice-status, ui-error>;
+
    /// A panel above the account row at the foot of the channel list. Dropping it takes it down.
    resource user-panel {
       /// Draws it anew, or hides it until the next `update` with `none`.
