@@ -72,9 +72,87 @@ static PRESSED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 const HIDE_FOR: Duration = Duration::from_secs(1);
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
+pub struct Command {
+   pub item:      String,
+   consume_shift: bool,
+}
+
+impl Command {
+   pub fn dispatch(&self, window: *const c_void, run: impl FnOnce()) {
+      // A deferred menu press can outlive the original input callback.
+      #[cfg(any(x86_desktop, target_os = "macos"))]
+      let _shift = crate::gpui_shortcuts::window_shift(window)
+         .filter(|_| self.consume_shift)
+         .and_then(|offset| {
+            // SAFETY: only the dispatcher's current window matches, and the
+            // guard stays here.
+            unsafe { mask_shift(window.cast_mut().cast(), offset) }
+         });
+      #[cfg(not(any(x86_desktop, target_os = "macos")))]
+      let _ = (self.consume_shift, window);
+      run();
+   }
+}
+
+#[cfg(any(x86_desktop, target_os = "macos"))]
+struct Shift(*mut u8);
+
+#[cfg(any(x86_desktop, target_os = "macos"))]
+impl Drop for Shift {
+   fn drop(&mut self) {
+      // SAFETY: the guard stays within the window's input callback.
+      unsafe { self.0.write(1) };
+   }
+}
+
+#[cfg(any(x86_desktop, target_os = "macos"))]
+const unsafe fn mask_shift(window: *mut u8, offset: usize) -> Option<Shift> {
+   // SAFETY: the caller supplies the offset of Shift in the live window.
+   unsafe {
+      let shift = window.add(offset);
+      if shift.read() != 1 {
+         return None;
+      }
+      shift.write(0);
+      Some(Shift(shift))
+   }
+}
+
+#[cfg(all(test, any(x86_desktop, target_os = "macos")))]
+#[test]
+fn pending_reply_masks_shift_only_in_its_window() {
+   let mut modifiers = [1u8, 1, 1, 0, 0];
+   let window = modifiers.as_mut_ptr().cast();
+   *PENDING.lock().unwrap() = Some(Pending {
+      message: 42,
+      command: Command {
+         item:          "reply".to_owned(),
+         consume_shift: true,
+      },
+      at:      Instant::now(),
+      window:  window as usize,
+      app:     0,
+   });
+   let press = take_press(42).unwrap();
+   press
+      .command
+      .dispatch(press.window, || assert_eq!(modifiers[2], 1));
+   crate::gpui_shortcuts::with_test_window(window, || {
+      press
+         .command
+         .dispatch(press.window, || assert_eq!(modifiers, [1, 1, 0, 0, 0]));
+      assert_eq!(modifiers, [1, 1, 1, 0, 0]);
+      let native = Command {
+         item:          "reply".to_owned(),
+         consume_shift: false,
+      };
+      native.dispatch(window, || assert_eq!(modifiers[2], 1));
+   });
+}
+
 struct Pending {
    message: u64,
-   item:    String,
+   command: Command,
    at:      Instant,
    /// The window and app GPUI handed the click, which the menu item's
    /// handler gets.
@@ -84,9 +162,9 @@ struct Pending {
 
 /// A menu item to press, with the window and app to press it with.
 pub struct Press {
-   pub item:   String,
-   pub window: *mut c_void,
-   pub app:    *mut c_void,
+   pub command: Command,
+   pub window:  *mut c_void,
+   pub app:     *mut c_void,
 }
 
 static ROW_PRESS_VTBL: RcFnVtbl = RcFnVtbl {
@@ -141,16 +219,22 @@ fn clicked(message: u64, held: Option<HeldKeys>) -> bool {
    js || wasm
 }
 
-/// The menu item a wasm plugin picks for a double click on `message`.
-fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<String> {
+fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<Command> {
    if !WASM_ACTIVE.load(Ordering::Acquire) {
       return None;
    }
-   let item = match phoenix_runtime::wasm_double_tap(&row_json(message), Some(modifiers))? {
+   let tap = phoenix_runtime::wasm::actions::double_tapped_with_shift(
+      &row_json(message),
+      Some(modifiers),
+   )?;
+   let item = match tap.gesture {
       Gesture::Reply => "reply",
       Gesture::Edit => "edit",
    };
-   Some(item.to_owned())
+   Some(Command {
+      item:          item.to_owned(),
+      consume_shift: tap.consume_shift,
+   })
 }
 
 /// Wraps the row `MessageRow::render` returned in `sret` in a div that
@@ -189,9 +273,9 @@ pub fn take_press(message: u64) -> Option<Press> {
    }
    pending.take().map(|held| {
       Press {
-         item:   held.item,
-         window: held.window as *mut c_void,
-         app:    held.app as *mut c_void,
+         command: held.command,
+         window:  held.window as *mut c_void,
+         app:     held.app as *mut c_void,
       }
    })
 }
@@ -297,13 +381,13 @@ pub mod pane {
       }
       panes.insert(message, handle);
    }
-   /// Runs `item` (`reply` or `edit`) on `message` in its row's pane, with the
-   /// click's window and app. Whether it ran.
-   pub fn run(item: &str, message: u64, window: *const c_void, app: *mut u8) -> bool {
+   /// Runs `command` (`reply` or `edit`) on `message` in its row's pane, with
+   /// the click's window and app.
+   pub fn run(command: &super::Command, message: u64, window: *const c_void, app: *mut u8) -> bool {
       let Some(commands) = COMMANDS.get() else {
          return false;
       };
-      let handler = match item {
+      let handler = match command.item.as_str() {
          "reply" => commands.reply,
          "edit" => commands.edit,
          _ => return false,
@@ -316,19 +400,21 @@ pub mod pane {
       else {
          return false;
       };
-      // SAFETY: the handler the menu item calls, `(pane, &app, &message,
-      // window)`. It upgrades the pane handle and does nothing once the pane
-      // is gone; `handle` is a copy of the row's, which needs no count of its
-      // own while the call holds its upgrade.
-      unsafe {
-         let handler = std::mem::transmute::<usize, CommandFn>(handler);
-         handler(
-            &raw const handle,
-            &raw const app,
-            &raw const message,
-            window,
-         );
-      }
+      command.dispatch(window, || {
+         // SAFETY: the handler the menu item calls, `(pane, &app, &message,
+         // window)`. It upgrades the pane handle and does nothing once the pane
+         // is gone; `handle` is a copy of the row's, which needs no count of
+         // its own while the call holds its upgrade.
+         unsafe {
+            let handler = std::mem::transmute::<usize, CommandFn>(handler);
+            handler(
+               &raw const handle,
+               &raw const app,
+               &raw const message,
+               window,
+            );
+         }
+      });
       true
    }
 }
@@ -371,13 +457,19 @@ unsafe fn row_press(
          return;
       }
       let modifiers = Os::tap_modifiers();
-      let Some(item) = phoenix_runtime::engine()
+      let Some(command) = phoenix_runtime::engine()
          .and_then(|engine| crate::js::ui::double_tap(&engine, message, held))
+         .map(|item| {
+            Command {
+               item,
+               consume_shift: false,
+            }
+         })
          .or_else(|| wasm_item(message, modifiers))
       else {
          return;
       };
-      if pane::run(&item, message, window, app) {
+      if pane::run(&command, message, window, app) {
          // The chat pane focuses the message box on a press that bubbles up
          // to it, which would take focus straight back from the editor the
          // edit just opened. Discord's menu items run off the pane, so nothing
@@ -388,7 +480,7 @@ unsafe fn row_press(
       }
       *PENDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(Pending {
          message,
-         item,
+         command,
          at: Instant::now(),
          window: window as usize,
          app: app as usize,

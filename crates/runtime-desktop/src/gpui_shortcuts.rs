@@ -1,6 +1,7 @@
 //! Intercepts GPUI's translated key-down events for plugin shortcuts.
 
 use std::{
+   cell::Cell,
    ffi::c_void,
    mem,
    sync::{
@@ -21,7 +22,12 @@ type DropEvent = unsafe fn(*mut u8);
 static ORIGINAL: OnceLock<Dispatch> = OnceLock::new();
 static DROP_EVENT: OnceLock<DropEvent> = OnceLock::new();
 static KEY_DOWN: OnceLock<KeyDown> = OnceLock::new();
+static WINDOW_SHIFT: OnceLock<usize> = OnceLock::new();
 static AFTER: Mutex<&[&[u8; 1]]> = Mutex::new(&[]);
+
+thread_local! {
+   static INPUT_WINDOW: Cell<*const c_void> = const { Cell::new(std::ptr::null()) };
+}
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found = match crate::located::KEYSTROKE_DISPATCH.get(ix) {
@@ -32,6 +38,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
    };
    let _ = KEY_DOWN.set(found.key_down);
+   if let Some(offset) = found.window_shift {
+      let _ = WINDOW_SHIFT.set(offset);
+   } else if cfg!(all(target_os = "linux", x86_desktop)) {
+      log::warn!("gpui shortcuts: Window Shift field unavailable, using native reply mentions");
+   }
    // SAFETY: the locator checked the dispatcher and its matching event destructor.
    let _ = DROP_EVENT.set(unsafe { std::mem::transmute::<usize, DropEvent>(found.drop_event) });
    // SAFETY: installed before Discord runs, with its own dispatcher ABI.
@@ -46,6 +57,24 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = ORIGINAL.set(original);
       log::info!("gpui shortcuts: installed translated dispatch");
    }
+}
+
+pub fn window_shift(window: *const c_void) -> Option<usize> {
+   WINDOW_SHIFT
+      .get()
+      .copied()
+      .filter(|_| !window.is_null() && INPUT_WINDOW.get() == window)
+}
+
+fn with_input_window<T>(window: *const c_void, dispatch: impl FnOnce() -> T) -> T {
+   struct Guard(*const c_void);
+   impl Drop for Guard {
+      fn drop(&mut self) {
+         INPUT_WINDOW.set(self.0);
+      }
+   }
+   let _guard = Guard(INPUT_WINDOW.replace(window));
+   dispatch()
 }
 
 pub fn ready() -> bool {
@@ -180,8 +209,10 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
          }
       }
    }
-   // SAFETY: forwards the host's live window, owned event, and app unchanged.
-   let mut result = unsafe { original(window, event, app) };
+   let mut result = with_input_window(window, || {
+      // SAFETY: forwards the live window, event and app unchanged.
+      unsafe { original(window, event, app) }
+   });
    // SAFETY: this dispatcher's app stays live until it returns.
    if copy && !result.1 && unsafe { crate::selectable::copy(app) } {
       result.1 = true;
@@ -192,4 +223,24 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
       unsafe { press(window, app, key) };
    }
    result
+}
+
+#[cfg(test)]
+pub fn with_test_window(window: *const c_void, dispatch: impl FnOnce()) {
+   WINDOW_SHIFT.get_or_init(|| 2);
+   with_input_window(window, dispatch);
+}
+
+#[test]
+fn shift_offset_only_applies_to_the_dispatching_window() {
+   let windows = [0u8, 0];
+   let first = std::ptr::from_ref(&windows[0]).cast();
+   let second = std::ptr::from_ref(&windows[1]).cast();
+   with_test_window(first, || {
+      assert_eq!(window_shift(first), Some(2));
+      assert_eq!(window_shift(second), None);
+      with_input_window(second, || assert_eq!(window_shift(first), None));
+      assert_eq!(window_shift(first), Some(2));
+   });
+   assert_eq!(window_shift(first), None);
 }

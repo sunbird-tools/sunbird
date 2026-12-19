@@ -1311,12 +1311,16 @@ pub const LOCATORS: &[Locator] = &[
          if ix.image.format == phoenix_hook::image::Format::MachO
             || matches!(ix.isa, crate::index::Isa::X86_64 { .. })
          {
-            gpui::keystroke_dispatch(ix).map(|found| {
-               format!(
-                  "dispatch {:#x}, drop {:#x}",
-                  found.dispatch, found.drop_event
-               )
-            })
+            let found = gpui::keystroke_dispatch(ix)?;
+            let report = format!(
+               "dispatch {:#x}, drop {:#x}",
+               found.dispatch, found.drop_event
+            );
+            if ix.image.format == phoenix_hook::image::Format::Elf {
+               let shift = found.window_shift.ok_or("missing or ambiguous Window Shift field")?;
+               return Ok(format!("{report}, Window Shift +{shift:#x}"));
+            }
+            Ok(report)
          } else {
             Ok("legacy shortcuts on this platform".to_owned())
          }

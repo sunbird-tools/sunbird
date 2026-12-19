@@ -296,6 +296,44 @@ pub(crate) fn remove_tap(id: u64) {
 
 #[must_use]
 pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<Gesture> {
+   double_tapped_with_shift(message, modifiers).map(|tap| tap.gesture)
+}
+
+pub struct TapDecision {
+   pub gesture:       Gesture,
+   pub consume_shift: bool,
+}
+
+impl TapDecision {
+   const fn new(action: ui::Gesture, required: Option<ui::TapModifier>) -> Self {
+      let gesture = match action {
+         ui::Gesture::Reply => Gesture::Reply,
+         ui::Gesture::Edit => Gesture::Edit,
+      };
+      Self {
+         gesture,
+         consume_shift: matches!(
+            (gesture, required),
+            (Gesture::Reply, Some(ui::TapModifier::Shift))
+         ),
+      }
+   }
+}
+
+#[test]
+fn only_shift_required_replies_consume_shift() {
+   let shift = Some(ui::TapModifier::Shift);
+   assert!(TapDecision::new(ui::Gesture::Reply, shift).consume_shift);
+   assert!(!TapDecision::new(ui::Gesture::Edit, shift).consume_shift);
+   assert!(!TapDecision::new(ui::Gesture::Reply, Some(ui::TapModifier::Ctrl)).consume_shift);
+   assert!(!TapDecision::new(ui::Gesture::Reply, None).consume_shift);
+}
+
+#[must_use]
+pub fn double_tapped_with_shift(
+   message: &str,
+   modifiers: Option<TapModifiers>,
+) -> Option<TapDecision> {
    let taps = lock(&TAPS).clone();
    let lease = lease_of(message);
    let gesture = taps.into_iter().find_map(|tap| {
@@ -318,14 +356,10 @@ pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<G
             gesture
          })
          .flatten()
+         .map(|gesture| TapDecision::new(gesture, tap.modifier))
    });
    lease.end();
-   gesture.map(|gesture| {
-      match gesture {
-         ui::Gesture::Reply => Gesture::Reply,
-         ui::Gesture::Edit => Gesture::Edit,
-      }
-   })
+   gesture
 }
 
 const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapModifiers>) -> bool {

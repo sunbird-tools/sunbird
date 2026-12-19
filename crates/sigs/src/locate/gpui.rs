@@ -999,33 +999,179 @@ pub struct KeyDown {
 /// and the key-down layout the locators matched.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct KeystrokeDispatch {
-   pub dispatch:   usize,
-   pub drop_event: usize,
-   pub key_down:   KeyDown,
+   pub dispatch:     usize,
+   pub drop_event:   usize,
+   pub key_down:     KeyDown,
+   pub window_shift: Option<usize>,
+}
+
+/// Follow the third input case (`ModifiersChanged`) in each dispatch table.
+/// Some builds inspect changes in one table and apply them in another.
+fn window_shift(ix: &Index<'_>, dispatch: usize, shift: usize) -> Found<usize> {
+   let steps = ix.func(dispatch)?.steps();
+   let mut matches = Vec::new();
+   for (at, group) in steps.windows(4).enumerate() {
+      let Op::Addr { reg, target } = group[0].op else {
+         continue;
+      };
+      if !matches!(group[1].op, Op::LoadIndexed { base, scale: 4, size: 4, offset: 0, .. } if base == reg)
+         || !flow::jumps_away(&group[3])
+      {
+         continue;
+      }
+      let Some(delta) = target
+         .checked_add(8)
+         .and_then(|addr| ix.image.read_u32(addr))
+      else {
+         continue;
+      };
+      let Some(case) = target.checked_add_signed(delta.cast_signed() as isize) else {
+         continue;
+      };
+      let Ok(start) = steps.binary_search_by_key(&case, |step| step.at) else {
+         continue;
+      };
+      let mut path = steps[..at + 3].to_vec();
+      path.extend(steps[start..].iter().take_while(|step| {
+         !flow::calls(step)
+            && !flow::jumps_away(step)
+            && !matches!(step.op, Op::Jump(_) | Op::Branch(_) | Op::Ret)
+      }));
+      matches.extend(modifier_copies(ix.isa, &path, at + 3));
+   }
+   crate::one("window modifiers", &matches).map(|offset| offset + shift)
+}
+
+/// The event's four modifier bytes and trailing flag must be copied to
+/// adjacent fields of the dispatcher's Window, not its stack copy.
+fn modifier_copies(isa: Isa, path: &[Step], start: usize) -> Vec<usize> {
+   let (Some(window), Some(event)) = (isa.arg(0), isa.arg(1)) else {
+      return Vec::new();
+   };
+   let mut loads = HashMap::new();
+   flow::follow(isa, path, event, |step, holds| {
+      if let Op::Load {
+         base, offset, size, ..
+      } = step.op
+         && holds(base)
+         && matches!((offset, size), (8 | 9, 1) | (4, 4))
+      {
+         loads.insert(step.at, (offset, size));
+      }
+   });
+
+   let mut fields = HashMap::new();
+   let mut copies = Vec::new();
+   let mut index = 0;
+   flow::follow(isa, path, window, |step, holds| {
+      if index >= start
+         && let Op::Store {
+            base,
+            offset,
+            value: Value::Reg(reg),
+            size,
+         } = step.op
+         && let Some(dst) = if holds(base) {
+            Some(0)
+         } else {
+            fields.get(&base).copied()
+         }
+         && let Some(load) = path[start..index]
+            .iter()
+            .rev()
+            .find(|prev| prev.writes & (1 << reg) != 0)
+         && let Some(&(src, width)) = loads.get(&load.at)
+         && size == width
+      {
+         copies.push((src, dst + offset));
+      }
+      if flow::calls(step) || flow::jumps_away(step) {
+         fields.clear();
+      }
+      fields.retain(|reg, _| step.writes & (1_u32 << *reg) == 0);
+      if let Op::Offset { reg, base, offset } = step.op
+         && holds(base)
+      {
+         fields.insert(reg, offset);
+      }
+      index += 1;
+   });
+   copies
+      .windows(3)
+      .filter_map(|group| {
+         match group {
+            [(8, end), (4, base), (9, next)]
+               if *base > 0 && *end == *base + 4 && *next == *end + 1 =>
+            {
+               Some(base.cast_unsigned())
+            },
+            _ => None,
+         }
+      })
+      .collect()
+}
+
+#[test]
+fn modifiers_must_flow_from_event_to_adjacent_window_fields() {
+   use crate::index::{
+      op,
+      test_image::{
+         BASE,
+         image,
+      },
+   };
+   let isa = Isa::X86_64 { win64: false };
+   let locate = |bytes: &[u8]| {
+      let elf = image(Format::Elf, bytes.to_vec());
+      let steps = op::decode(&elf, isa, BASE, BASE + bytes.len());
+      crate::one("window modifiers", &modifier_copies(isa, &steps, 0))
+   };
+   let code = [
+      0x0F, 0xB6, 0x4E, 9, // movzx ecx, byte [rsi + 9]
+      0x0F, 0xB6, 0x46, 8, // movzx eax, byte [rsi + 8]
+      0x88, 0x47, 36, // mov [rdi + 36], al
+      0x8B, 0x46, 4, // mov eax, [rsi + 4]
+      0x89, 0x47, 32, // mov [rdi + 32], eax
+      0x88, 0x4F, 37, // mov [rdi + 37], cl
+   ];
+   assert_eq!(locate(&code), Ok(32));
+   assert!(locate(&code.repeat(2)).is_err());
+   for (index, byte) in [(10, 35), (12, 0x47), (15, 0x46), (15, 0x4F), (19, 38)] {
+      let mut wrong = code;
+      wrong[index] = byte;
+      assert!(locate(&wrong).is_err());
+   }
+   // An unrelated Window read followed by the event Shift test proves no copy.
+   assert!(locate(&[0x8B, 0x4F, 32, 0x8B, 0x46, 4, 0xA9, 0, 0, 1, 0]).is_err());
 }
 
 pub fn keystroke_dispatch(ix: &Index<'_>) -> Found<KeystrokeDispatch> {
    let (dispatch, drop_event) = match (ix.isa, ix.image.format) {
       (Isa::X86_64 { win64: true }, Format::Pe) => windows_keystroke_dispatch(ix),
       (Isa::X86_64 { win64: false }, Format::Elf) => linux_keystroke_dispatch(ix),
-      (Isa::X86_64 { win64: false } | Isa::Aarch64, Format::MachO) => {
-         macos_keystroke_dispatch(ix)
-      },
+      (Isa::X86_64 { win64: false } | Isa::Aarch64, Format::MachO) => macos_keystroke_dispatch(ix),
       _ => Err("GPUI shortcuts have no locator for this platform".to_owned()),
    }?;
+   let key_down = KeyDown {
+      tag:      7,
+      key:      8,
+      key_char: 32,
+      control:  56,
+      alt:      57,
+      shift:    58,
+      platform: 59,
+      held:     64,
+   };
+   let window_shift = if ix.image.format == Format::Elf {
+      window_shift(ix, dispatch, key_down.shift - key_down.control).ok()
+   } else {
+      None
+   };
    Ok(KeystrokeDispatch {
       dispatch,
       drop_event,
-      key_down: KeyDown {
-         tag:      7,
-         key:      8,
-         key_char: 32,
-         control:  56,
-         alt:      57,
-         shift:    58,
-         platform: 59,
-         held:     64,
-      },
+      key_down,
+      window_shift,
    })
 }
 
