@@ -2753,6 +2753,22 @@ pub fn replace_page(id: u64, mut spec: PageModalSpec) -> bool {
    true
 }
 
+/// Whether page `id` is on screen, also under a dialog over it.
+#[cfg(windows)]
+pub fn page_open(id: u64) -> bool {
+   let guard = active_modal();
+   guard.is_visible()
+      && match guard.active.as_ref() {
+         Some(ActiveModal::Page { id: cur, .. }) => *cur == id,
+         Some(
+            ActiveModal::Choice { under, .. }
+            | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
+            | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
+         ) => under.as_ref().is_some_and(|(page, _)| *page == id),
+         None => false,
+      }
+}
+
 /// Closes page `id`, on screen or under a dialog, and says whether it was
 /// there to close, so a caller frees its boxes only when it was.
 pub fn close_page(id: u64) -> bool {
@@ -3687,6 +3703,7 @@ unsafe extern "C" fn overlay_render_detour(
    // SAFETY: the main window's live Window and App in its overlay render.
    unsafe {
       crate::gpui_actions::deliver(window, app);
+      crate::stream_source::deliver(window, app);
    }
    if !holds_vec(sret) {
       if !NOT_A_VEC.swap(true, Ordering::AcqRel) {

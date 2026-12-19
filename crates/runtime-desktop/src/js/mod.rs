@@ -38,7 +38,6 @@ use crate::{
    },
    members::Place,
    server_tooltip,
-   shortcuts,
    sticker,
    toolbar,
 };
@@ -143,6 +142,9 @@ pub struct Desktop<'js> {
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
    pub shortcuts:        RefCell<Vec<(u64, String, Shortcut, Function<'js>)>>,
+   /// `phoenix.ui.addGlobalShortcut` handlers by id and plugin.
+   #[cfg(windows)]
+   pub global_shortcuts: RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addUserPanel` panels by id and plugin.
    pub user_panels:      RefCell<Vec<(u64, String)>>,
    /// The presses of those panels' buttons.
@@ -280,17 +282,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    ui::unload_composer_buttons(&registry, name);
    ui::unload_rail_buttons(&registry, name);
 
-   registry
-      .shortcuts
-      .borrow_mut()
-      .retain(|(_, plugin, shortcut, _)| {
-         let held = plugin == name;
-         if held {
-            shortcuts::release(shortcut);
-         }
-         !held
-      });
-
+   ui::unload_shortcuts(&registry, name);
    ui::unload_user_panels(&registry, name);
    crate::views::remove(None, name);
 

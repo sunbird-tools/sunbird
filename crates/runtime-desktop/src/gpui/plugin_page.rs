@@ -83,6 +83,13 @@ fn page_id(name: &str) -> Option<u64> {
       .map(|(id, _)| *id)
 }
 
+/// Whether `name`'s own settings page is on screen, so a key recording it
+/// starts is one the user asked for there.
+#[cfg(windows)]
+pub fn shown(name: &str) -> bool {
+   page_id(name).is_some_and(crate::modal::page_open)
+}
+
 /// Shows `name`'s page again with what changed, and the cards under it.
 pub(super) fn refresh(name: &str) {
    if let (Some(id), Some(spec)) = (page_id(name), page(name)) {

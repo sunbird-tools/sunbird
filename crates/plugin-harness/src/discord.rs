@@ -26,6 +26,7 @@ use crate::{
       Row,
       Table,
    },
+   go_live::GoLive,
    recorder::ACCOUNT,
 };
 
@@ -115,6 +116,7 @@ pub struct Discord {
    last_said: u64,
    /// The users the account blocks.
    blocked:   Vec<u64>,
+   go_live:   GoLive,
 }
 
 struct Said {
@@ -135,6 +137,7 @@ struct Counted {
 
 /// The one switch in the account's settings the harness keeps.
 pub const SHOW_CURRENT_GAME: &str = "status.show_current_game";
+pub const DISABLE_STREAM_PREVIEWS: &str = "voice_and_video.disable_stream_previews";
 
 /// `{"settings"}` in base64, how Discord's API carries a settings protobuf
 /// both ways.
@@ -264,13 +267,26 @@ impl Discord {
    ///
    /// When `key` is a switch the harness does not keep.
    pub fn set_switch(&mut self, key: &str, on: bool) -> Result<(), DiscordError> {
-      if key != SHOW_CURRENT_GAME {
-         return Err(DiscordError::SettingRefused {
-            setting: key.to_owned(),
-         });
+      match key {
+         SHOW_CURRENT_GAME => self.hidden = !on,
+         DISABLE_STREAM_PREVIEWS => self.go_live.set_previews_off(on),
+         _ => {
+            return Err(DiscordError::SettingRefused {
+               setting: key.to_owned(),
+            });
+         },
       }
-      self.hidden = !on;
       Ok(())
+   }
+
+   pub const fn go_live(&mut self) -> &mut GoLive {
+      &mut self.go_live
+   }
+
+   /// Puts the account in a new voice channel of `server`.
+   pub fn join_call(&mut self, server: u64) {
+      let channel = self.add_channel(Some(server));
+      self.go_live.join(server, channel);
    }
 
    /// Takes `PATCH /users/@me/settings-proto/1`'s body, and gives what
@@ -581,7 +597,9 @@ impl Discord {
          &self.language
       };
       let shown = field(3, &[1 << 3, u8::from(!self.hidden)]);
+      let previews_off = field(10, &[1 << 3, u8::from(self.go_live.previews_off())]);
       [
+         field(5, &previews_off),
          field(11, &shown),
          field(12, &field(1, &field(1, locale.as_bytes()))),
       ]

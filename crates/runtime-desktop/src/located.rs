@@ -363,6 +363,9 @@ pub static VOICE_CONTROLS: Locator<locate::voice_controls::VoiceControls> =
    Locator::new("voice_controls::voice_controls", |ix| {
       locate::voice_controls::voice_controls(ix)
    });
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub static GO_LIVE_CONTROLS: Locator<locate::stream_source::StreamControls> =
+   Locator::new("stream_source::controls", |ix| locate::stream_source::controls(ix));
 pub static USER_SETTINGS_SET: Locator<usize> =
    Locator::new("settings::user_settings_set", |ix| {
       phoenix_sigs::locate::settings::user_settings_set(ix)
@@ -543,6 +546,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MANA_THEME,
       &MARK_READ,
       &VOICE_CONTROLS,
+      #[cfg(any(x86_desktop, target_os = "macos"))]
+      &GO_LIVE_CONTROLS,
       &BUILTIN_TABLE,
       &BUILTIN_CODE,
       &SUBMIT,

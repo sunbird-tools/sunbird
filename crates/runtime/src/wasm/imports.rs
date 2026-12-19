@@ -97,6 +97,7 @@ use crate::{
             discord_write,
             gateway,
             gateway_send,
+            global_shortcuts,
             host,
             http,
             log as guest_log,
@@ -1334,6 +1335,21 @@ impl discord::Host for Guest {
    ) -> wasmtime::Result<Resource<Interceptor>> {
       self.watch(tag, route, false, false)
    }
+
+   fn last_share(&mut self) -> Option<discord::Share> {
+      let share = crate::platform()?.last_share()?;
+      Some(discord::Share {
+         source: share.source,
+         sound:  share.sound,
+      })
+   }
+}
+
+fn share_source(source: crate::ShareSource) -> discord::ShareSource {
+   discord::ShareSource {
+      id:   source.id,
+      name: source.name,
+   }
 }
 
 impl discord::HostInterceptor for Guest {
@@ -1444,6 +1460,22 @@ impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
       .await
       .ok_or(discord::FavoritesError::Network)?
    }
+
+   async fn share_sources(accessor: &Accessor<T, Self>) -> Result<discord::GoLiveSources, String> {
+      off_thread(&owner(accessor), || {
+         let sources = crate::platform()
+            .ok_or(crate::discord::DiscordError::NotStarted)
+            .and_then(crate::Platform::share_sources)
+            .map_err(|err| err.to_string())?;
+         Ok(discord::GoLiveSources {
+            screens:      sources.screens.into_iter().map(share_source).collect(),
+            cameras:      sources.cameras.into_iter().map(share_source).collect(),
+            front_window: sources.front_window.map(share_source),
+         })
+      })
+      .await
+      .ok_or("no thread")?
+   }
 }
 
 impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
@@ -1526,6 +1558,40 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
          crate::platform()
             .ok_or(crate::discord::DiscordError::NotStarted)
             .and_then(|platform| platform.voice(asked))
+            .map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
+
+   async fn share_screen(
+      accessor: &Accessor<T, Self>,
+      source: String,
+      sound: Option<bool>,
+   ) -> Result<(), String> {
+      // The start runs in the main window's next render, which a blocking
+      // hook on the UI thread would hold up.
+      if accessor.with(|mut access| access.get().blocking) {
+         return Err("share-screen can't run from a blocking hook".to_owned());
+      }
+      off_thread(&owner(accessor), move || {
+         crate::platform()
+            .ok_or(crate::discord::DiscordError::NotStarted)
+            .and_then(|platform| platform.share_screen(&source, sound))
+            .map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
+
+   async fn stop_stream(accessor: &Accessor<T, Self>, key: String) -> Result<(), String> {
+      if accessor.with(|mut access| access.get().blocking) {
+         return Err("stop-stream can't run from a blocking hook".to_owned());
+      }
+      off_thread(&owner(accessor), move || {
+         crate::platform()
+            .ok_or(crate::discord::DiscordError::NotStarted)
+            .and_then(|platform| platform.stop_stream(&key))
             .map_err(|err| err.to_string())
       })
       .await
@@ -1992,6 +2058,7 @@ const fn panel_look(panel: &ui::FloatingPanel) -> crate::platform::FloatingPanel
 pub enum Mounted {
    Button(u64),
    Shortcut(u64),
+   GlobalShortcut(u64),
    DoubleTap(u64),
    VoiceJoin(u64),
    Click(u64),
@@ -2018,6 +2085,12 @@ impl Drop for Mounted {
             lock(&MOUNTS).remove(&id);
             if let Some(platform) = crate::platform() {
                platform.remove_shortcut(id);
+            }
+         },
+         Self::GlobalShortcut(id) => {
+            lock(&MOUNTS).remove(&id);
+            if let Some(platform) = crate::platform() {
+               platform.remove_global_shortcut(id);
             }
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
@@ -2764,6 +2837,37 @@ impl ui::HostMounted for Guest {
    fn drop(&mut self, mounted: Resource<Mounted>) -> wasmtime::Result<()> {
       self.table.delete(mounted)?;
       Ok(())
+   }
+}
+
+impl global_shortcuts::Host for Guest {
+   fn add_shortcut(
+      &mut self,
+      tag: u32,
+      shortcut: ui::Shortcut,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      if shortcut.key.is_empty() || shortcut.key.len() > 32 {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      platform
+         .add_global_shortcut(id, ShortcutSpec {
+            key:   shortcut.key.to_lowercase().into(),
+            ctrl:  shortcut.ctrl,
+            shift: shortcut.shift,
+            alt:   shortcut.alt,
+         })
+         .map_err(refusal)?;
+      lock(&MOUNTS).insert(id, Mount {
+         session: self.session.clone(),
+         tag,
+         placed: None,
+      });
+      self
+         .table
+         .push(Mounted::GlobalShortcut(id))
+         .map_err(|_| ui::UiError::Failed)
    }
 }
 

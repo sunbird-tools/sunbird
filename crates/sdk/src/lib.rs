@@ -379,6 +379,18 @@ impl<'a> UserSettings<'a> {
             .any(|(number, field)| number == 1 && matches!(field, Field::Varint(on) if on != 0)),
       )
    }
+
+   /// `voice_and_video.disable_stream_previews`, which Discord takes as off
+   /// when unset.
+   #[must_use]
+   pub fn disables_stream_previews(&self) -> bool {
+      message(self.0, 5)
+         .and_then(|voice| message(voice, 10))
+         .is_some_and(|value| {
+            fields(value)
+               .any(|(number, field)| number == 1 && matches!(field, Field::Varint(on) if on != 0))
+         })
+   }
 }
 
 enum Field<'a> {

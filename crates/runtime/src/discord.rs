@@ -82,6 +82,10 @@ pub enum DiscordError {
    NoWindow,
    #[error("{path}: Discord did not send it")]
    NotSent { path: &'static str },
+   #[error("{id:?} is not a screen-handle:, window: or camera: id")]
+   UnknownSource { id: String },
+   #[error("{key:?} is not a guild:<guild>:<channel>:<user> or call:<channel>:<user> stream key")]
+   UnknownStream { key: String },
 }
 
 /// Rust-side filter for `phoenix.discord.onRequest` and `onResponse` so

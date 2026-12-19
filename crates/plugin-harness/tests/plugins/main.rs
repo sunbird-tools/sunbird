@@ -60,6 +60,7 @@ mod send_and_forget;
 mod send_timestamps;
 mod server_list_indicators;
 mod session_notifier;
+mod shortcut_screenshare;
 mod show_me_your_name;
 mod show_timeout_duration;
 mod silent_message_toggle;
