@@ -458,6 +458,8 @@ pub static FOLDER_TRANSITION: Locator<usize> =
    Locator::new("rail::folder_transition", |ix| rail::folder_transition(ix));
 pub static FOLDER_AREA: Locator<usize> =
    Locator::new("rail::folder_area", |ix| rail::folder_area(ix));
+pub static RAIL_TOOLTIPS: Locator<Vec<rail::Tooltip>> =
+   Locator::new("rail::tooltips", |ix| rail::tooltips(ix));
 pub static RAIL_BOXES: Locator<channel::RailBoxes> = Locator::new("channel::rail_boxes", |ix| {
    channel::rail_boxes(ix, &CHANNEL_SIDEBAR.get(ix)?)
 });

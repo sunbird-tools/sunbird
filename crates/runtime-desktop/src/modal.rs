@@ -3948,7 +3948,6 @@ fn div_with_id(msym: &ModalSymbols, mut div: RawDiv, id: &str) -> RawDiv {
 }
 
 /// Whether [`set_div_id`] can name a `Div`.
-#[cfg(x86_desktop)]
 pub fn supports_div_id() -> bool {
    MODAL_SYM.get().is_some()
 }

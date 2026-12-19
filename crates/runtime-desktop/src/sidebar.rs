@@ -67,6 +67,8 @@ thread_local! {
    /// views placed past the sidebar (the user panel, the chat, the inbox and
    /// quest popouts) start past the column.
    static PUBLISHING: Cell<bool> = const { Cell::new(false) };
+   /// Inside `column`, which takes the rail's width while that is a row.
+   static SIZING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Hooks the width getter, its two layout callers and the handle's gate from
@@ -87,7 +89,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       &COLUMN,
       found.column,
       column_detour as *const () as usize,
-   ) || hook_width_call(image, found.column_site);
+   ) || hook_width_call(
+      image,
+      found.column_site,
+      column_width_detour as *const () as usize,
+   );
    let hooked = hook(
       image,
       &WIDTH,
@@ -100,7 +106,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          found.publish,
          publish_detour as *const () as usize,
       )
-      && found.publish_site.is_none_or(|site| hook_width_call(image, site))
+      && found.publish_site.is_none_or(|site| {
+         hook_width_call(image, site, publish_width_detour as *const () as usize)
+      })
       && match found.gate {
          HandleGate::Call { covered, site } => hook_covered(image, covered, site),
          HandleGate::Field(patch) => FLAG.set(patch).is_ok(),
@@ -141,11 +149,11 @@ fn hook_covered(image: &Image<'static>, _covered: usize, site: usize) -> bool {
 }
 
 /// Points a layout call of the width getter, `column`'s or the render's
-/// inlined `publish`'s, at [`column_width_detour`].
-fn hook_width_call(image: &Image<'static>, site: usize) -> bool {
+/// inlined `publish`'s, at `detour`.
+fn hook_width_call(image: &Image<'static>, site: usize, detour: usize) -> bool {
    // SAFETY: runs from `prepare` before Discord's threads; the detour takes the
    // getter's exact arguments and calls the getter through `WIDTH`.
-   match unsafe { image.hook_call(site, &[], column_width_detour as *const () as usize) } {
+   match unsafe { image.hook_call(site, &[], detour) } {
       Ok(_) => {
          log::info!("channel sidebar: hooked a layout width call @ {site:#x}");
          true
@@ -215,18 +223,32 @@ unsafe extern "C" fn width_detour(root: *const c_void, cx: *const c_void) -> f32
       // SAFETY: the rail width reads only Discord's density setting.
       move || unsafe { rail() }
    });
+   let row = crate::rail_row::active();
    let width = match rail {
+      // A rail across the top leaves nothing at the side.
+      Some(_) if row && COLLAPSED.load(Ordering::Acquire) && PUBLISHING.get() => 0.0,
       Some(rail) if COLLAPSED.load(Ordering::Acquire) && LAYOUT.get() => rail() + RAIL_BORDER,
       _ => {
          let width = *WIDTH.wait();
          // SAFETY: forwards the getter's own arguments.
-         unsafe { width(root, cx) }
+         let width = unsafe { width(root, cx) };
+         match rail {
+            // `column` takes the rail back off.
+            Some(rail) if row && SIZING.get() => width + rail() + RAIL_BORDER,
+            _ => width,
+         }
       },
    };
    if !PUBLISHING.get() {
       return width;
    }
    let extra = match rail {
+      // The channel list takes the rail off the published width again, so
+      // only its rows get that back.
+      Some(rail) if row => {
+         PUBLISHED_EXTRA.store((-rail() - RAIL_BORDER).to_bits(), Ordering::Release);
+         return width;
+      },
       // The folder column is as wide as the rail.
       Some(rail) if crate::folder_column::spans() => rail(),
       _ => 0.0,
@@ -241,19 +263,41 @@ pub fn published_extra() -> f32 {
    f32::from_bits(PUBLISHED_EXTRA.load(Ordering::Acquire))
 }
 
+/// The rail's width with its border, or `None` before the hooks are in.
+pub fn rail_width() -> Option<f32> {
+   // SAFETY: the rail width reads only Discord's density setting.
+   RAIL.get().map(|rail| unsafe { rail() } + RAIL_BORDER)
+}
+
 unsafe extern "C" fn column_detour(root: *const c_void, cx: *const c_void) -> f32 {
    let column = *COLUMN.wait();
    let outer = LAYOUT.replace(true);
+   let sizing = SIZING.replace(true);
    // SAFETY: forwards the column width's own arguments.
    let width = unsafe { column(root, cx) };
+   SIZING.set(sizing);
    LAYOUT.set(outer);
    width
 }
 
 unsafe extern "C" fn column_width_detour(root: *const c_void, cx: *const c_void) -> f32 {
    let outer = LAYOUT.replace(true);
+   let sizing = SIZING.replace(true);
    // SAFETY: forwards the getter's own arguments.
    let width = unsafe { width_detour(root, cx) };
+   SIZING.set(sizing);
+   LAYOUT.set(outer);
+   width
+}
+
+/// The render's inlined `publish` reading the width, which publishes as the
+/// function does.
+unsafe extern "C" fn publish_width_detour(root: *const c_void, cx: *const c_void) -> f32 {
+   let outer = LAYOUT.replace(true);
+   let publishing = PUBLISHING.replace(true);
+   // SAFETY: forwards the getter's own arguments.
+   let width = unsafe { width_detour(root, cx) };
+   PUBLISHING.set(publishing);
    LAYOUT.set(outer);
    width
 }

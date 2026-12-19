@@ -145,6 +145,9 @@ names! {
       /// Open server folders show in a column beside the server rail, each under its own
       /// tile, and the rail keeps only the tiles. Desktop only.
       FolderColumn = "folder-column",
+      /// The server rail runs across the top of the window, with the channels and the chat
+      /// below it. [`horizontal_servers`] names the other looks. Desktop only.
+      HorizontalServers = "horizontal-servers",
       /// Profile popouts draw every role in their list, not just the ones that fit.
       ExpandProfileRoles = "expand-profile-roles",
       /// Forwarding to one destination keeps the current channel open.
@@ -198,6 +201,36 @@ names! {
       /// Desktop.
       FolderForceOpen = "folder-force-open",
    }
+}
+
+/// Where the servers of the row of [`horizontal_servers`] sit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowAlign {
+   /// Where the row begins: its left end, or its right one when reversed.
+   #[default]
+   Start,
+   Center,
+   End,
+}
+
+/// The `tweaks.take` name of [`Tweak::HorizontalServers`] at the window's
+/// `bottom` or top, its servers placed by `align`, Home first from the left or
+/// from the right with `reverse`. The last one taken wins.
+#[must_use]
+pub fn horizontal_servers(bottom: bool, align: RowAlign, reverse: bool) -> String {
+   let mut name = Tweak::HorizontalServers.name().to_owned();
+   if bottom {
+      name.push_str(":bottom");
+   }
+   match align {
+      RowAlign::Start => {},
+      RowAlign::Center => name.push_str(":center"),
+      RowAlign::End => name.push_str(":end"),
+   }
+   if reverse {
+      name.push_str(":reverse");
+   }
+   name
 }
 
 /// The `tweaks.take` name that shows `count` quick reactions (1 to 20) in
