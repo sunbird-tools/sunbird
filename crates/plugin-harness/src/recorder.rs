@@ -15,6 +15,7 @@ use std::{
    path::Path,
    str::FromStr,
    sync::{
+      Arc,
       Mutex,
       MutexGuard,
       PoisonError,
@@ -86,7 +87,12 @@ use crate::{
 /// The signed-in user every run sees.
 pub const ACCOUNT: u64 = 1;
 
+type Delivery = Box<dyn FnOnce() + Send>;
+
 struct State {
+   query:    Option<[Delivery; 2]>,
+   answer:   Option<Delivery>,
+   drawn:    Option<(u64, Arc<str>)>,
    trace:    Vec<String>,
    /// How many holds were handed out.
    holds:    u64,
@@ -95,8 +101,9 @@ struct State {
    host:     Host,
    /// Menu rows by the menu they sit in, with their labels.
    actions:  Vec<(MenuTarget, String, u64)>,
-   /// The status each scripted Discord request gets.
-   replies:  Vec<(Api, u16)>,
+   /// The status each scripted Discord request gets, and the body when the
+   /// test gave one.
+   replies:  Vec<ScriptedReply>,
    requests: Vec<Api>,
    toasts:   Vec<String>,
    /// The links the plugins opened in the browser.
@@ -134,6 +141,14 @@ impl State {
       self.holds += 1;
       self.holds
    }
+}
+
+/// A scripted answer to a request to Discord.
+struct ScriptedReply {
+   request: Api,
+   status:  u16,
+   /// The body; `None` takes the one a 200 would hold.
+   body:    Option<Vec<u8>>,
 }
 
 /// The client the plugins believe they run in.
@@ -229,6 +244,9 @@ impl Recorder {
          self.0.lock().unwrap_or_else(PoisonError::into_inner);
       run(state.get_or_insert_with(|| {
          State {
+            query:    None,
+            answer:   None,
+            drawn:    None,
             trace:    Vec::new(),
             holds:    0,
             kept:     BTreeSet::new(),
@@ -261,8 +279,30 @@ impl Recorder {
       self.with(|state| state.host = host);
    }
 
+   pub fn on_query(&self, deliveries: [Delivery; 2]) {
+      self.with(|state| state.query = Some(deliveries));
+   }
+
+   pub fn before_answer(&self, deliver: Delivery) {
+      self.with(|state| state.answer = Some(deliver));
+   }
+
+   pub fn draw(&self, id: u64, message: String) {
+      self.with(|state| state.drawn = Some((id, message.into())));
+   }
+
    pub fn reply(&self, request: Api, status: u16) {
-      self.with(|state| state.replies.push((request, status)));
+      self.reply_with(request, status, None);
+   }
+
+   pub fn reply_with(&self, request: Api, status: u16, body: Option<Vec<u8>>) {
+      self.with(|state| {
+         state.replies.push(ScriptedReply {
+            request,
+            status,
+            body,
+         });
+      });
    }
 
    /// The id and label of the row the plugins last added to `menu`.
@@ -437,10 +477,33 @@ impl Platform for Recorder {
       })
    }
 
+   fn drawn_message(&self, id: u64) -> Option<Arc<str>> {
+      self.with(|state| {
+         let (known, json) = state.drawn.as_ref()?;
+         (state.host.desktop() && *known == id).then(|| Arc::clone(json))
+      })
+   }
+
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
       record(format!("query {sql}"));
-      self.with(|state| state.discord.save(database))?;
-      phoenix_runtime::store::sqlite(database, sql, args)
+      let after = if sql.contains("FROM messages") {
+         self
+            .with(|state| state.query.take())
+            .map(|[before, after]| {
+               before();
+               after
+            })
+      } else {
+         None
+      };
+      if database.ends_with(format!("{ACCOUNT}/cache.sqlite")) {
+         self.with(|state| state.discord.save(database))?;
+      }
+      let result = phoenix_runtime::store::sqlite(database, sql, args);
+      if let Some(deliver) = after {
+         deliver();
+      }
+      result
    }
 
    fn discord(
@@ -455,36 +518,50 @@ impl Platform for Recorder {
          String::from_utf8_lossy(&body)
       ));
       let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      if let Some(deliver) = self.with(|state| state.answer.take()) {
+         deliver();
+      }
+      // A scripted reply wins, so a scenario can make even the requests the
+      // fake Discord answers itself fail.
+      let scripted = self.with(|state| {
+         state
+            .replies
+            .iter()
+            .rev()
+            .find(|reply| reply.request == request)
+            .map(|reply| (reply.status, reply.body.clone()))
+      });
+      // What the fake Discord answers itself.
       let read = match request {
          Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
          Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
          Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
          _ => None,
       };
-      if let Some(body) = read {
-         return Ok(Response {
-            status: 200,
-            headers: Vec::new(),
-            body,
-         });
-      }
+      let Some((status, body)) = scripted else {
+         if let Some(body) = read {
+            return Ok(Response {
+               status: 200,
+               headers: Vec::new(),
+               body,
+            });
+         }
+         self.with(|state| state.requests.push(request));
+         return Err(DiscordError::NoSession);
+      };
 
       let answer = request.answer();
-      let status = self.with(|state| {
-         let status = state
-            .replies
-            .iter()
-            .rev()
-            .find(|(known, _)| *known == request)
-            .map(|(_, status)| *status);
-         state.requests.push(request);
-         status
-      });
-      let status = status.ok_or(DiscordError::NoSession)?;
+      self.with(|state| state.requests.push(request));
       Ok(Response {
          status:  i32::from(status),
          headers: Vec::new(),
-         body:    if status == 200 { answer } else { Vec::new() },
+         // A body given wins; a plain 200 gets what the fake Discord or the
+         // request's own answer would hold; other statuses come bare.
+         body:    match (status, body) {
+            (_, Some(body)) => body,
+            (200, None) => read.unwrap_or(answer),
+            _ => Vec::new(),
+         },
       })
    }
 

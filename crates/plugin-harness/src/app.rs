@@ -128,6 +128,10 @@ pub enum Api {
    Profile {
       user: u64,
    },
+   /// A read of messages in `channel`.
+   Messages {
+      channel: u64,
+   },
    /// One with no name here yet.
    Other {
       method: Method,
@@ -136,6 +140,7 @@ pub enum Api {
 }
 
 impl Api {
+   #[expect(clippy::too_many_lines, reason = "one branch per request")]
    pub(crate) fn parse(method: &str, path: &str, body: &[u8]) -> Option<Self> {
       #[derive(Deserialize)]
       struct Flags {
@@ -230,6 +235,12 @@ impl Api {
       }
       if let (Method::Get, ["streams", stream, "preview"]) = (method, &parts[..]) {
          return Self::stream(stream);
+      }
+      if let (Method::Get, ["channels", channel, rest]) = (method, &parts[..])
+         && rest.split('?').next() == Some("messages")
+         && let Ok(channel) = channel.parse()
+      {
+         return Some(Self::Messages { channel });
       }
       Some(Self::Other {
          method,
@@ -690,6 +701,8 @@ struct Upload {
 /// Something the client reads from Discord's API by itself.
 #[derive(Clone, Copy, Debug)]
 pub enum Read {
+   /// Messages the client fetched for the channel.
+   Messages { channel: u64 },
    /// The quests offered to the account.
    Quests,
    /// `user`'s profile.
@@ -764,15 +777,24 @@ impl Draft {
 #[derive(Deserialize)]
 pub struct Received {
    #[serde(default)]
-   content:     String,
+   content:           String,
    #[serde(default)]
-   mentions:    Vec<Mentioned>,
+   mentions:          Vec<Mentioned>,
    #[serde(default)]
-   author:      ReceivedAuthor,
+   author:            ReceivedAuthor,
    #[serde(default)]
-   embeds:      Vec<ReceivedEmbed>,
+   embeds:            Vec<ReceivedEmbed>,
    #[serde(default)]
-   attachments: Vec<ReceivedFile>,
+   attachments:       Vec<ReceivedFile>,
+   #[serde(default)]
+   sticker_items:     Vec<serde::de::IgnoredAny>,
+   #[serde(default)]
+   message_snapshots: Vec<ReceivedSnapshot>,
+}
+
+#[derive(Deserialize)]
+struct ReceivedSnapshot {
+   message: Received,
 }
 
 #[derive(Deserialize)]
@@ -800,6 +822,22 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// How many stickers came with it.
+   #[must_use]
+   pub const fn stickers(&self) -> usize {
+      self.sticker_items.len()
+   }
+
+   /// The messages it forwards, as Discord took them.
+   #[must_use]
+   pub fn forwarded(&self) -> Vec<&Self> {
+      self
+         .message_snapshots
+         .iter()
+         .map(|snapshot| &snapshot.message)
+         .collect()
+   }
+
    /// The users it says it mentions, which is who Discord can name in it.
    #[must_use]
    pub fn mentions(&self) -> Vec<u64> {
@@ -824,6 +862,16 @@ impl Received {
    #[must_use]
    pub const fn decorated(&self) -> bool {
       self.author.avatar_decoration_data.is_some()
+   }
+
+   /// The names of its files.
+   #[must_use]
+   pub fn files(&self) -> Vec<&str> {
+      self
+         .attachments
+         .iter()
+         .map(|file| file.filename.as_str())
+         .collect()
    }
 
    /// The names of its files that are hidden behind a spoiler.
@@ -899,6 +947,19 @@ struct File {
    content_type: &'static str,
 }
 
+#[derive(Serialize)]
+struct Sticker {
+   id:          String,
+   name:        &'static str,
+   format_type: u8,
+}
+
+/// A message forwarded in another, as Discord nests it.
+#[derive(Serialize)]
+struct Snapshot {
+   message: Message,
+}
+
 #[derive(Serialize, Deserialize)]
 struct AvatarDecoration {
    asset: String,
@@ -932,6 +993,10 @@ pub struct Message {
    embeds:     Vec<Embed>,
    #[serde(rename = "attachments")]
    files:      Vec<File>,
+   #[serde(rename = "sticker_items", skip_serializing_if = "Vec::is_empty")]
+   stickers:   Vec<Sticker>,
+   #[serde(rename = "message_snapshots", skip_serializing_if = "Vec::is_empty")]
+   forwards:   Vec<Snapshot>,
 }
 
 impl Message {
@@ -954,6 +1019,8 @@ impl Message {
          flags:      0,
          embeds:     Vec::new(),
          files:      Vec::new(),
+         stickers:   Vec::new(),
+         forwards:   Vec::new(),
       }
    }
 
@@ -1024,6 +1091,24 @@ impl Message {
       self
    }
 
+   /// With a sticker sent along.
+   #[must_use]
+   pub fn sticker(mut self) -> Self {
+      self.stickers.push(Sticker {
+         id:          (self.stickers.len() + 1).to_string(),
+         name:        "wave",
+         format_type: 1,
+      });
+      self
+   }
+
+   /// Forwarding `message`, which Discord nests in this one.
+   #[must_use]
+   pub fn forwarding(mut self, message: Self) -> Self {
+      self.forwards.push(Snapshot { message });
+      self
+   }
+
    /// With the preview of the video at `url`, under `title`.
    #[must_use]
    pub fn video(mut self, url: &str, title: &str) -> Self {
@@ -1061,6 +1146,10 @@ impl Message {
    }
 }
 
+fn frame(event: Event, json: &str) -> String {
+   format!(r#"{{"t":{:?},"d":{json}}}"#, event.name())
+}
+
 /// The plugin under test, started and on.
 pub struct App {
    session: Session,
@@ -1086,6 +1175,21 @@ impl App {
       RECORDER.reply(request, status);
    }
 
+   /// [`App::reply`] with `body` as what Discord sends back.
+   ///
+   /// # Panics
+   ///
+   /// When `body` is not JSON.
+   pub fn reply_with(&self, request: Api, status: u16, body: &impl Serialize) {
+      let body = serde_json::to_vec(body).expect("an answer is JSON");
+      RECORDER.reply_with(request, status, Some(body));
+   }
+
+   /// Delivers a partial edit while Discord answers the next request.
+   pub fn edit_before_reply(&self, json: &str) {
+      RECORDER.before_answer(self.session.delivery(frame(Event::MessageUpdate, json)));
+   }
+
    /// The row the plugin added to the message menu.
    ///
    /// # Panics
@@ -1104,6 +1208,33 @@ impl App {
          app: self,
          id,
          label,
+      }
+   }
+
+   /// The one row labeled `label` among those the plugin added to the
+   /// message menu.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin added no row with that label, or more than one.
+   #[must_use]
+   pub fn action_labeled(&self, label: &str) -> Action<'_> {
+      let mut found = RECORDER
+         .actions(MenuTarget::Message)
+         .into_iter()
+         .filter(|(_, known)| known == label);
+      let (id, found_label) = found
+         .next()
+         .unwrap_or_else(|| panic!("no message menu row labeled {label} as {}", self.host));
+      assert!(
+         found.next().is_none(),
+         "more than one message menu row labeled {label} as {}",
+         self.host
+      );
+      Action {
+         app: self,
+         id,
+         label: found_label,
       }
    }
 
@@ -1305,6 +1436,9 @@ impl App {
    #[must_use]
    pub fn reads<R: DeserializeOwned>(&self, read: Read, answer: &impl Serialize) -> R {
       let url = match read {
+         Read::Messages { channel } => {
+            format!("https://discord.com/api/v9/channels/{channel}/messages")
+         },
          Read::Quests => "https://discord.com/api/v9/quests/@me".to_owned(),
          Read::Profile { user } => format!("https://discord.com/api/v9/users/{user}/profile"),
          Read::Badges { user } => format!("https://discord.com/api/v9/users/{user}/badges"),
@@ -1523,13 +1657,99 @@ impl App {
       RECORDER.discord(|discord| discord.favorite(url));
    }
 
+   /// The copy of a message the desktop client has drawn, even before saving
+   /// it.
+   ///
+   /// # Panics
+   ///
+   /// When the id is not a snowflake.
+   pub fn draw_message(&self, message: &Message) {
+      RECORDER.draw(message.id.parse().expect("message id"), message.json());
+   }
+
+   /// Makes a message visible to the plugin's next cache read.
+   ///
+   /// # Panics
+   ///
+   /// When either id is not a snowflake.
+   pub fn cache_message(&self, message: &Message) {
+      let key = crate::cache::key_in(
+         message.channel_id.parse().expect("channel id"),
+         message.id.parse().expect("message id"),
+      );
+      RECORDER.discord(|discord| discord.cached.insert(key, message.json().into_bytes()));
+   }
+
+   /// How often the plugin queried the messages table.
+   #[must_use]
+   pub fn message_queries(&self) -> usize {
+      self
+         .session
+         .trace()
+         .iter()
+         .filter(|call| call.starts_with("query ") && call.contains("FROM messages"))
+         .count()
+   }
+
+   /// Adds one signed-out account. Its cache exposes keys alone, so a
+   /// presence check that tries to read the message body will fail.
+   ///
+   /// # Panics
+   ///
+   /// When creating the fake account's cache fails.
+   pub fn signed_out_message(&self, channel: u64, id: u64) {
+      let files = phoenix_runtime::state().expect("started").files_dir();
+      std::fs::write(
+         files.join("session.json"),
+         format!(r#"{{"user_id":"{ACCOUNT}"}}"#),
+      )
+      .unwrap();
+      let dir = files.join("store").join((ACCOUNT + 1).to_string());
+      std::fs::create_dir_all(&dir).unwrap();
+      let db = rusqlite::Connection::open(dir.join("cache.sqlite")).unwrap();
+      db.execute("CREATE TABLE messages (k TEXT PRIMARY KEY)", [])
+         .unwrap();
+      db.execute("INSERT INTO messages VALUES (?)", [crate::cache::key_in(
+         channel, id,
+      )])
+      .unwrap();
+   }
+
+   /// Enables the plugin with two arrivals, one just before its first cache
+   /// read and one while the result is still outstanding.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin fails to start or Discord does not take both messages.
+   #[must_use]
+   pub fn enable_during_messages(&self, before: &Message, during: &Message) -> [Received; 2] {
+      while self.session.taken().is_some() {}
+      let create = |message: &Message| frame(Event::MessageCreate, &message.json());
+      RECORDER.on_query([before, during].map(|message| self.session.delivery(create(message))));
+      self.turn(true);
+      std::array::from_fn(|_| {
+         serde_json::from_str(&self.session.taken().expect("Discord took a message"))
+            .expect("the plugin leaves a message")
+      })
+   }
+
    /// Delivers gateway event `event` with `message`.
    ///
    /// # Panics
    ///
    /// When the Discord build has no such event.
    pub fn gateway(&self, event: Event, message: &Message) {
-      let frame = format!(r#"{{"t":{:?},"d":{}}}"#, event.name(), message.json());
+      self.gateway_json(event, &message.json());
+   }
+
+   /// Delivers gateway event `event` with `json` as its payload, such as an
+   /// update carrying only some of a message's fields.
+   ///
+   /// # Panics
+   ///
+   /// When the Discord build has no such event.
+   pub fn gateway_json(&self, event: Event, json: &str) {
+      let frame = frame(event, json);
       assert!(
          self.session.receive(&frame).expect("the plugin settles"),
          "the Discord build has no {}",
@@ -1643,13 +1863,23 @@ impl App {
    /// When the plugin leaves a payload that is no message.
    #[must_use]
    pub fn receive(&self, event: Event, message: &Message) -> Option<Received> {
-      let frame = format!(r#"{{"t":{:?},"d":{}}}"#, event.name(), message.json());
+      let frame = frame(event, &message.json());
       // An earlier event's payload is still there when the plugin drops this
       // one.
       while self.session.taken().is_some() {}
       self.session.receive(&frame).expect("the plugin settles");
       let taken = self.session.taken()?;
       Some(serde_json::from_str(&taken).expect("the plugin leaves a message"))
+   }
+
+   /// Flush queued updates on another signed-in account that lacks the channel.
+   ///
+   /// # Panics
+   ///
+   /// When the second account cannot take a typing event.
+   pub fn other_account_typing(&self) {
+      let typing = r#"{"other":true,"t":"TYPING_START","d":{}}"#;
+      assert!(self.session.receive(typing).expect("the plugin settles"));
    }
 
    /// The message as the plugin changed it after Discord took it, `None` when
@@ -2244,6 +2474,15 @@ impl ChannelAction<'_> {
 /// plugin wrote the account's settings or read states over HTTP, or when
 /// there is no client to run as.
 pub fn run(test: &str, body: impl FnOnce(&App)) {
+   run_with_storage(test, None, body);
+}
+
+/// Like [`run`], with a previous version's storage in place before init.
+///
+/// # Panics
+///
+/// For the same reasons as [`run`].
+pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&App)) {
    // Without the test binary's own crate name, as the test harness spells it.
    let test = test.split_once("::").map_or(test, |(_, rest)| rest);
    let plugin = test
@@ -2254,7 +2493,8 @@ pub fn run(test: &str, body: impl FnOnce(&App)) {
 
    if let Some(host) = env::var(AS).ok().and_then(|host| host.parse::<Host>().ok()) {
       let paths = Paths::from_env(host).unwrap_or_else(|err| panic!("{err}"));
-      let session = Session::start(&paths, host, &plugin).unwrap_or_else(|err| panic!("{err}"));
+      let session = Session::start_with_storage(&paths, host, &plugin, storage)
+         .unwrap_or_else(|err| panic!("{err}"));
       match session.state().unwrap_or_else(|err| panic!("{err}")) {
          PluginState::Unsupported { .. } => {},
          PluginState::On => {

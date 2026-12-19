@@ -30,6 +30,7 @@ mod gif_paste;
 mod gif_shuffle;
 mod global_badges;
 mod hide_composer_buttons;
+mod hide_media;
 mod ignore_calls;
 mod member_count;
 mod message_latency;
