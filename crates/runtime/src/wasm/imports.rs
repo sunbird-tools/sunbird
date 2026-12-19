@@ -572,6 +572,35 @@ impl settings::Host for Guest {
       crate::refresh_settings();
    }
 
+   fn set(&mut self, key: String, value: settings::Value) {
+      let Some(spec) = lock(&self.plugin.specs)
+         .iter()
+         .find(|spec| spec.key == key)
+         .cloned()
+      else {
+         return;
+      };
+      let chosen = match (&spec.kind, value) {
+         (settings::Kind::Switch(_), settings::Value::Switch(on)) => Chosen::Switch(on),
+         (
+            settings::Kind::Text(_)
+            | settings::Kind::Multiline(_)
+            | settings::Kind::Secret(_)
+            | settings::Kind::Select(_),
+            settings::Value::Text(text),
+         ) => Chosen::Text(text),
+         // `plugins.json` can't hold NaN or an infinity.
+         (settings::Kind::Number(_), settings::Value::Number(number)) if number.is_finite() => {
+            Chosen::Number(number)
+         },
+         _ => return,
+      };
+      lock(&self.plugin.chosen).insert(key, chosen);
+      self.plugin.redact_secrets();
+      self.sync_holds();
+      crate::settings_changed_by_plugin();
+   }
+
    fn get(&mut self, key: String) -> settings::Value {
       let Some(spec) = lock(&self.plugin.specs)
          .iter()

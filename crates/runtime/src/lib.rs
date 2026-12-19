@@ -1010,6 +1010,43 @@ fn save_choices() {
    }
 }
 
+/// A save of the settings plugins changed is wanted.
+static SETTINGS_PENDING: AtomicBool = AtomicBool::new(false);
+/// A worker saves them, and picks up any change made meanwhile.
+static SETTINGS_SAVING: AtomicBool = AtomicBool::new(false);
+
+/// Saves a setting a plugin changed and shows it, off the plugin's thread,
+/// which must not wait on the engine. One worker saves at a time; changes
+/// made while it saves go in its next pass.
+pub(crate) fn settings_changed_by_plugin() {
+   SETTINGS_PENDING.store(true, Ordering::Release);
+   if SETTINGS_SAVING.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   let spawned = std::thread::Builder::new()
+      .name("sunbird-settings".to_owned())
+      .spawn(|| {
+         loop {
+            while SETTINGS_PENDING.swap(false, Ordering::AcqRel) {
+               save_choices();
+               refresh_settings();
+            }
+            SETTINGS_SAVING.store(false, Ordering::Release);
+            // A change after the last pass and before the flag went down
+            // found it up: take it unless another worker did.
+            if !SETTINGS_PENDING.load(Ordering::Acquire)
+               || SETTINGS_SAVING.swap(true, Ordering::AcqRel)
+            {
+               break;
+            }
+         }
+      });
+   if let Err(err) = spawned {
+      SETTINGS_SAVING.store(false, Ordering::Release);
+      log::warn!("a plugin's setting is not saved: {err}");
+   }
+}
+
 /// Runs `code` in the plugin runtime's global scope and logs it with its
 /// result.
 pub fn evaluate(code: &str) {

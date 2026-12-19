@@ -74,6 +74,10 @@ interface settings {
    /// Calling it again replaces the page.
    define: func(specs: list<spec>);
    get: func(key: string) -> value;
+   /// Saves `value` as setting `key` across restarts, as the settings page would, so a plugin can
+   /// change a setting from elsewhere, like a menu. `settings-handler.on-change` is not called. A
+   /// key the plugin did not define, or a value of another kind than its setting, is ignored.
+   set: func(key: string, value: value);
    /// Listens for each shortcut while Discord is focused, with the keys the user picked or its
    /// default, and lists it on the plugin's settings page to change. Calling it again replaces
    /// them. Desktop only: phones neither list nor press them.
