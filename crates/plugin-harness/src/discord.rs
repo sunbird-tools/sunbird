@@ -245,6 +245,22 @@ impl Discord {
       self.online.clone()
    }
 
+   /// Each DM and group DM as `READY_SUPPLEMENTAL` carries it.
+   pub fn lazy_channels(&self) -> Vec<LazyChannel> {
+      self
+         .channels
+         .iter()
+         .filter(|(_, channel)| matches!(channel.kind, 1 | 3))
+         .map(|(id, channel)| {
+            LazyChannel {
+               id:            id.to_string(),
+               r#type:        channel.kind,
+               recipient_ids: channel.recipients.iter().map(u64::to_string).collect(),
+            }
+         })
+         .collect()
+   }
+
    pub const fn shows_game(&self) -> bool {
       !self.hidden
    }
@@ -859,6 +875,24 @@ struct Versioned {
    entries: [(); 0],
    partial: bool,
    version: u32,
+}
+
+/// A `lazy_private_channels` entry.
+#[derive(Serialize)]
+pub struct LazyChannel {
+   id:            String,
+   r#type:        u8,
+   recipient_ids: Vec<String>,
+}
+
+impl LazyChannel {
+   pub fn dm(id: u64, recipient: u64) -> Self {
+      Self {
+         id:            id.to_string(),
+         r#type:        1,
+         recipient_ids: vec![recipient.to_string()],
+      }
+   }
 }
 
 #[derive(Serialize)]

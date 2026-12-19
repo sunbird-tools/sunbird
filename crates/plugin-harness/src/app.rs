@@ -48,6 +48,7 @@ use crate::{
    discord::{
       Device,
       Discord,
+      LazyChannel,
       username,
    },
    recorder::{
@@ -357,6 +358,16 @@ pub enum Change {
    /// The gateway session starts, which names the account and this
    /// device's voice session.
    SignedIn,
+   /// `account`, in `server` alone, starts a session beside the others signed
+   /// in, or the one in front does with its id.
+   AccountSignedIn { account: u64, server: u64 },
+   /// The rest of the session of the account in `server` alone arrives, with
+   /// its DM `channel` with `recipient`.
+   AccountDm {
+      server:    u64,
+      channel:   u64,
+      recipient: u64,
+   },
    /// `user` joins voice channel `channel`, or leaves voice with `None`.
    Voice { user: u64, channel: Option<u64> },
    /// `user` is in voice channel `channel` with their microphone muted.
@@ -381,7 +392,7 @@ pub enum Change {
    /// The account no longer blocks or ignores `user`.
    Forgiven { user: u64 },
    /// The rest of the session arrives, with the presences of the friends
-   /// [`User::befriend`] made.
+   /// [`User::befriend`] made and the account's DMs and group DMs.
    Presences,
    /// The account's settings change, as [`App::hide_game_activity`] makes
    /// them.
@@ -420,7 +431,9 @@ struct Merged {
 
 #[derive(Serialize)]
 struct Supplemental {
-   merged_presences: Merged,
+   merged_presences:      Merged,
+   lazy_private_channels: Vec<LazyChannel>,
+   guilds:                Vec<ReadyGuild>,
 }
 
 #[derive(Serialize)]
@@ -491,6 +504,12 @@ struct TypingStart {
 struct Ready {
    user:       ReadyUser,
    session_id: &'static str,
+   guilds:     Vec<ReadyGuild>,
+}
+
+#[derive(Serialize)]
+struct ReadyGuild {
+   id: String,
 }
 
 #[derive(Serialize)]
@@ -533,8 +552,37 @@ impl Change {
                   id: ACCOUNT.to_string(),
                },
                session_id: SESSION,
+               guilds:     Vec::new(),
             };
             ("READY", serde_json::to_string(&ready))
+         },
+         Self::AccountSignedIn { account, server } => {
+            let ready = Ready {
+               user:       ReadyUser {
+                  id: account.to_string(),
+               },
+               session_id: SESSION,
+               guilds:     vec![ReadyGuild {
+                  id: server.to_string(),
+               }],
+            };
+            ("READY", serde_json::to_string(&ready))
+         },
+         Self::AccountDm {
+            server,
+            channel,
+            recipient,
+         } => {
+            let supplemental = Supplemental {
+               merged_presences:      Merged {
+                  friends: Vec::new(),
+               },
+               lazy_private_channels: vec![LazyChannel::dm(channel, recipient)],
+               guilds:                vec![ReadyGuild {
+                  id: server.to_string(),
+               }],
+            };
+            ("READY_SUPPLEMENTAL", serde_json::to_string(&supplemental))
          },
          Self::Voice { user, channel } => ("VOICE_STATE_UPDATE", voice(user, channel, false)),
          Self::VoiceMuted { user, channel } => {
@@ -604,7 +652,9 @@ impl Change {
                })
                .collect();
             let supplemental = Supplemental {
-               merged_presences: Merged { friends },
+               merged_presences:      Merged { friends },
+               lazy_private_channels: RECORDER.discord(|discord| discord.lazy_channels()),
+               guilds:                Vec::new(),
             };
             ("READY_SUPPLEMENTAL", serde_json::to_string(&supplemental))
          },

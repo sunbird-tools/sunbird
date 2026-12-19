@@ -121,6 +121,130 @@ scenario!(pins_and_unpins_dms_and_group_dms, |app| {
    assert_eq!(app.dm_list().unwrap().sections[1].channels, [0u64; 0]);
 });
 
+scenario!(pins_dms_only_the_rest_of_the_session_names, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   app.change(Change::SignedIn);
+   let (alice, bob) = (app.user(), app.user());
+   let dm = app.dm_with(alice);
+   let group = app.group_dm(&[alice, bob]);
+   assert!(!user_action(app, "Pin DMs").shown_on(alice));
+   assert!(!channel_action(app, "Pin DMs").shown_on(group));
+
+   app.change(Change::Presences);
+   assert!(channel_action(app, "Pin DMs").shown_on(group));
+   create_cat(app, alice, "Best Friends", None);
+
+   assert_eq!(app.dm_list().unwrap().sections[0].channels, [dm.id()]);
+});
+
+/// What arrives while two accounts sign in that both have a DM with one person.
+#[derive(Clone, Copy)]
+enum Arrival {
+   MySession,
+   TheirSession,
+   MyDm,
+   TheirDm,
+}
+
+/// The DM pinned for that person once `arrivals` have come, `None` when their
+/// menu offers none.
+fn pinned_after(app: &plugin_harness::App, arrivals: &[Arrival]) -> Option<u64> {
+   let person = app.user();
+   for arrival in arrivals {
+      app.change(match arrival {
+         Arrival::MySession => {
+            Change::AccountSignedIn {
+               account: app.me(),
+               server:  11,
+            }
+         },
+         Arrival::TheirSession => {
+            Change::AccountSignedIn {
+               account: 99,
+               server:  12,
+            }
+         },
+         Arrival::MyDm => {
+            Change::AccountDm {
+               server:    11,
+               channel:   21,
+               recipient: person.id(),
+            }
+         },
+         Arrival::TheirDm => {
+            Change::AccountDm {
+               server:    12,
+               channel:   22,
+               recipient: person.id(),
+            }
+         },
+      });
+   }
+   if !user_action(app, "Pin DMs").shown_on(person) {
+      return None;
+   }
+   create_cat(app, person, "Best Friends", None);
+   app.dm_list().unwrap().sections[0].channels.first().copied()
+}
+
+scenario!(pins_my_dm_in_whatever_order_accounts_start, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   assert_eq!(
+      pinned_after(app, &[
+         Arrival::MySession,
+         Arrival::TheirSession,
+         Arrival::TheirDm,
+         Arrival::MyDm,
+      ]),
+      Some(21)
+   );
+});
+
+scenario!(keeps_my_dm_when_another_account_starts_later, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   assert_eq!(
+      pinned_after(app, &[
+         Arrival::MySession,
+         Arrival::MyDm,
+         Arrival::TheirSession,
+         Arrival::TheirDm,
+      ]),
+      Some(21)
+   );
+});
+
+scenario!(offers_no_dm_only_another_account_has, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   assert_eq!(
+      pinned_after(app, &[
+         Arrival::TheirSession,
+         Arrival::MySession,
+         Arrival::TheirDm,
+      ]),
+      None
+   );
+});
+
+scenario!(offers_no_dm_of_a_session_that_started_unseen, |app| {
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      return;
+   }
+   assert_eq!(pinned_after(app, &[Arrival::TheirDm]), None);
+   assert_eq!(
+      pinned_after(app, &[Arrival::MySession, Arrival::TheirDm,]),
+      None
+   );
+   assert_eq!(pinned_after(app, &[Arrival::MyDm]), Some(21));
+});
+
 scenario!(
    collapse_survives_a_restart_and_the_layout_leaves_with_the_plugin,
    |app| {
