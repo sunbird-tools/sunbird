@@ -3265,6 +3265,12 @@ impl UserAction<'_> {
       &self.label
    }
 
+   /// Where the plugin put this row, as [`Action::place`].
+   #[must_use]
+   pub fn place(&self) -> Option<Placement> {
+      RECORDER.action_place(self.id)
+   }
+
    /// Whether the row shows in the menu on `user`.
    ///
    /// # Panics
@@ -3356,6 +3362,12 @@ impl ChannelAction<'_> {
    #[must_use]
    pub fn label(&self) -> &str {
       &self.label
+   }
+
+   /// Where the plugin put this row, as [`Action::place`].
+   #[must_use]
+   pub fn place(&self) -> Option<Placement> {
+      RECORDER.action_place(self.id)
    }
 
    /// Whether the row shows in the menu on `channel`.

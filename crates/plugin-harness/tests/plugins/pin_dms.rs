@@ -1,3 +1,4 @@
+use phoenix_runtime::MenuSide;
 use plugin_harness::{
    Change,
    DmChannelMove,
@@ -6,6 +7,7 @@ use plugin_harness::{
    DmSectionOrder,
    Event,
    Host,
+   Placement,
    scenario,
 };
 
@@ -87,6 +89,17 @@ scenario!(pins_and_unpins_dms_and_group_dms, |app| {
    let (pin, unpin) = (user_action(app, "Pin DMs"), user_action(app, "Unpin DM"));
    assert!(pin.shown_on(alice) && !pin.shown_on(stranger) && !unpin.shown_on(alice));
    assert_eq!(pin.children(alice), ["Add Category"]);
+   let before = |row: &str| {
+      Some(Placement {
+         side: MenuSide::Before,
+         row:  row.to_owned(),
+      })
+   };
+   assert_eq!(pin.place(), before("close-dm"));
+   assert_eq!(
+      channel_action(app, "Pin DMs").place(),
+      before("leave-group")
+   );
 
    create_cat(app, alice, "Best Friends", Some("#E74C3C"));
    let layout = app.dm_list().unwrap();
@@ -285,8 +298,10 @@ scenario!(
 
       app.pick(2);
       app.dm_section(DmSectionEvent::ContextMenu(second_id));
+      app.wait_until("deleting the category", |app| {
+         app.toasts().iter().any(|t| t == "Category deleted")
+      });
       assert_eq!(section_names(app), ["VIP"]);
-      assert!(app.toasts().iter().any(|t| t == "Category deleted"));
    }
 );
 
