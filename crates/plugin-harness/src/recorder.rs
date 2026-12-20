@@ -1005,7 +1005,11 @@ impl Platform for Recorder {
    }
 
    fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
-      self.asked(format!("set_look {id:?} {look:?}"), Host::desktop_look)?;
+      // Phones apply some element rules too.
+      let check = |host: Host| {
+         if matches!(look, Look::ElementRules(_)) { Ok(()) } else { host.desktop_look() }
+      };
+      self.asked(format!("set_look {id:?} {look:?}"), check)?;
       self.keep(format!("look {id}"));
       self.with(|state| state.looks.push((id, look.clone())));
       Ok(())

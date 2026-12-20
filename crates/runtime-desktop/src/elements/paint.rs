@@ -6,6 +6,10 @@
 //!
 //! The window's ID stack is as valid while painting as during layout, so a
 //! selector is matched against the names on it.
+//!
+//! Mana's Lottie icons bake their color into the image they draw, so `::icon`
+//! colors reach them earlier: the closure that renders a frame is handed a
+//! copy of its captures with the tint swapped.
 
 use std::cell::{
    Cell,
@@ -15,7 +19,10 @@ use std::cell::{
 
 use phoenix_sigs::{
    layout,
-   locate::paint::QuadShape,
+   locate::{
+      lottie::MOST_CAPTURES,
+      paint::QuadShape,
+   },
 };
 use phoenix_themes::elements::{
    Sheet,
@@ -53,7 +60,10 @@ const GLYPH: usize = 0;
 pub const IMAGE: usize = 1;
 const SVG: usize = 2;
 pub const QUAD: usize = 3;
-const ENDINGS: [Target; 4] = [Target::Text, Target::Image, Target::Icon, Target::Box];
+/// The Lottie hook, which matches icon rules apart from `paint_svg`'s.
+const LOTTIE_ICON: usize = 4;
+const ENDINGS: [Target; 5] =
+   [Target::Text, Target::Image, Target::Icon, Target::Box, Target::Icon];
 
 pub static HOOKS: [Hook; 4] = [
    hook!("paint glyph", painted::<GLYPH>),
@@ -61,6 +71,7 @@ pub static HOOKS: [Hook; 4] = [
    hook!("paint svg", painted::<SVG>),
    hook!("paint quad", painted::<QUAD>),
 ];
+pub static LOTTIE: Hook = hook!("lottie tint", tinted);
 
 type Floats = [f32; 4];
 
@@ -69,11 +80,17 @@ thread_local! {
    static FLOATS: Cell<Floats> = const { Cell::new([0.0; 4]) };
    static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
       const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
+   static CAPTURES_COPY: Cell<Captures> = const { Cell::new(Captures([0; MOST_CAPTURES])) };
    /// The rules each hook matched for the names on the last ID stack it saw.
    /// The glyphs of one run of text come one after another under the same
    /// stack.
-   static MEMO: RefCell<[Memo; 4]> = RefCell::new(Default::default());
+   static MEMO: RefCell<[Memo; 5]> = RefCell::new(Default::default());
 }
+
+/// A Lottie closure's captures, aligned for any of them.
+#[derive(Clone, Copy)]
+#[repr(C, align(16))]
+struct Captures([u8; MOST_CAPTURES]);
 
 #[derive(Default)]
 struct Memo {
@@ -151,6 +168,74 @@ unsafe fn repaint(kind: usize, x: &mut [usize; 8]) {
       }
       x[subject] = FLOATS.with(|cell| {
          cell.set(floats);
+         cell.as_ptr() as usize
+      });
+   });
+}
+
+/// # Safety
+/// `call` is Discord's, of a Lottie icon's closure `(ret, captures, window, cx)`.
+unsafe fn tinted(mut call: Call) -> usize {
+   // SAFETY: the closure's own arguments, its captures `lottie_tint` measured.
+   guard("tinting a Lottie icon", || unsafe { retint(&mut call.x) });
+   // SAFETY: the caller's call, its captures at most swapped for a copy.
+   unsafe { LOTTIE.pass(&call) }
+}
+
+/// Points the closure at a copy of its captures holding the rules' color.
+///
+/// # Safety
+/// `x` are the arguments of the Lottie closure `lottie_tint` found.
+unsafe fn retint(x: &mut [usize; 8]) {
+   let (captures, window) = (x[1], x[2]);
+   let wanted = |sheet: &Sheet| sheet.index.any_ending_in(Target::Icon);
+   let (Some(sheet), Some(found)) = (sheet(wanted), FOUND.get()) else {
+      return;
+   };
+   let Some(lottie) = found.lottie.filter(|_| captures != 0) else {
+      return;
+   };
+   // SAFETY: the window the icon renders in.
+   let Some(stack) = (unsafe { found.stack(window) }) else {
+      return;
+   };
+   let _ = MEMO.try_with(|memo| {
+      let mut memo = memo.borrow_mut();
+      let memo = &mut memo[LOTTIE_ICON];
+      matched(memo, &sheet, sheet.generation, LOTTIE_ICON, stack);
+      let color = memo
+         .rules
+         .iter()
+         .flat_map(|&rule| sheet.rules[rule as usize].props.iter())
+         .filter_map(|prop| {
+            match prop {
+               Prop::TextColor(color) => Some(*color),
+               _ => None,
+            }
+         })
+         .next_back();
+      let Some(color) = color else {
+         return;
+      };
+      // A cached result skipped `lottie_tint`'s checks, so they hold here too.
+      if lottie.captures > MOST_CAPTURES
+         || lottie.tint.checked_add(4).is_none_or(|end| end > lottie.captures)
+      {
+         return;
+      }
+      let mut copy = Captures([0; MOST_CAPTURES]);
+      // SAFETY: the closure's captures are `lottie.captures` bytes, which fit
+      // `copy`.
+      unsafe {
+         std::ptr::copy_nonoverlapping(
+            captures as *const u8,
+            copy.0.as_mut_ptr(),
+            lottie.captures,
+         );
+      }
+      copy.0[lottie.tint..lottie.tint + 4].copy_from_slice(&[color.r, color.g, color.b, color.a]);
+      x[1] = CAPTURES_COPY.with(|cell| {
+         cell.set(copy);
          cell.as_ptr() as usize
       });
    });

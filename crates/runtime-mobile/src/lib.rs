@@ -13,6 +13,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod fetch;
 #[cfg(target_os = "android")] mod fonts;
 #[cfg(target_os = "android")] mod gate;
+#[cfg(target_os = "android")] mod gateway_send;
 #[cfg(target_os = "ios")] mod foundation;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
@@ -233,6 +234,10 @@ impl Platform for Mobile {
          plugin:      "Sunbird".to_owned(),
       });
       bridge::install(Box::new(socket::Socket));
+      #[cfg(target_os = "android")]
+      if let Some(state) = phoenix_runtime::state() {
+         gateway_send::start(&state.image);
+      }
    }
 
    fn refresh(&self) {
@@ -356,11 +361,13 @@ impl Platform for Mobile {
                .then_some(())
                .ok_or_else(|| LookError::Failed("the CSS sets no supported tokens".to_owned()))
          },
+         Look::ElementRules(css) => patches::element_rules::add(id, css),
          Look::Fonts { .. } => Err(LookError::NotOnThisPlatform),
       }
    }
 
    fn drop_look(&self, id: u64) {
+      patches::element_rules::remove(id);
       themes::looks::release(&themes::looks::Owner::Wasm(id));
    }
 

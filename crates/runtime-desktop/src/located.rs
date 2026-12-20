@@ -361,6 +361,8 @@ pub static MOUSE_INPUT: Locator<locate::mouse_input::MouseInput> =
       let found = KEYSTROKE_DISPATCH.get(ix)?;
       locate::mouse_input::mouse_input(ix, found.dispatch, found.key_down.tag)
    });
+pub static ELEMENT_LOTTIE: Locator<locate::lottie::LottieTint> =
+   Locator::new("lottie::lottie_tint", |ix| locate::lottie::lottie_tint(ix));
 pub static SCENE_DRAW: Locator<SceneDraw> =
    Locator::new("mana_theme::scene_draw", |ix| mana_theme::scene_draw(ix));
 #[cfg(all(windows, x86_desktop))]

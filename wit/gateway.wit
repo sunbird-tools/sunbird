@@ -138,8 +138,8 @@ interface rewrite-handler {
    on-event: func(tag: u32, payload: borrow<payload>) -> verdict;
 }
 
-/// Needs the `gateway-send` grant. Only Desktop runs these hooks; on phones `intercept` succeeds
-/// and the handler is never called.
+/// Needs the `gateway-send` grant. Desktop and Android arm64 run these hooks; elsewhere
+/// `intercept` succeeds and the handler is never called.
 interface gateway-send {
    enum send-error {
       /// Identify (2) and Resume (6) carry the session's credentials and are never hooked.

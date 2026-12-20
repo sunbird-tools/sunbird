@@ -336,6 +336,16 @@ impl Selector {
       &self.parts[self.parts.len() - 1]
    }
 
+   /// The plain names it needs on a path, outside `:not()`, which say where
+   /// to look for what it matches.
+   pub fn names(&self) -> impl Iterator<Item = &[u8]> {
+      self
+         .parts
+         .iter()
+         .filter_map(Part::pattern)
+         .filter(|pattern| !pattern.contains(&b'*'))
+   }
+
    /// Whether it matches the element `path` ends at.
    #[must_use]
    pub fn matches(&self, path: &[Level<'_>]) -> bool {
@@ -622,10 +632,8 @@ impl NameSet {
    /// The plain names a selector needs on the path, outside `:not()`.
    pub(crate) fn required(selector: &Selector) -> Self {
       let mut set = Self::default();
-      for pattern in selector.parts.iter().filter_map(Part::pattern) {
-         if !pattern.contains(&b'*') {
-            set.insert(pattern);
-         }
+      for name in selector.names() {
+         set.insert(name);
       }
       set
    }

@@ -125,7 +125,7 @@ fn color(props: &Props, key: Prop) -> [f32; 4] {
       Some(Value::I64(value)) => u32::try_from(*value).unwrap_or_default(),
       _ => 0,
    };
-   argb.to_be_bytes().map(f32::from)
+   argb_levels(argb)
 }
 
 /// The spring Phoenix gives its own switches.
@@ -192,6 +192,47 @@ pub fn words(commands: &[Command]) -> Vec<i32> {
          }
       })
       .collect()
+}
+
+/// The slots a bound program drives `channel` from, an ARGB channel's four.
+#[must_use]
+pub fn bound_slots(words: &[i32], channel: Channel) -> Option<[i32; 4]> {
+   let worklet = Worklet::try_from(words.to_vec()).ok()?;
+   let entries = words.get(HEADER..)?.as_chunks::<ENTRY>().0;
+   worklet
+      .channels
+      .iter()
+      .zip(entries)
+      .find(|((bound, _), _)| *bound == channel)
+      .map(|(_, entry)| [entry[2], entry[3], entry[4], entry[5]])
+}
+
+/// The levels an ARGB channel's four slots hold for `argb`.
+#[must_use]
+pub fn argb_levels(argb: u32) -> [f32; 4] {
+   argb.to_be_bytes().map(f32::from)
+}
+
+/// Motion `words` with each set or spring of a slot `level` gives a level
+/// moving it there instead, or `None` when they hold a command this cannot
+/// read.
+#[must_use]
+pub fn retarget(words: &[i32], level: impl Fn(i32) -> Option<f32>) -> Option<Vec<i32>> {
+   let mut out = words.to_vec();
+   let mut at = 0;
+   while at < out.len() {
+      let (len, value) = match out[at] {
+         SET => (3, 2),
+         SPRING => (13, 5),
+         _ => return None,
+      };
+      let command = out.get_mut(at..at + len)?;
+      if let Some(level) = level(command[1]) {
+         command[value] = level.to_bits().cast_signed();
+      }
+      at += len;
+   }
+   Some(out)
 }
 
 /// A worklet program captured from Phoenix, with its slots still unassigned.
@@ -369,5 +410,43 @@ mod tests {
          MAGIC, 2, 1, 0, 100, 100, 100, 100, 8, 1, 101, 102, 103, 104, 0, 0, -1
       ]);
       assert!(Worklet::try_from(vec![MAGIC, i32::MAX]).is_err());
+   }
+
+   #[test]
+   fn a_retarget_moves_only_the_slots_given_and_refuses_unknown_commands() {
+      let program = [MAGIC, 2, 1, 0, 9, 9, 9, 9, 8, 1, 4, 5, 6, 7, 0, -1];
+      assert_eq!(bound_slots(&program, Channel::Background), Some([4, 5, 6, 7]));
+      assert_eq!(bound_slots(&program, Channel::Width), None);
+      let motion = words(&[
+         Command::Set { slot: 4, value: 255.0 },
+         Command::Spring {
+            slot:   9,
+            target: 1.0,
+            spring: Spring::SWITCH,
+         },
+         Command::Spring {
+            slot:   5,
+            target: 255.0,
+            spring: Spring::SWITCH,
+         },
+      ]);
+      let levels = |slot| [(4, 168.0), (5, 85.0)].into_iter().find(|&(at, _)| at == slot);
+      let level = |slot| levels(slot).map(|(_, level)| level);
+      let moved = retarget(&motion, level).expect("known commands");
+      let want = words(&[
+         Command::Set { slot: 4, value: 168.0 },
+         Command::Spring {
+            slot:   9,
+            target: 1.0,
+            spring: Spring::SWITCH,
+         },
+         Command::Spring {
+            slot:   5,
+            target: 85.0,
+            spring: Spring::SWITCH,
+         },
+      ]);
+      assert_eq!(moved, want);
+      assert_eq!(retarget(&[3, 4, 5], level), None);
    }
 }

@@ -53,7 +53,7 @@ pub mod folder_toggle;
 pub mod forward;
 #[cfg(desktop_locators)]
 pub mod frames;
-#[cfg(desktop_locators)]
+#[cfg(any(desktop_locators, target_os = "android"))]
 pub mod gateway;
 #[cfg(desktop_locators)]
 pub mod gif_menu;
@@ -69,6 +69,8 @@ pub mod hosted;
 pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
+#[cfg(desktop_locators)]
+pub mod lottie;
 #[cfg(desktop_locators)]
 pub mod macos;
 #[cfg(desktop_locators)]
@@ -154,11 +156,11 @@ use phoenix_hook::{
    image::Image,
 };
 
-#[cfg(desktop_locators)]
+#[cfg(desktop_locators)] use crate::index::flow::Val;
+#[cfg(any(desktop_locators, target_os = "android"))]
 use crate::index::flow::{
    self,
    Regs,
-   Val,
 };
 use crate::{
    Found,
@@ -372,7 +374,7 @@ pub(crate) fn memory_operand(insn: &iced_x86::Instruction) -> Option<(Reg, isize
 }
 
 /// Each step's registers before it.
-#[cfg(desktop_locators)]
+#[cfg(any(desktop_locators, target_os = "android"))]
 pub(crate) fn regs_of(ix: &Index<'_>, steps: &[Step]) -> Vec<Regs> {
    let mut regs = Vec::with_capacity(steps.len());
    flow::walk(ix.isa, steps, |_, _, before| regs.push(*before));
@@ -1059,6 +1061,24 @@ pub const LOCATORS: &[Locator] = &[
       families: ALL,
       run:      |ix| staff::staff(ix).map(|staff| staff.to_string()),
    },
+   #[cfg(any(desktop_locators, target_os = "android"))]
+   Locator {
+      name:     "gateway send",
+      families: MOBILE,
+      run:      |ix| {
+         // Only Android arm64 hooks it.
+         let elf = ix.image.format == phoenix_hook::image::Format::Elf;
+         if ix.isa != crate::index::Isa::Aarch64 || !elf {
+            return Ok("off on this platform".to_owned());
+         }
+         gateway::send(ix).map(|found| {
+            format!(
+               "start_send {:#x}, slots {:x?}, ok {:#x}, imports {:x?}",
+               found.start_send_fn, found.start_send_slots, found.ok_tag, found.imports
+            )
+         })
+      },
+   },
    Locator {
       name:     "color tables",
       families: MOBILE,
@@ -1654,6 +1674,25 @@ pub const LOCATORS: &[Locator] = &[
          on_elements_target(ix, || {
             let found = svg::svg_layout(ix, &svg::svg_builders(ix)?)?;
             Ok(format!("{}, style box +{:#x}", hookable(ix, found.layout)?, found.style_box))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "element lottie",
+      families: DESKTOP,
+      run:      |ix| {
+         on_elements_target(ix, || {
+            if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+               return Ok("off on arm64".to_owned());
+            }
+            let found = lottie::lottie_tint(ix)?;
+            Ok(format!(
+               "paint {}, captures {:#x}, tint +{:#x}",
+               hookable(ix, found.paint)?,
+               found.captures,
+               found.tint
+            ))
          })
       },
    },

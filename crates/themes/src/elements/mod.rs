@@ -170,6 +170,31 @@ impl Elements {
          && self.light.rules.is_empty()
          && self.faces.is_empty()
    }
+
+   /// These rules, then `later`'s, as if `later` were read after them, up to a sheet's
+   /// rules. `later`'s problems stay its own.
+   #[must_use]
+   pub fn followed_by(&self, later: &Self) -> Self {
+      let join = |first: &Sheet, then: &Sheet| {
+         let rules = first
+            .rules
+            .iter()
+            .chain(&then.rules)
+            .take(Sheet::MOST)
+            .cloned()
+            .collect::<Vec<_>>();
+         Sheet {
+            index: Index::new(&rules),
+            rules,
+         }
+      };
+      Self {
+         dark:     join(&self.dark, &later.dark),
+         light:    join(&self.light, &later.light),
+         faces:    self.faces.iter().chain(&later.faces).cloned().collect(),
+         problems: self.problems.clone(),
+      }
+   }
 }
 
 /// Reads statements into one mode's sheet, the at-rules of both, and what
@@ -428,6 +453,22 @@ mod tests {
       assert_eq!(rules[0].props[0], Prop::Background(Color::rgb(0x46, 0xAE, 0xC5)));
       assert!(rules[0].props.contains(&Prop::BorderColor(Color::rgb(0x33, 0x33, 0x33))));
       assert_eq!(rules[2].block, Block::Hover);
+   }
+
+   #[test]
+   fn later_rules_follow_and_win_where_both_set_a_property() {
+      let theme = read("#x svg { color: #fff; }\n#a { colour: red; }");
+      let later = read("#x svg { color: #a855f7; }\n#b { colour: red; }");
+      let both = theme.followed_by(&later);
+      ends(&both.dark, &["#x svg", "#x::icon", "#a", "#x svg", "#x::icon", "#b"]);
+      let icons = both.dark.index.ending_in(Target::Icon).collect::<Vec<_>>();
+      let purple = Prop::TextColor(Color::rgb(0xA8, 0x55, 0xF7));
+      assert_eq!(icons, [1, 4]);
+      assert_eq!(*both.dark.rules[4].props, [purple]);
+      assert_eq!(both.problems, theme.problems);
+      let full = read(&format!("{}#a {{ }}", "#a, ".repeat(Sheet::MOST - 1))).followed_by(&later);
+      assert_eq!(full.dark.rules.len(), Sheet::MOST, "the theme's rules come first");
+      assert!(full.dark.index.ending_in(Target::Icon).next().is_none());
    }
 
    #[test]

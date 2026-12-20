@@ -171,6 +171,8 @@ pub enum Job {
    },
    /// Reconcile `hidden: true` across live nodes matching `self.hidden`.
    RefreshHidden,
+   /// Paint what plugins' element rules reach, and unpaint what they left.
+   RepaintElements,
    /// A press on custom emoji `id` in the picker, held for the `onEmojiPick`
    /// handlers.
    Emoji {
@@ -316,6 +318,7 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
       Job::RefreshHidden => patches().reconcile_hidden(),
+      Job::RepaintElements => patches().repaint_elements(),
       Job::Block {
          contribution,
          place,

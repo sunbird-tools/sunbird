@@ -11,7 +11,6 @@ use std::{
    },
    ptr,
    slice,
-   str,
    sync::{
       Mutex,
       OnceLock,
@@ -27,7 +26,7 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_runtime::gateway::{
    SendAction,
-   observe_send,
+   observe_frame,
 };
 use phoenix_sigs::{
    Found,
@@ -49,8 +48,6 @@ use crate::{
    },
    located::LazyIndex,
 };
-
-const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 #[repr(C)]
 struct RawWsMessage {
@@ -403,26 +400,19 @@ unsafe extern "C" fn start_send_detour(
             || msg.payload.ptr.is_null()
             || msg.payload.len == 0
             || msg.payload.len > msg.payload.cap
-            || msg.payload.len > MAX_FRAME_LEN
          {
             return;
          }
          // SAFETY: msg.payload is a valid host String for msg.payload.len bytes.
          let bytes = unsafe { slice::from_raw_parts(msg.payload.ptr, msg.payload.len) };
-         let Ok(text) = str::from_utf8(bytes) else {
-            return;
-         };
-         if !text.trim_start().starts_with('{') {
-            return;
-         }
-         match observe_send(text) {
-            SendAction::Pass => {},
-            SendAction::Drop => {
+         match observe_frame(bytes) {
+            None | Some(SendAction::Pass) => {},
+            Some(SendAction::Drop) => {
                // SAFETY: msg.payload is owned by start_send and will not be forwarded.
                unsafe { free_host_vec(&mut msg.payload, installed) };
                dropped = true;
             },
-            SendAction::Replace(new_json) => {
+            Some(SendAction::Replace(new_json)) => {
                // SAFETY: msg.payload is an owned host String.
                unsafe { replace_host_string(&mut msg.payload, new_json.as_bytes(), installed) };
             },

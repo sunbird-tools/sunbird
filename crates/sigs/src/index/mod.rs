@@ -499,6 +499,13 @@ impl<'img> Index<'img> {
          .ok_or_else(|| format!("{start:#x} starts no function"))
    }
 
+   /// The function a pointer enters at `addr`, from there to the end of what
+   /// holds it, for an entry the index did not split off.
+   #[must_use]
+   pub fn entered_at(&self, addr: usize) -> Option<Func<'_>> {
+      self.function(addr).map(|func| Func { start: addr, ..func })
+   }
+
    /// The functions holding `sites`, each once.
    pub fn funcs(&self, sites: impl IntoIterator<Item = usize>) -> Funcs<'_> {
       let mut list = sites

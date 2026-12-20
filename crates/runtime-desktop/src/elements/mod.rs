@@ -102,7 +102,10 @@ use std::{
       self,
       AssertUnwindSafe,
    },
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
    ptr::NonNull,
    rc::Rc,
    sync::{
@@ -125,6 +128,7 @@ use phoenix_hook::{
    Inline,
    image::Image,
 };
+use phoenix_runtime::LookError;
 use phoenix_sigs::{
    index::Isa,
    locate::{
@@ -135,6 +139,7 @@ use phoenix_sigs::{
       },
       elements_target,
       gpui_layout::GpuiLayout,
+      lottie::LottieTint,
       paint::Paints,
       svg::SvgLayout,
    },
@@ -142,6 +147,7 @@ use phoenix_sigs::{
 use phoenix_themes::{
    Color,
    ThemeMode,
+   ThemeSpec,
    elements::{
       Elements,
       Face,
@@ -169,6 +175,8 @@ struct Found {
    paints: Paints,
    nodes:  NodeLayout,
    svg:    SvgLayout,
+   /// Off where Lottie icons keep their own colors.
+   lottie: Option<LottieTint>,
    names:  path::Names,
 }
 
@@ -205,20 +213,51 @@ static LIGHTING: AtomicBool = AtomicBool::new(false);
 static LIT_CHANGED: AtomicBool = AtomicBool::new(false);
 static PUBLISHED: Mutex<Published> = Mutex::new(Published {
    read:     None,
+   theme:    None,
+   file:     String::new(),
+   home:     None,
+   layers:   Vec::new(),
    elements: None,
    fonts:    Vec::new(),
    new:      false,
 });
 
-/// The newest rules `apply` was given, and the font files they bring.
+/// The newest rules `apply` was given, the plugins' layers over them, and the font files they
+/// bring.
 struct Published {
    /// As read, problems and all, though it holds no rule.
    read:     Option<Arc<Elements>>,
+   /// The theme's rules, when it has any, from `file` in the themes folder under `home`.
+   theme:    Option<Arc<Elements>>,
+   file:     String,
+   home:     Option<PathBuf>,
+   /// Each plugin's rules by its look's id, in the order they came.
+   layers:   Vec<(u64, Arc<Elements>)>,
+   /// The theme's rules, then each layer's.
    elements: Option<Arc<Elements>>,
    /// Empty until the files are read.
    fonts:    Fonts,
    /// Not yet taken by a flush.
    new:      bool,
+}
+
+impl Published {
+   fn font_files(&self) -> FontFiles {
+      let faces = self.elements.iter().flat_map(|elements| &elements.faces);
+      FontFiles {
+         faces: faces.filter(|face| matches!(face.src, Src::Url(_))).cloned().collect(),
+         file:  self.file.clone(),
+         home:  self.home.clone(),
+      }
+   }
+}
+
+/// The `url()` faces of the rules published, and where their files are.
+#[derive(PartialEq, Eq)]
+struct FontFiles {
+   faces: Vec<Face>,
+   file:  String,
+   home:  Option<PathBuf>,
 }
 
 /// Each `url()` of the faces whose file was read, with the families in it.
@@ -365,11 +404,23 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          paints: crate::located::ELEMENT_PAINTS.get(ix)?,
          nodes: crate::located::ELEMENT_NODES.get(ix)?,
          svg: crate::located::ELEMENT_SVG.get(ix)?,
+         lottie: crate::located::ELEMENT_LOTTIE
+            .get(ix)
+            .inspect_err(|err| {
+               // arm64 never recolors them, so only x86-64 counts a miss.
+               if cfg!(target_arch = "x86_64") {
+                  log::warn!("element rules: Lottie icons keep their colors: {err}");
+               } else {
+                  log::info!("element rules: Lottie icons keep their colors: {err}");
+               }
+            })
+            .ok(),
          names: path::Names::new(layout.names, image),
       })
    })();
    let found = found.and_then(|found| {
-      let outside = found.targets().into_iter().find(|&target| !image.is_code(target));
+      let outside =
+         found.targets().into_iter().find(|&target| target != 0 && !image.is_code(target));
       outside.map_or(Ok(found), |target| Err(format!("{target:#x} is not in Discord's code")))
    });
    match found {
@@ -387,8 +438,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 }
 
 impl Found {
-   /// Where each of [`hooks`] goes.
-   const fn targets(&self) -> [usize; 7] {
+   /// Where each of [`hooks`] goes, 0 for none.
+   fn targets(&self) -> [usize; 8] {
       [
          self.layout.div_layout,
          self.nodes.request,
@@ -397,13 +448,14 @@ impl Found {
          self.paints.image,
          self.paints.svg,
          self.paints.quad,
+         self.lottie.map_or(0, |lottie| lottie.paint),
       ]
    }
 }
 
 /// Every hook, in the order of [`Found::targets`], and whether `sheet` needs
 /// it.
-fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
+fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 8] {
    let ending = |target| sheet.is_some_and(|sheet| sheet.index.any_ending_in(target));
    let [glyph, picture, svg, quad] = &paint::HOOKS;
    let lens = lensing();
@@ -416,6 +468,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       (picture, ending(Target::Image) || lens),
       (svg, ending(Target::Icon)),
       (quad, ending(Target::Box) || lens),
+      (&paint::LOTTIE, ending(Target::Icon)),
    ]
 }
 
@@ -428,7 +481,7 @@ fn sync(sheet: Option<&Sheet>) {
    };
    let mut changed = Vec::new();
    for ((hook, wanted), target) in hooks(sheet).into_iter().zip(found.targets()) {
-      match hook.set(target, wanted) {
+      match hook.set(target, wanted && target != 0) {
          Ok(false) => {},
          Ok(true) => {
             let way = if wanted { "in" } else { "out" };
@@ -489,48 +542,103 @@ fn guard(what: &str, work: impl FnOnce()) {
 }
 
 /// Publishes `elements`, the rules of the active theme `file`, for the next
-/// flush, and reports what reading them left out, rules or none. Their font
-/// files are read on a thread of their own, since `apply` runs under the
-/// theme's lock, and published when they are.
+/// flush, and reports what reading them left out, rules or none.
 pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) {
+   publish(|published| {
+      // A layer's font files are found from here even when no theme has rules.
+      let moved = published.file != file || published.home.as_deref() != home;
+      file.clone_into(&mut published.file);
+      published.home = home.map(Path::to_owned);
+      if published.read.as_ref() == elements {
+         return moved;
+      }
+      published.read = elements.cloned();
+      for problem in elements.iter().flat_map(|elements| &elements.problems) {
+         let from = if problem.text == 0 { file } else { "quick CSS" };
+         log::warn!("element rules: {from}: {problem}");
+      }
+      published.theme = elements.filter(|elements| !elements.is_empty()).cloned();
+      true
+   });
+}
+
+/// Lays the element rules of a plugin's `css` over the theme's until [`drop_layer`] with the
+/// same `id`. A layer reads only its own variables.
+pub fn add_layer(id: u64, css: &str) -> Result<(), LookError> {
+   if FOUND.get().is_none() {
+      return Err(LookError::NotOnThisPlatform);
+   }
+   let off = OFF.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   if let Some(why) = off {
+      return Err(LookError::Failed(format!("element rules are off: {why}")));
+   }
+   let elements = Arc::new(ThemeSpec::parse_css(css).elements());
+   for problem in &elements.problems {
+      log::warn!("element rules: a plugin's CSS: {problem}");
+   }
+   if elements.is_empty() {
+      return Err(LookError::Failed("the CSS holds no element rules".to_owned()));
+   }
+   let published = publish(|published| {
+      published.layers.retain(|(known, _)| *known != id);
+      published.layers.push((id, elements));
+      true
+   });
+   if published {
+      crate::mana_theme::request_apply();
+   }
+   Ok(())
+}
+
+pub fn drop_layer(id: u64) {
+   let published = publish(|published| {
+      let before = published.layers.len();
+      published.layers.retain(|(known, _)| *known != id);
+      published.layers.len() != before
+   });
+   if published {
+      crate::mana_theme::request_apply();
+   }
+}
+
+/// Publishes the theme's rules followed by each layer's for the next flush, after `change`
+/// says it changed them: whether the rules in all changed. Their font files are read on a
+/// thread of their own, since `apply` runs under the theme's lock, and published when they are.
+fn publish(change: impl FnOnce(&mut Published) -> bool) -> bool {
    let mut published = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
-   if published.read.as_ref() == elements {
-      return;
+   let before = published.font_files();
+   if !change(&mut published) {
+      return false;
    }
-   published.read = elements.cloned();
-   for problem in elements.iter().flat_map(|elements| &elements.problems) {
-      let from = if problem.text == 0 { file } else { "quick CSS" };
-      log::warn!("element rules: {from}: {problem}");
+   let elements = published.layers.iter().fold(published.theme.clone(), |all, (_, layer)| {
+      Some(all.map_or_else(|| Arc::clone(layer), |all| Arc::new(all.followed_by(layer))))
+   });
+   let parts = published.theme.iter().chain(published.layers.iter().map(|(_, layer)| layer));
+   let wanted = parts.map(|part| part.dark.rules.len() + part.light.rules.len()).sum::<usize>();
+   let kept = elements.as_ref().map_or(0, |all| all.dark.rules.len() + all.light.rules.len());
+   if kept < wanted {
+      log::warn!("element rules: {} of plugins' rules are past a sheet's limit", wanted - kept);
    }
-   let elements = elements.filter(|elements| !elements.is_empty());
-   if published.elements.as_ref() == elements {
-      return;
+   let changed = published.elements != elements;
+   published.elements = elements;
+   let files = published.font_files();
+   if !changed && files == before {
+      return false;
    }
-   published.elements = elements.cloned();
-   published.fonts = Vec::new();
    published.new = true;
+   // A layer that brings no font file keeps those already read.
+   if files == before {
+      return true;
+   }
+   published.fonts = Vec::new();
    drop(published);
-   let Some(elements) = elements.filter(|elements| {
-      elements
-         .faces
-         .iter()
-         .any(|face| matches!(face.src, Src::Url(_)))
-   }) else {
-      return;
-   };
-   let (elements, file, home) = (
-      Arc::clone(elements),
-      file.to_owned(),
-      home.map(Path::to_owned),
-   );
+   if files.faces.is_empty() {
+      return true;
+   }
    let read = move || {
-      let fonts = fonts(&elements.faces, &file, home.as_deref());
+      let fonts = fonts(&files.faces, &files.file, files.home.as_deref());
       let mut published = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
-      if published
-         .elements
-         .as_ref()
-         .is_some_and(|now| Arc::ptr_eq(now, &elements))
-      {
+      if published.font_files() == files {
          published.fonts = fonts;
          published.new = true;
          drop(published);
@@ -546,6 +654,7 @@ pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) 
    {
       log::warn!("element rules: no thread to read a theme's fonts: {err}");
    }
+   true
 }
 
 /// Reads the font files of `faces`, those inside the themes folder. None is
@@ -964,6 +1073,10 @@ mod tests {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) = None;
       *PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner) = Published {
          read:     None,
+         theme:    None,
+         file:     String::new(),
+         home:     None,
+         layers:   Vec::new(),
          elements: None,
          fonts:    Vec::new(),
          new:      true,
@@ -992,6 +1105,68 @@ mod tests {
       assert!(flush(ThemeMode::Light));
       assert!(sheet(|_| true).is_none());
       assert!(!flush(ThemeMode::Dark), "a mode switch without rules draws nothing");
+      reset();
+   }
+
+   /// A plugin's layer follows whatever theme shows, and goes with its id alone.
+   #[test]
+   fn layers_follow_the_theme_and_go_by_id() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset();
+      assert!(super::add_layer(1, "#a { gap: 1px; }").is_err(), "no element rules in tests");
+      let layer = |id, css| {
+         let elements = Arc::new(ThemeSpec::parse_css(css).elements());
+         super::publish(|published| {
+            published.layers.push((id, elements));
+            true
+         });
+      };
+      let rules = || sheet(|_| true).map(|sheet| sheet.rules.len());
+      layer(1, "#mute-button svg { color: #a855f7; }");
+      layer(2, "#b { gap: 1px; }");
+      assert!(flush(ThemeMode::Dark));
+      assert_eq!(rules(), Some(3), "an svg color derives an icon rule");
+      let theme = Arc::new(ThemeSpec::parse_css("#t { gap: 1px; }").elements());
+      apply(Some(&theme), "t", None);
+      assert!(flush(ThemeMode::Dark));
+      assert_eq!(rules(), Some(4));
+      super::drop_layer(1);
+      super::drop_layer(9);
+      assert!(flush(ThemeMode::Dark));
+      assert_eq!(rules(), Some(2), "the theme's and layer 2's");
+      apply(None, "t", None);
+      super::drop_layer(2);
+      assert!(flush(ThemeMode::Dark));
+      assert!(sheet(|_| true).is_none());
+      reset();
+   }
+
+   /// Where a layer's font files are is known with no theme rules at all.
+   #[test]
+   fn a_layer_finds_its_font_files_with_no_theme() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset();
+      apply(None, "", Some(std::path::Path::new("home")));
+      let home = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner).home.clone();
+      assert_eq!(home.as_deref(), Some(std::path::Path::new("home")));
+      reset();
+   }
+
+   /// A layer bringing no font file keeps the theme's fonts already read.
+   #[test]
+   fn a_layer_keeps_the_fonts_read() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset();
+      let css = "@font-face { font-family: \"gg sans\"; src: url(\"fonts/g.ttf\"); }\n#t { }";
+      apply(Some(&Arc::new(ThemeSpec::parse_css(css).elements())), "t", None);
+      let read = vec![("fonts/g.ttf".to_owned(), vec!["G".to_owned()])];
+      PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner).fonts.clone_from(&read);
+      let elements = Arc::new(ThemeSpec::parse_css("#b { gap: 1px; }").elements());
+      assert!(super::publish(|published| {
+         published.layers.push((1, elements));
+         true
+      }));
+      assert_eq!(PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner).fonts, read);
       reset();
    }
 

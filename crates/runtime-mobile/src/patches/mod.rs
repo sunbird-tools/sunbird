@@ -13,6 +13,7 @@
 mod aids;
 pub mod double_tap;
 pub mod banners;
+pub mod element_rules;
 pub mod colors;
 pub mod commands;
 mod emoji;
@@ -459,6 +460,12 @@ struct Patches {
    late:           Vec<Op>,
    /// Message text color plugins asked for, by message id.
    tints:          HashMap<String, i64>,
+   /// The element rules plugins added, by their look's id.
+   element_rules:  Vec<(u64, Vec<element_rules::Rule>)>,
+   /// What those rules paint on Phoenix's nodes.
+   painted:        HashMap<i32, element_rules::Paint>,
+   /// The level each motion slot painted backgrounds read is held at.
+   painted_slots:  HashMap<i32, f32>,
    /// Phoenix's author and content text nodes: their message and props as
    /// Phoenix set them.
    texts:          HashMap<i32, (String, Props)>,

@@ -1,14 +1,22 @@
 //! `libdiscord_gateway`'s `SocketSink`, whose `start_send` takes every frame
 //! the gateway sends, and the `WsMessage` streams split from the same socket.
+//!
+//! Desktop finds the sink where the gateway adopts its early socket. Android
+//! has no such socket, and boxes the sink where its connect future fails or
+//! succeeds.
 
-use phoenix_hook::arm64::Insn;
+#[cfg(desktop_locators)] use phoenix_hook::arm64::Insn;
 
+#[cfg(desktop_locators)]
+use crate::{
+   index::Native,
+   locate::entry_hookable,
+};
 use crate::{
    Found,
    index::{
       Func,
       Index,
-      Native,
       Op,
       Step,
       Value,
@@ -17,28 +25,37 @@ use crate::{
          Val,
       },
    },
-   locate::{
-      entry_hookable,
-      regs_of,
-   },
+   locate::regs_of,
    one,
 };
 
 const ADOPT_ANCHOR: &[u8] = b"gateway connect adopted the early socket";
 const START_SEND_PANIC: &[u8] = b"assertion failed: this.state.is_none()";
+/// Android's connect future, the one function with both, loads the sink's
+/// vtable.
+const CONNECT_FAILED: &[u8] = b"gateway connect failed";
+const GATEWAY_IO: &str = "wasm-app-platform/src/gateway_io.rs";
+#[cfg(desktop_locators)]
 const DISPATCH_OBSERVER_PANIC: &[u8] = b"dispatch observer panicked";
 const START_SEND_SLOT: usize = 32;
+#[cfg(desktop_locators)]
 const POLL_NEXT_SLOT: usize = 24;
 /// `RwLock<Vec<_>>` puts the `Vec`'s capacity, pointer and length after its
 /// lock word.
+#[cfg(desktop_locators)]
 const OBSERVERS_PTR: isize = 0x10;
+#[cfg(desktop_locators)]
 const OBSERVERS_LEN: isize = 0x18;
+#[cfg(desktop_locators)]
 const REGISTER_HEAD: usize = 24;
+#[cfg(desktop_locators)]
 const VTABLE_REACH: usize = 16;
 /// Each observer type registers through its own generic wrapper, 28 on 2498.
+#[cfg(desktop_locators)]
 const MIN_OBSERVERS: usize = 10;
 /// `DispatchObserver::on_dispatch`'s vtable slot, after `drop_in_place`,
 /// size, align and the event filter.
+#[cfg(desktop_locators)]
 pub const ON_DISPATCH_SLOT: usize = 0x20;
 
 /// `WsMessage::Text(String)`'s tag in `libdiscord_gateway::transport`.
@@ -49,10 +66,14 @@ pub struct GatewaySend {
    pub start_send_slots: Vec<usize>,
    pub start_send_fn:    usize,
    pub ok_tag:           u64,
+   /// The import slots `start_send` calls through before it returns, one of
+   /// them the `free` it releases a sent frame's text with.
+   pub imports:          Vec<usize>,
 }
 
 /// A `dyn Stream` of `WsMessage`s the gateway reads, with every vtable slot
 /// holding its `poll_next`.
+#[cfg(desktop_locators)]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GatewayStream {
    pub poll_next: usize,
@@ -60,6 +81,7 @@ pub struct GatewayStream {
 }
 
 /// The read halves Discord splits from a gateway socket, one per connect path.
+#[cfg(desktop_locators)]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GatewayRecv {
    pub streams: Vec<GatewayStream>,
@@ -67,6 +89,7 @@ pub struct GatewayRecv {
 
 /// `libdiscord`'s `RwLock<Vec<Arc<dyn DispatchObserver>>>` registration,
 /// taking the client, the observer's `ArcInner` and its vtable.
+#[cfg(desktop_locators)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct DispatchObservers {
    pub register: usize,
@@ -79,6 +102,7 @@ pub struct DispatchObservers {
 /// The list is the one the fan-out after each gateway reducer reads. Linux
 /// inlines that fan-out into the dispatcher, so the registration is the one
 /// hook every OS has.
+#[cfg(desktop_locators)]
 pub fn dispatch_observers(ix: &Index<'_>) -> Found<DispatchObservers> {
    // The batch-end and local-state-event panics go on with " at a " and
    // " on a ".
@@ -167,6 +191,7 @@ pub fn dispatch_observers(ix: &Index<'_>) -> Found<DispatchObservers> {
 
 /// How many distinct addresses `func`'s callers load into its third argument
 /// just before calling it.
+#[cfg(desktop_locators)]
 fn vtables_passed(ix: &Index<'_>, func: &Func<'_>) -> usize {
    let Some(vtable_arg) = ix.isa.arg(2) else {
       return 0;
@@ -195,6 +220,7 @@ fn vtables_passed(ix: &Index<'_>, func: &Func<'_>) -> usize {
 
 /// The lock word of each `RwLock<Vec<_>>` whose pointer and length `steps`
 /// load back to back after touching the lock.
+#[cfg(desktop_locators)]
 fn list_locks(steps: &[Step]) -> Vec<isize> {
    steps
       .windows(2)
@@ -246,15 +272,30 @@ pub fn send(ix: &Index<'_>) -> Found<GatewaySend> {
    start_send_slots.push(vtable + START_SEND_SLOT);
    start_send_slots.sort_unstable();
    start_send_slots.dedup();
+   let steps = ix.entered_at(start_send_fn).map(|func| func.steps()).unwrap_or_default();
+   let mut imports = steps
+      .iter()
+      .take_while(|step| step.op != Op::Ret)
+      .filter_map(|step| {
+         match step.op {
+            Op::Call(stub) => phoenix_hook::arm64::plt_slot(ix.image, stub),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   imports.sort_unstable();
+   imports.dedup();
    Ok(GatewaySend {
       start_send_slots,
       start_send_fn,
       ok_tag,
+      imports,
    })
 }
 
 /// Each function boxing the `SocketSink` loads its stream's vtable next,
 /// after the sink's own (an arm64 `adrp` loads only a page).
+#[cfg(desktop_locators)]
 pub fn recv(ix: &Index<'_>) -> Found<GatewayRecv> {
    let (sink, ..) = sink(ix)?;
    let mut polls = ix
@@ -306,7 +347,11 @@ fn sink(ix: &Index<'_>) -> Found<(usize, usize, u64)> {
    if ix.image.pointer_width != 8 {
       return Err("not a 64-bit image".to_owned());
    }
-   let anchor = one("gateway adopt anchor", &ix.text(ADOPT_ANCHOR))?;
+   let adopts = ix.text(ADOPT_ANCHOR);
+   if adopts.is_empty() {
+      return android_sink(ix);
+   }
+   let anchor = one("gateway adopt anchor", &adopts)?;
    let opens = ix.loaders(anchor..anchor + 1);
    if opens.is_empty() {
       return Err("gateway adopt anchor is never loaded".to_owned());
@@ -335,6 +380,41 @@ fn sink(ix: &Index<'_>) -> Found<(usize, usize, u64)> {
    matches.sort_unstable();
    matches.dedup_by_key(|&mut (_, start_send, _)| start_send);
    one("SocketSink vtable", &matches)
+}
+
+/// Android's sink, whose handle is a boxed `u32` with no drop glue: the
+/// vtable its connect future loads whose `start_send` stores `Ok(())`.
+fn android_sink(ix: &Index<'_>) -> Found<(usize, usize, u64)> {
+   let word = |at: usize| ix.image.read_usize(at);
+   let is_sink = |vtable: usize| {
+      let [drop_fn, size, align] = [word(vtable)?, word(vtable + 8)?, word(vtable + 16)?];
+      let methods = (3..7).map(|slot| word(vtable + slot * 8)).collect::<Option<Vec<_>>>()?;
+      ((drop_fn == 0 || ix.image.is_function(drop_fn))
+         && (1..=0x2000).contains(&size)
+         && align.is_power_of_two()
+         && methods.iter().all(|&method| ix.image.is_function(method)))
+      .then_some(())
+   };
+   let connects = ix.source(GATEWAY_IO).and(&ix.literal(CONNECT_FAILED));
+   if connects.is_empty() {
+      return Err("no gateway connect future".to_owned());
+   }
+   let mut found = connects
+      .iter()
+      .flat_map(Func::steps)
+      .filter_map(|step| {
+         let Op::Addr { target: vtable, .. } = step.op else {
+            return None;
+         };
+         is_sink(vtable)?;
+         let start_send = word(vtable + START_SEND_SLOT)?;
+         // A vtable is all that points at it, so the index may not split it off.
+         Some((vtable, start_send, ok_tag(ix, &ix.entered_at(start_send)?.steps())?))
+      })
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   one("Android SocketSink vtable", &found)
 }
 
 /// The `Ok(())` niche tag, `u64::MAX - 1` or `u64::MAX`, that `start_send`
@@ -403,6 +483,7 @@ fn start_send(ix: &Index<'_>, vtable: usize) -> Option<usize> {
 
 /// `poll_next` of a `dyn Stream` vtable: `poll_next`, `size_hint`. Windows'
 /// default `size_hint` is a leaf with no `.pdata` entry.
+#[cfg(desktop_locators)]
 fn poll_next(ix: &Index<'_>, vtable: usize) -> Option<usize> {
    let [drop_fn, _, _, poll, size_hint] = vtable_words::<5>(ix, vtable)?;
    (ix.image.is_function(drop_fn) && ix.image.is_function(poll) && ix.image.is_code(size_hint))

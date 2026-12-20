@@ -459,6 +459,20 @@ struct FrameOp {
    op: u32,
 }
 
+/// The longest text frame the send hooks read.
+pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
+
+/// [`observe_send`] on a text frame's bytes as the gateway's sink holds them,
+/// `None` for bytes that are no JSON object.
+#[must_use]
+pub fn observe_frame(bytes: &[u8]) -> Option<SendAction> {
+   if bytes.len() > MAX_FRAME_LEN {
+      return None;
+   }
+   let text = std::str::from_utf8(bytes).ok()?;
+   text.trim_start().starts_with('{').then(|| observe_send(text))
+}
+
 /// Runs the JS send hooks for the frame's opcode, then the wasm ones on what
 /// they left.
 #[must_use]

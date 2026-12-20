@@ -19,6 +19,7 @@ members  = [
   "double-click-voice-channel",
   "emoji-spam",
   "example",
+  "fake-deafen",
   "favorite-anything",
   "fix-embeds",
   "font-changer",

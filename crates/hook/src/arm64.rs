@@ -727,6 +727,37 @@ pub fn thunk_target(image: &Image<'_>, target: usize) -> Option<usize> {
    (matches!(rd, 16 | 17) && added == rd && rn == rd && branch == rd).then(|| page + imm)
 }
 
+/// The import slot the ELF PLT stub at `stub` jumps through: `adrp x16, P;
+/// ldr x17, [x16, #lo]; add x16, x16, #lo; br x17`.
+#[must_use]
+pub fn plt_slot(image: &Image<'_>, stub: usize) -> Option<usize> {
+   let word = |at: usize| Some(u32::from_le_bytes(image.read(at, 4)?.try_into().ok()?));
+   let Insn::Adrp { rd: 16, page } = decode(word(stub)?, stub) else {
+      return None;
+   };
+   let Insn::Load {
+      rt: 17,
+      rn: 16,
+      offset,
+      size: 8,
+   } = decode(word(stub + 4)?, stub + 4)
+   else {
+      return None;
+   };
+   let Insn::AddImm {
+      rd: 16,
+      rn: 16,
+      imm,
+   } = decode(word(stub + 8)?, stub + 8)
+   else {
+      return None;
+   };
+   let Insn::Br { rn: 17 } = decode(word(stub + 12)?, stub + 12) else {
+      return None;
+   };
+   (imm == offset).then_some(page + offset)
+}
+
 fn build_ref_index(image: &Image<'_>, base: usize, max_end: usize) -> Option<Vec<u64>> {
    let veneer = |target: usize| veneer_target(image, target);
    let veneer: &(dyn Fn(usize) -> Option<usize> + Sync) = &veneer;

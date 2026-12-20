@@ -828,7 +828,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          methods: &["gateway_send"],
          items:   quote! {
             /// A frame the client is about to send, with an opcode
-            /// `gateway_send::intercept` hooked. `d` is its `d` as JSON. Desktop only.
+            /// `gateway_send::intercept` hooked. `d` is its `d` as JSON. Desktop and Android arm64.
             fn gateway_send(
                _tag: Tag,
                _op: u32,

@@ -23,6 +23,7 @@ use phoenix_ui_mobile::{
    encode,
    get_prop,
    mirror::Created,
+   motion::retarget,
    prop,
    set_prop,
 };
@@ -46,6 +47,7 @@ use crate::{
       SlotKind,
       aids,
       colors,
+      element_rules::paint_props,
       held::overlay,
       patches,
       profile::{
@@ -283,6 +285,7 @@ impl Patches {
       }
 
       let hidden_ops = self.reconcile_hidden();
+      let painted_ops = self.repaint_elements();
       let slot_parents = self
          .slots
          .iter()
@@ -292,6 +295,7 @@ impl Patches {
          && extra_deletes.is_empty()
          && extra.is_empty()
          && hidden_ops.is_empty()
+         && painted_ops.is_empty()
          && patch_ops.is_empty()
          && list_updates.is_empty()
          && !restored
@@ -330,6 +334,7 @@ impl Patches {
          });
       }
       out.extend(hidden_ops);
+      out.extend(painted_ops);
       out.extend(extra);
       for pager in splice.left {
          out.extend(self.leave_tab(pager, None));
@@ -559,6 +564,14 @@ impl Patches {
          && ops.iter().any(|op| {
             matches!(op, Op::Create { id, .. } | Op::Update { id, .. } if self.tint_of(*id).is_some())
          });
+      let paints = !self.painted.is_empty()
+         && ops.iter().any(|op| {
+            match op {
+               Op::Create { id, .. } | Op::Update { id, .. } => self.paint_of(*id).is_some(),
+               Op::Motion { .. } => !self.painted_slots.is_empty(),
+               _ => false,
+            }
+         });
       let updates_list_on = !self.patched_lists.is_empty()
          && ops.iter().any(|op| {
             matches!(op, Op::Create { id, props, .. } | Op::Update { id, props }
@@ -580,6 +593,7 @@ impl Patches {
          || updates_list_on
          || rewrites_children
          || recolors
+         || paints
          || tabbed
          || switches_expressions
    }
@@ -588,7 +602,14 @@ impl Patches {
       clippy::too_many_lines,
       reason = "one arm per kind of op the rewriter changes, read top to bottom"
    )]
-   fn splice(&self, op: Op, splice: &mut Splice, out: &mut Vec<Op>) {
+   fn splice(&self, mut op: Op, splice: &mut Splice, out: &mut Vec<Op>) {
+      // Painted first, so every rewrite below keeps it.
+      if let Op::Create { id, props, .. } | Op::Update { id, props } = &mut op
+         && let Some(paint) = self.paint_of(*id)
+      {
+         let paint = paint_props(props, paint);
+         overlay(props, &paint);
+      }
       match op {
          Op::Create {
             id,
@@ -676,6 +697,13 @@ impl Patches {
          {
             overlay(&mut props, &held);
             out.push(Op::Update { id, props });
+         },
+         Op::Motion { words }
+            if let Some(moved) = (!self.painted_slots.is_empty())
+               .then(|| retarget(&words, |slot| self.painted_slots.get(&slot).copied()))
+               .flatten() =>
+         {
+            out.push(Op::Motion { words: moved });
          },
          Op::Create { id, kind, props } if let Some(color) = self.tint_of(id) => {
             out.push(Op::Create {

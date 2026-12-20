@@ -37,6 +37,7 @@ use phoenix_runtime::{
       self,
       RequestAction,
    },
+   gateway::SendAction,
    wasm::commands,
 };
 use serde::{
@@ -1970,6 +1971,45 @@ impl App {
    #[must_use]
    pub fn joins_voice(&self, channel: Channel) -> bool {
       phoenix_runtime::wasm_voice_join(channel.0)
+   }
+
+   /// The `self_mute` and `self_deaf` that leave in the Voice State Update the client sends
+   /// for `channel` once its own mute and deafen are `mute` and `deaf`, after every send hook,
+   /// `None` when one dropped it.
+   #[must_use]
+   pub fn sends_voice_state(
+      &self,
+      channel: Channel,
+      mute: bool,
+      deaf: bool,
+   ) -> Option<(bool, bool)> {
+      #[derive(Serialize, Deserialize)]
+      struct State {
+         channel_id: Option<String>,
+         self_mute:  bool,
+         self_deaf:  bool,
+      }
+      #[derive(Serialize, Deserialize)]
+      struct Frame {
+         op: u32,
+         d:  State,
+      }
+      let frame = Frame {
+         op: 4,
+         d:  State {
+            channel_id: Some(channel.0.to_string()),
+            self_mute:  mute,
+            self_deaf:  deaf,
+         },
+      };
+      let frame = serde_json::to_string(&frame).expect("a frame serializes");
+      let sent = match phoenix_runtime::gateway::observe_send(&frame) {
+         SendAction::Pass => frame,
+         SendAction::Drop => return None,
+         SendAction::Replace(sent) => sent,
+      };
+      let sent = serde_json::from_str::<Frame>(&sent).expect("hooks leave a voice state");
+      Some((sent.d.self_mute, sent.d.self_deaf))
    }
 
    /// The panel the plugin draws above the account's own, when it draws one.

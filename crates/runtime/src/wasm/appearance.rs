@@ -85,6 +85,10 @@ impl appearance::Host for Guest {
       self.look(&crate::Look::ThemeCss(css))
    }
 
+   fn add_element_rules(&mut self, css: String) -> Result<Resource<Look>, appearance::LookError> {
+      self.look(&crate::Look::ElementRules(css))
+   }
+
    fn open_themes_folder(&mut self) -> Result<(), appearance::LookError> {
       Ok(platform()?.open_themes_folder()?)
    }

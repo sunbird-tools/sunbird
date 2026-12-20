@@ -31,6 +31,17 @@ fn composer_text(props: &Props) -> Option<&str> {
    }
 }
 
+/// What element rules paint over on a node of `kind`: an image's tint, a Rive
+/// icon's bindings, a view's background and the worklet that may animate it.
+const fn painted(kind: Option<&ViewKind>) -> &'static [Prop] {
+   const ICON: [Prop; 2] = [Prop::TINT, Prop::named("bindings")];
+   const VIEW: [Prop; 2] = [Prop::named("background"), Prop::named("worklet")];
+   match kind {
+      Some(ViewKind::Image | ViewKind::Rive) => &ICON,
+      _ => &VIEW,
+   }
+}
+
 /// Rust's view tree as its batches describe it: who holds whom, and the
 /// accessibility id each node carries.
 #[derive(Default)]
@@ -45,6 +56,9 @@ pub struct Mirror {
    /// Every prop of each node, kept only when `capture` is on (the debug
    /// shell, or tests).
    props:        HashMap<i32, Props>,
+   /// The props plugins' element rules paint over, kept always so they can be
+   /// given back.
+   paints:       HashMap<i32, Props>,
    sheets:       HashSet<i32>,
    navigators:   Vec<i32>,
    stack_header: Option<Props>,
@@ -112,6 +126,14 @@ impl Mirror {
       if capture {
          self.props.insert(id, props.clone());
       }
+      let paints = props
+         .iter()
+         .filter(|(key, _)| painted(Some(kind)).contains(key))
+         .cloned()
+         .collect::<Props>();
+      if !paints.is_empty() {
+         self.paints.insert(id, paints);
+      }
       let is_list = get_prop(props, FIRST).is_some();
       if let Some(Value::I32(first)) = get_prop(props, FIRST) {
          self.firsts.insert(id, *first);
@@ -147,6 +169,10 @@ impl Mirror {
          for (key, value) in props {
             set_prop(stored, *key, Some(value.clone()));
          }
+      }
+      let keys = painted(self.kinds.get(&id));
+      for (key, value) in props.iter().filter(|(key, _)| keys.contains(key)) {
+         set_prop(self.paints.entry(id).or_default(), *key, Some(value.clone()));
       }
       if let Some(Value::I32(first)) = get_prop(props, FIRST) {
          self.firsts.insert(id, *first);
@@ -197,6 +223,7 @@ impl Mirror {
       self.kinds.remove(&id);
       self.uris.remove(&id);
       self.props.remove(&id);
+      self.paints.remove(&id);
       self.sheets.remove(&id);
       self.navigators.retain(|nav| *nav != id);
       self.firsts.remove(&id);
@@ -280,6 +307,12 @@ impl Mirror {
    #[must_use]
    pub fn props(&self, id: i32) -> Option<&Props> {
       self.props.get(&id)
+   }
+
+   /// The props of `id` element rules paint over, as Rust last set them.
+   #[must_use]
+   pub fn paints(&self, id: i32) -> Option<&Props> {
+      self.paints.get(&id)
    }
 
    /// Every live node whose accessibility id equals `aid`.
@@ -559,6 +592,9 @@ mod tests {
       assert_eq!(mirror.uri(1), None);
       assert_eq!(mirror.uri(2), Some("a"));
       assert_eq!(mirror.props(2), None);
+      let tint = vec![(Prop::TINT, Value::I64(1))];
+      mirror.apply(&[Op::Update { id: 2, props: tint.clone() }], false);
+      assert_eq!(mirror.paints(2), Some(&tint), "painted props are kept without capture");
       mirror.apply(
          &[Op::Update {
             id:    2,

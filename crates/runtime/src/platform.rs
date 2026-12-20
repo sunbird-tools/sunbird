@@ -913,6 +913,8 @@ pub struct ThemeInfo {
 pub enum Look {
    ThemeFile(String),
    ThemeCss(String),
+   /// Element rules laid over the theme's, which they leave showing.
+   ElementRules(String),
    Fonts { main: String, mono: String },
 }
 
