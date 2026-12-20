@@ -10,7 +10,10 @@ use sunbird::plugin::{
    },
    discord_write::intercept_responses,
    entities::Body,
-   json::Value as Json,
+   json::{
+      Kind as JsonKind,
+      Value as Json,
+   },
    settings::{
       Kind,
       Spec,
@@ -34,6 +37,7 @@ use sunbird::plugin::{
       Stack,
       Text,
       TextStyle,
+      UiError,
       copy,
       open_page,
       toast,
@@ -42,8 +46,8 @@ use sunbird::plugin::{
 use sunbird_sdk::Api;
 
 /// The colors the editor starts with.
-const DEFAULT_PRIMARY: u32 = 0x5865_F2;
-const DEFAULT_ACCENT: u32 = 0xEB45_9E;
+const DEFAULT_PRIMARY: u32 = 0x58_65_F2;
+const DEFAULT_ACCENT: u32 = 0xEB_45_9E;
 const STORED_PRIMARY: &str = "primary";
 const STORED_ACCENT: &str = "accent";
 
@@ -52,25 +56,20 @@ const TAG_ACCENT: u32 = 2;
 const TAG_COPY: u32 = 3;
 
 thread_local! {
-   static INTERCEPTORS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
+   static INTERCEPTOR: RefCell<Option<Interceptor>> = const { RefCell::new(None) };
    /// The colors page, which closes when dropped.
    static PAGE: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    /// The colors typed into that page.
    static DRAFT: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-fn switch(key: &str, default: bool) -> bool {
-   match get(key) {
-      Value::Switch(on) => on,
-      _ => default,
-   }
-}
-
 fn colour(text: &str) -> Option<u32> {
-   let text = text.trim().trim_start_matches('#');
-   u32::from_str_radix(text, 16)
-      .ok()
-      .filter(|colour| *colour <= 0xFF_FFFF)
+   let text = text.trim();
+   let hex = text.strip_prefix('#').unwrap_or(text);
+   if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+      return None;
+   }
+   u32::from_str_radix(hex, 16).ok()
 }
 
 fn stored(key: &str, fallback: u32) -> u32 {
@@ -79,37 +78,36 @@ fn stored(key: &str, fallback: u32) -> u32 {
       .unwrap_or(fallback)
 }
 
-fn chosen() -> (u32, u32) {
-   (
-      stored(STORED_PRIMARY, DEFAULT_PRIMARY),
-      stored(STORED_ACCENT, DEFAULT_ACCENT),
-   )
-}
-
 /// `[#primary,#accent]` as invisible text, which a bio can hold.
 fn encode(primary: u32, accent: u32) -> String {
    let message = format!("[#{primary:06x},#{accent:06x}]");
    let hidden: String = message
       .chars()
-      .filter(|ch| ('\u{20}'..='\u{7f}').contains(ch))
-      .filter_map(|ch| char::from_u32(ch as u32 + 0xE0000))
+      .filter_map(|ch| char::from_u32(u32::from(ch) + 0xE0000))
       .collect();
    format!(" {hidden}")
 }
 
 /// The colors in the invisible text `bio` holds, if it has any.
 fn decode(bio: &str) -> Option<[u32; 2]> {
-   let mut ascii = String::new();
-   for ch in bio.chars() {
-      let code = ch as u32;
-      if (0xE0000..=0xE007F).contains(&code) {
-         ascii.push(char::from_u32(code - 0xE0000)?);
+   let ascii: String = bio
+      .chars()
+      .filter_map(|ch| u32::from(ch).checked_sub(0xE0000))
+      .filter(|code| *code <= 0x7F)
+      .filter_map(char::from_u32)
+      .collect();
+   // Existing bios may omit leading zeros. The editor always writes six digits.
+   let hex = |value: &str| {
+      if !(1..=6).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+         return None;
       }
-   }
-   let start = ascii.find("[#")? + 2;
-   let (primary, rest) = ascii[start..].split_once(',')?;
-   let accent = rest.strip_prefix('#')?.split_once(']')?.0;
-   Some([colour(primary)?, colour(accent)?])
+      u32::from_str_radix(value, 16).ok()
+   };
+   ascii.split("[#").skip(1).find_map(|pair| {
+      let (pair, _) = pair.split_once(']')?;
+      let (primary, accent) = pair.split_once(",#")?;
+      Some([hex(primary)?, hex(accent)?])
+   })
 }
 
 fn define_settings() {
@@ -132,94 +130,86 @@ fn define_settings() {
    ]);
 }
 
-fn stack(gap: Space, align: Align) -> Stack {
-   Stack {
-      gap,
-      align,
-      wrap: false,
+fn open_editor() -> Result<(), UiError> {
+   let primary = format!("{:06x}", stored(STORED_PRIMARY, DEFAULT_PRIMARY));
+   let accent = format!("{:06x}", stored(STORED_ACCENT, DEFAULT_ACCENT));
+   let root = Node::create(
+      0,
+      &Component::Column(Stack {
+         gap:   Space::Md,
+         align: Align::Stretch,
+         wrap:  false,
+      }),
+   )?;
+   for (tag, title, initial, default) in [
+      (TAG_PRIMARY, "Primary color", &primary, DEFAULT_PRIMARY),
+      (TAG_ACCENT, "Accent color", &accent, DEFAULT_ACCENT),
+   ] {
+      let label = Node::create(
+         0,
+         &Component::Text(Text {
+            value: title.to_owned(),
+            style: TextStyle::Label,
+            color: None,
+         }),
+      )?;
+      let input = Node::create(
+         tag,
+         &Component::Input(Input {
+            initial:     initial.clone(),
+            placeholder: format!("{default:06x}"),
+            style:       InputStyle::Plain,
+            multiline:   false,
+         }),
+      )?;
+      root.insert(&label, None);
+      root.insert(&input, None);
    }
-}
-
-fn text_node(value: &str, style: TextStyle, tag: u32) -> Result<Node, String> {
-   Node::create(
-      tag,
-      &Component::Text(Text {
-         value: value.to_owned(),
-         style,
-         color: None,
-      }),
-   )
-   .map_err(|err| err.name().to_owned())
-}
-
-fn input_node(tag: u32, initial: String, placeholder: &str) -> Result<Node, String> {
-   Node::create(
-      tag,
-      &Component::Input(Input {
-         initial,
-         placeholder: placeholder.to_owned(),
-         style: InputStyle::Plain,
-         multiline: false,
-      }),
-   )
-   .map_err(|err| err.name().to_owned())
-}
-
-fn button_node(label: &str, style: ButtonStyle, tag: u32) -> Result<Node, String> {
-   Node::create(
-      tag,
+   let copy = Node::create(
+      TAG_COPY,
       &Component::Button(Button {
-         label: label.to_owned(),
-         icon: None,
-         style,
-         active: false,
+         label:    "Copy 3y3".to_owned(),
+         icon:     None,
+         style:    ButtonStyle::Primary,
+         active:   false,
          disabled: false,
       }),
-   )
-   .map_err(|err| err.name().to_owned())
-}
-
-/// Opens the page with the two color inputs and the Copy button.
-fn open_editor() -> Result<(), String> {
-   let (primary, accent) = chosen();
-   let (primary, accent) = (format!("{primary:06x}"), format!("{accent:06x}"));
-   DRAFT.set(Some((primary.clone(), accent.clone())));
-   let root = Node::create(0, &Component::Column(stack(Space::Md, Align::Stretch)))
-      .map_err(|err| err.name().to_owned())?;
-   root.insert(&text_node("Primary color", TextStyle::Label, 10)?, None);
-   root.insert(&input_node(TAG_PRIMARY, primary, "5865f2")?, None);
-   root.insert(&text_node("Accent color", TextStyle::Label, 11)?, None);
-   root.insert(&input_node(TAG_ACCENT, accent, "eb459e")?, None);
-   root.insert(
-      &button_node("Copy 3y3", ButtonStyle::Primary, TAG_COPY)?,
-      None,
-   );
-   let page = open_page("FakeProfileThemes colors", &root).map_err(|err| err.name().to_owned())?;
-   PAGE.with_borrow_mut(|held| *held = Some(page));
+   )?;
+   root.insert(&copy, None);
+   let page = open_page("FakeProfileThemes colors", &root)?;
+   DRAFT.set(Some((primary, accent)));
+   PAGE.set(Some(page));
    Ok(())
 }
 
-fn draft() -> Option<(String, String)> {
-   DRAFT.with_borrow(Clone::clone)
-}
-
 fn entered() -> Option<(u32, u32)> {
-   let (primary, accent) = draft()?;
-   Some((colour(&primary)?, colour(&accent)?))
+   DRAFT.with_borrow(|draft| {
+      let (primary, accent) = draft.as_ref()?;
+      Some((colour(primary)?, colour(accent)?))
+   })
 }
 
-fn bio_from(json: &Json, key: &str) -> Option<String> {
-   json
-      .get(key)
-      .and_then(|profile| profile.get("bio"))
-      .and_then(|bio| bio.text())
-      .filter(|bio| !bio.is_empty())
+fn theme(profile: &Json) -> Option<[u32; 2]> {
+   decode(&profile.get("bio")?.text()?)
+}
+
+fn apply(profile: &Json, colors: [u32; 2], prefer_nitro: bool) -> bool {
+   if prefer_nitro
+      && profile
+         .get("theme_colors")
+         .is_some_and(|value| !value.items().is_empty())
+   {
+      return false;
+   }
+   let [primary, accent] = colors;
+   profile.set("theme_colors", &format!("[{primary},{accent}]"))
 }
 
 struct FakeProfileThemes;
 
 #[sunbird_sdk::plugin(
    grants: [discord_write],
+   platform: ["android", "desktop"],
    description: "Shows custom profile theme colors encoded in invisible 3y3 text in a bio",
    version: "1.0.0",
    author: "michei69",
@@ -227,12 +217,10 @@ struct FakeProfileThemes;
 impl Plugin for FakeProfileThemes {
    async fn init() -> Result<(), String> {
       define_settings();
-      INTERCEPTORS.with_borrow_mut(|held| {
-         held.push(intercept_responses(0, &Route {
-            method:   Some(Method::Get),
-            endpoint: Api::Profile.into(),
-         }));
-      });
+      INTERCEPTOR.set(Some(intercept_responses(0, &Route {
+         method:   Some(Method::Get),
+         endpoint: Api::Profile.into(),
+      })));
       Ok(())
    }
 
@@ -246,27 +234,30 @@ impl Plugin for FakeProfileThemes {
          return None;
       }
       let json = body.json()?;
-      let existing = ["user_profile", "guild_member_profile"].iter().any(|key| {
-         json
-            .get(key)
-            .and_then(|profile| profile.get("theme_colors"))
-            .is_some_and(|colors| !colors.items().is_empty())
-      });
-      if switch("nitroFirst", true) && existing {
-         return None;
-      }
-      let [primary, accent] = ["guild_member_profile", "user_profile", "user"]
-         .iter()
-         .find_map(|key| decode(&bio_from(&json, key)?))?;
-      let colors = format!("[{primary},{accent}]");
+      let prefer_nitro = !matches!(get("nitroFirst"), Value::Switch(false));
+      let user = json
+         .get("user_profile")
+         .filter(|p| p.kind() == JsonKind::Object);
+      let global = user
+         .as_ref()
+         .and_then(theme)
+         .or_else(|| theme(&json.get("user")?));
       let mut changed = false;
-      for key in ["user_profile", "guild_member_profile"] {
-         if let Some(profile) = json.get(key) {
-            changed |= profile.set("theme_colors", &colors);
+      if let Some(colors) = global {
+         if let Some(profile) = &user {
+            changed = apply(profile, colors, prefer_nitro);
+         } else {
+            let [primary, accent] = colors;
+            changed = json.set(
+               "user_profile",
+               &format!("{{\"theme_colors\":[{primary},{accent}]}}"),
+            );
          }
       }
-      if json.get("user_profile").is_none() {
-         changed |= json.set("user_profile", &format!("{{\"theme_colors\":{colors}}}"));
+      if let Some(guild) = json.get("guild_member_profile")
+         && let Some(colors) = theme(&guild).or(global.filter(|_| changed))
+      {
+         changed |= apply(&guild, colors, prefer_nitro);
       }
       // Phoenix only draws theme colors for a Nitro profile, so a profile
       // wearing fake ones is presented as one. The badges and the account's
@@ -287,7 +278,7 @@ impl Plugin for FakeProfileThemes {
       if key == "set"
          && let Err(err) = open_editor()
       {
-         toast(&format!("Could not open the colors page: {err}"));
+         toast(&format!("Could not open the colors page: {}", err.name()));
       }
    }
 

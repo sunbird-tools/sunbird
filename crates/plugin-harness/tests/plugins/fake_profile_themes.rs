@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use plugin_harness::{
    App,
    Read,
@@ -11,12 +9,10 @@ use serde::{
    Serialize,
 };
 
-/// The invisible text a bio holds for `primary` and `accent`.
-fn bio(primary: u32, accent: u32) -> String {
-   let message = format!("[#{primary:06x},#{accent:06x}]");
+fn hidden(message: &str) -> String {
    let hidden = message
       .chars()
-      .filter_map(|ch| char::from_u32(ch as u32 + 0xE0000))
+      .filter_map(|ch| char::from_u32(u32::from(ch) + 0xE0000))
       .collect::<String>();
    format!(" {hidden}")
 }
@@ -31,7 +27,7 @@ struct Profile {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Viewed {
-   #[serde(default, skip_serializing_if = "Option::is_none")]
+   #[serde(default)]
    user_profile:         Option<Profile>,
    #[serde(default, skip_serializing_if = "Option::is_none")]
    guild_member_profile: Option<Profile>,
@@ -58,7 +54,7 @@ fn read(app: &App, user: User, answer: &Viewed) -> Viewed {
 
 scenario!(reads_colors_from_a_bio, |app| {
    let user = app.user();
-   let got = read(app, user, &profile(&bio(0x11_22_33, 0x44_55_66)));
+   let got = read(app, user, &profile(&hidden("[#112233,#445566]")));
 
    assert_eq!(
       got.user_profile.unwrap().theme_colors,
@@ -69,7 +65,7 @@ scenario!(reads_colors_from_a_bio, |app| {
 
 scenario!(keeps_nitro_colors_until_switched_off, |app| {
    let user = app.user();
-   let mut answer = profile(&bio(0x11_22_33, 0x44_55_66));
+   let mut answer = profile(&hidden("[#112233,#445566]"));
    answer.user_profile.as_mut().unwrap().theme_colors = Some(vec![1, 2]);
    answer.premium_type = Some(2);
 
@@ -86,7 +82,7 @@ scenario!(keeps_nitro_colors_until_switched_off, |app| {
 
 scenario!(falls_back_to_the_user_bio, |app| {
    let user = app.user();
-   let mut answer = profile(&bio(0x11_22_33, 0x44_55_66));
+   let mut answer = profile(&hidden("[#112233,#445566]"));
    answer.guild_member_profile = Some(Profile {
       bio:          Some("plain text".to_owned()),
       theme_colors: None,
@@ -112,8 +108,7 @@ scenario!(leaves_plain_bios_alone, |app| {
 });
 
 scenario!(copies_the_colors_from_its_page, |app| {
-   phoenix_runtime::press("fake-profile-themes", "set");
-   app.elapse(Duration::ZERO);
+   app.setting("set").press();
    let page = app.page();
    assert_eq!(page.title(), "FakeProfileThemes colors");
    assert_eq!(page.buttons(), ["Copy 3y3"]);
@@ -122,6 +117,64 @@ scenario!(copies_the_colors_from_its_page, |app| {
    page.type_text(1, "445566");
    page.press(0);
 
-   assert_eq!(app.copied(), [bio(0x11_22_33, 0x44_55_66)]);
+   assert_eq!(app.copied(), [hidden("[#112233,#445566]")]);
    assert_eq!(app.toasts(), ["Copied 3y3 colors"]);
+});
+
+scenario!(separates_guild_colors_and_keeps_real_ones, |app| {
+   let user = app.user();
+   let mut answer = profile(&hidden("[#112233,#445566]"));
+   answer.guild_member_profile = Some(Profile {
+      bio:          Some(hidden("[#abc,#fed]")),
+      theme_colors: None,
+   });
+   let got = read(app, user, &answer);
+   assert_eq!(
+      got.user_profile.unwrap().theme_colors,
+      Some(vec![0x11_22_33, 0x44_55_66])
+   );
+   assert_eq!(
+      got.guild_member_profile.unwrap().theme_colors,
+      Some(vec![0xABC, 0xFED])
+   );
+   answer.guild_member_profile.as_mut().unwrap().theme_colors = Some(vec![1, 2]);
+   let got = read(app, user, &answer);
+   assert_eq!(
+      got.user_profile.unwrap().theme_colors,
+      Some(vec![0x11_22_33, 0x44_55_66])
+   );
+   assert_eq!(
+      got.guild_member_profile.unwrap().theme_colors,
+      Some(vec![1, 2])
+   );
+});
+
+scenario!(
+   skips_invalid_tags_and_accepts_an_explicitly_null_profile,
+   |app| {
+      let user = app.user();
+      let mut answer = Viewed {
+         user: Some(Profile {
+            bio: Some(hidden("[##1,#2][#0000001,#abc]")),
+            ..Profile::default()
+         }),
+         ..Viewed::default()
+      };
+      assert!(read(app, user, &answer).user_profile.is_none());
+      answer.user.as_mut().unwrap().bio = Some(hidden("[#bad[#123456,#abc]"));
+      assert_eq!(
+         read(app, user, &answer).user_profile.unwrap().theme_colors,
+         Some(vec![0x12_34_56, 0xABC])
+      );
+   }
+);
+
+scenario!(rejects_invalid_editor_colors_without_copying, |app| {
+   app.setting("set").press();
+   let page = app.page();
+   for bad in ["abc", "##123456", "+12345", "0000000"] {
+      page.type_text(0, bad);
+      page.press(0);
+      assert!(app.copied().is_empty());
+   }
 });
