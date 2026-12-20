@@ -22,8 +22,6 @@ const MINUTE_MS: u32 = 60_000;
 static EXTRA_MS: AtomicU32 = AtomicU32::new(0);
 static HOOKED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(windows)] pub use self::windows::install;
-
 pub fn ready() -> bool {
    HOOKED.load(Ordering::Acquire)
 }
@@ -54,7 +52,7 @@ const fn reported(now: u32, last: u32, extra: u32) -> u32 {
 }
 
 #[cfg(windows)]
-mod windows {
+pub mod windows {
    use std::{
       ffi::c_void,
       ptr::{
@@ -116,7 +114,6 @@ mod windows {
       match unsafe { Inline::attach_into(target, detour, &ORIGINAL) } {
          Ok(_) => {
             HOOKED.store(true, Ordering::Release);
-            log::info!("idle timeout: hooked GetLastInputInfo");
          },
          Err(err) => log::warn!("idle timeout: {err}, Discord keeps its own"),
       }
@@ -140,7 +137,11 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
-   use super::*;
+   use super::{
+      MINUTE_MS,
+      delay,
+      reported,
+   };
 
    #[test]
    fn never_beats_the_longest_finite_timeout() {

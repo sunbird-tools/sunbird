@@ -149,7 +149,11 @@ impl Tweak {
 
 #[cfg(test)]
 mod tests {
-   use super::*;
+   use super::{
+      MobileTweak,
+      Tweak,
+      UiRefusal,
+   };
 
    #[test]
    fn idle_timeout_is_windows_only_and_cannot_shorten_the_default() {

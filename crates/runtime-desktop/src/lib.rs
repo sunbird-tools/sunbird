@@ -634,7 +634,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
    #[cfg(windows)]
-   feature("idle_timeout", idle_timeout::install);
+   feature("idle_timeout", idle_timeout::windows::install);
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
