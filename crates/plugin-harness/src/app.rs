@@ -31,6 +31,7 @@ use phoenix_runtime::{
    PageSpec,
    PluginState,
    Rendered,
+   SoundSource,
    Tweak,
    arguments::Input,
    discord::{
@@ -1677,6 +1678,17 @@ impl App {
       let mut tweaks = RECORDER.tweaks();
       tweaks.sort_by_key(|tweak| format!("{tweak:?}"));
       tweaks
+   }
+
+   /// The active replacement for a bundled desktop sound.
+   #[must_use]
+   pub fn sound(&self, name: &str) -> Option<SoundSource> {
+      RECORDER.sound(name)
+   }
+
+   /// Scripts the next sound picker result. Unscripted picks cancel.
+   pub fn pick_sound(&self, result: Result<bool, phoenix_runtime::UiRefusal>) {
+      RECORDER.pick_sound(result);
    }
 
    /// The parts of Discord the plugin keeps hidden, by the client's name

@@ -539,9 +539,11 @@ pub mod linux {
       use super::{
          CStr,
          Dispatcher,
+         MODIFIERS,
          Mutex,
          MutexGuard,
          OnceLock,
+         Ordering,
          PoisonError,
          c_int,
          c_void,
@@ -784,6 +786,7 @@ pub mod linux {
          const FOCUS_IN: u8 = 9;
          const FOCUS_OUT: u8 = 10;
          const GENERIC: u8 = 35;
+         const XI_DEVICE_WORDS: u32 = 12;
          const LEFT: u32 = 1;
          const NOTIFY_POINTER: u8 = 5;
 
@@ -807,6 +810,14 @@ pub mod linux {
                let Ok(ty @ BUTTON_PRESS..=FOCUS_OUT) = u8::try_from(ty) else {
                   return;
                };
+               if ty <= MOTION {
+                  // XI2 device events have a longer tail than crossing events.
+                  // XCB inserts full_sequence before it, shifting mods.effective to 76.
+                  if read_u32(4) < XI_DEVICE_WORDS {
+                     return;
+                  }
+                  MODIFIERS.store(read_u32(76), Ordering::Relaxed);
+               }
                let x = i16::try_from(read_u32(44).cast_signed() >> 16).map_or(0.0, f32::from);
                let y = i16::try_from(read_u32(48).cast_signed() >> 16).map_or(0.0, f32::from);
                let detail = if matches!(ty, FOCUS_IN | FOCUS_OUT) {
@@ -842,6 +853,29 @@ pub mod linux {
             },
             _ => {},
          }
+      }
+   }
+
+   #[test]
+   fn xi2_pointer_events_update_modifiers_only_with_a_complete_device_event() {
+      let mut event = [0_u8; 84];
+      event[0] = 35;
+      event[16..20].copy_from_slice(&1_u32.to_ne_bytes());
+      for (kind, words, mask, expected) in [
+         (4_u16, 12_u32, CONTROL, (true, false)),
+         (6, 11, 0, (true, false)),
+         (6, 12, CONTROL | SHIFT, (true, true)),
+         (5, 12, SHIFT, (false, true)),
+         (4, 12, 0, (false, false)),
+         (5, 12, 0, (false, false)),
+      ] {
+         event[4..8].copy_from_slice(&words.to_ne_bytes());
+         event[8..10].copy_from_slice(&kind.to_ne_bytes());
+         event[76..80].copy_from_slice(&mask.to_ne_bytes());
+         // SAFETY: the buffer holds the 36-byte XCB header and up to 12 more words.
+         unsafe { input::x11_event(event.as_ptr()) };
+         let held = tap_modifiers();
+         assert_eq!((held.ctrl, held.shift), expected);
       }
    }
 }

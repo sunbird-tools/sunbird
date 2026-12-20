@@ -64,6 +64,7 @@ use crate::{
    ProgressSpec,
    Setting,
    ShortcutSpec,
+   SoundSource,
    Tweak,
    UiRefusal,
    discord::{
@@ -111,6 +112,7 @@ use crate::{
             native,
             rewrite,
             settings,
+            sounds,
             storage,
             stores,
             tweaks,
@@ -2344,6 +2346,34 @@ impl tweaks::Host for Guest {
    }
 }
 
+impl sounds::Host for Guest {
+   fn names(&mut self) -> Result<Vec<String>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      platform.sounds().map_err(refusal)
+   }
+
+   fn silence(&mut self, name: String) -> Result<Resource<Held>, ui::UiError> {
+      self.replace_sound(&name, SoundSource::Silence)
+   }
+
+   fn use_imported(&mut self, name: String) -> Result<Resource<Held>, ui::UiError> {
+      self.replace_sound(&name, SoundSource::Imported)
+   }
+}
+
+impl<T: Send> sounds::HostWithStore<T> for HasSelf<Guest> {
+   async fn import_file(accessor: &Accessor<T, Self>, name: String) -> Result<bool, ui::UiError> {
+      let plugin = owner(accessor);
+      let owner = plugin.name.clone();
+      off_thread(&plugin, move || {
+         let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+         platform.import_sound(&owner, &name).map_err(refusal)
+      })
+      .await
+      .unwrap_or(Err(ui::UiError::Failed))
+   }
+}
+
 impl tweaks::HostHeld for Guest {
    fn drop(&mut self, held: Resource<Held>) -> wasmtime::Result<()> {
       self.table.delete(held)?;
@@ -2431,6 +2461,18 @@ impl Guest {
             Err(err) => log::warn!("[{}] shortcut {key}: {err:?}", self.plugin.name),
          }
       }
+   }
+
+   fn replace_sound(
+      &mut self,
+      name: &str,
+      source: SoundSource,
+   ) -> Result<Resource<Held>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let holding = platform
+         .replace_sound(&self.plugin.name, name, source)
+         .map_err(refusal)?;
+      self.held(holding)
    }
 
    fn held(&mut self, holding: Holding) -> Result<Resource<Held>, ui::UiError> {

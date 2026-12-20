@@ -129,6 +129,7 @@ pub use platform::{
    RowLook,
    SelectEntry,
    ShortcutSpec,
+   SoundSource,
    SliderMark,
    Space,
    TapModifiers,

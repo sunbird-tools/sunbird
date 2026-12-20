@@ -320,6 +320,14 @@ impl FromStr for Tweak {
    }
 }
 
+/// What plays in place of one of Discord's bundled sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundSource {
+   Silence,
+   /// The file imported for the sound.
+   Imported,
+}
+
 /// Where a wasm plugin's decorator draws, and what an item's id names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decoration {
@@ -1448,6 +1456,28 @@ pub trait Platform: Sync {
    }
 
    fn let_go(&self, _holding: Holding) {}
+
+   /// Discord's bundled sounds, like `message1`.
+   fn sounds(&self) -> Result<Vec<String>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Plays `source` in place of sound `name` for plugin `plugin`, until
+   /// [`Self::let_go`].
+   fn replace_sound(
+      &self,
+      _plugin: &str,
+      _name: &str,
+      _source: SoundSource,
+   ) -> Result<Holding, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Asks plugin `plugin`'s user for a sound file and keeps it for sound
+   /// `name`. Blocks.
+   fn import_sound(&self, _plugin: &str, _name: &str) -> Result<bool, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
 
    /// Turns double taps on messages on or off. On, each reaches [`crate::wasm_double_tap`].
    fn double_taps(&self, _on: bool) -> Result<(), UiRefusal> {

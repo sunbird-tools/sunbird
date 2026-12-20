@@ -17,6 +17,7 @@ world base {
    import ui;
    import tweaks;
    import appearance;
+   import sounds;
    import commands;
    import regex;
    import json;

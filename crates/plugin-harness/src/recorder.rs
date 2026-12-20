@@ -46,6 +46,7 @@ use phoenix_runtime::{
    Platform,
    ShortcutSpec,
    ThemeInfo,
+   SoundSource,
    Tweak,
    UiRefusal,
    VoiceAction,
@@ -116,6 +117,9 @@ struct State {
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
    looks:    Vec<(u64, Look)>,
+   sounds:   Vec<(u64, String, SoundSource)>,
+   imported: Vec<String>,
+   file:     Option<Result<bool, UiRefusal>>,
    /// The tweaks the plugins hold.
    tweaks:   Vec<(u64, Tweak)>,
    /// The parts of Discord the plugins keep hidden, by the host's id.
@@ -269,6 +273,9 @@ impl Recorder {
             composed: Vec::new(),
             banners:  Vec::new(),
             looks:    Vec::new(),
+            sounds:   Vec::new(),
+            imported: Vec::new(),
+            file:     None,
             tweaks:   Vec::new(),
             hidden:   Vec::new(),
             web:      Vec::new(),
@@ -406,6 +413,16 @@ impl Recorder {
 
    pub fn fetched(&self) -> Vec<String> {
       self.with(|state| state.fetched.clone())
+   }
+
+   pub fn pick_sound(&self, result: Result<bool, UiRefusal>) {
+      self.with(|state| state.file = Some(result));
+   }
+
+   pub fn sound(&self, name: &str) -> Option<SoundSource> {
+      self.with(|state| {
+         state.sounds.iter().rev().find(|(_, sound, _)| sound == name).map(|(_, _, source)| *source)
+      })
    }
 
    pub fn tweaks(&self) -> Vec<Tweak> {
@@ -842,7 +859,10 @@ impl Platform for Recorder {
       self.with(|state| {
          match holding {
             Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
-            Holding::Tweak(held) => state.tweaks.retain(|(id, _)| *id != held),
+            Holding::Tweak(held) => {
+               state.tweaks.retain(|(id, _)| *id != held);
+               state.sounds.retain(|(id, _, _)| *id != held);
+            },
             Holding::Hidden(held) => state.hidden.retain(|(id, _)| *id != held),
          }
       });
@@ -1084,6 +1104,41 @@ impl Platform for Recorder {
    fn show_tab(&self, tab: &WasmTab, user: u64, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
       record(format!("show_tab {tab:?} {user:?} {id:?} {page:?}"));
       Ok(())
+   }
+
+   fn sounds(&self) -> Result<Vec<String>, UiRefusal> {
+      self.asked("sounds".to_owned(), Host::desktop_ui)?;
+      Ok(vec!["message1".to_owned(), "call_ringing".to_owned()])
+   }
+
+   fn import_sound(&self, plugin: &str, name: &str) -> Result<bool, UiRefusal> {
+      self.asked(format!("import_sound {plugin:?} {name:?}"), Host::desktop_ui)?;
+      self.with(|state| {
+         let picked = state.file.take().unwrap_or(Ok(false))?;
+         if picked && !state.imported.iter().any(|sound| sound == name) {
+            state.imported.push(name.to_owned());
+         }
+         Ok(picked)
+      })
+   }
+
+   fn replace_sound(
+      &self,
+      plugin: &str,
+      name: &str,
+      source: SoundSource,
+   ) -> Result<Holding, UiRefusal> {
+      self.asked(format!("replace_sound {plugin:?} {name:?} {source:?}"), Host::desktop_ui)?;
+      let holding = self.with(|state| {
+         if source == SoundSource::Imported && !state.imported.iter().any(|sound| sound == name) {
+            return Err(UiRefusal::Failed);
+         }
+         let held = state.next();
+         state.sounds.push((held, name.to_owned(), source));
+         Ok(Holding::Tweak(held))
+      })?;
+      self.keep(format!("{holding:?}"));
+      Ok(holding)
    }
 
    fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {

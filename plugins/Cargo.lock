@@ -125,6 +125,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "custom-sounds"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "dearrow"
 version = "0.3.1"
 dependencies = [
