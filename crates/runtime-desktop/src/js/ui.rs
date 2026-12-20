@@ -27,7 +27,9 @@ use phoenix_runtime::{
    Align,
    ButtonStyle,
    ChoiceSpec,
+   HeldKeys,
    IconSpec,
+   MenuSide,
    MenuTarget,
    PageEvent,
    PageKind,
@@ -81,6 +83,7 @@ use crate::{
    context_menu::{
       self,
       ActionMeta,
+      RowPlace,
    },
    counts::Count,
    double_click,
@@ -168,6 +171,7 @@ pub struct DesktopAction<'js> {
    pub parent:   Option<u64>,
    /// Which context menu the row is in.
    pub kind:     MenuTarget,
+   pub place:    Option<RowPlace>,
 }
 
 impl DesktopAction<'_> {
@@ -180,6 +184,7 @@ impl DesktopAction<'_> {
          priority:    self.priority,
          has_visible: self.visible.is_some(),
          parent:      self.parent,
+         place:       self.place,
          owner:       context_menu::Owner::Js,
          kind:        self.kind,
       }
@@ -236,6 +241,10 @@ fn parse_rendered(
          side: Side::Start,
          header: false,
          markup: None,
+         edits: Vec::new(),
+         row: None,
+         bare: false,
+         gray: false,
       });
    }
    if let Some(obj) = value.as_object() {
@@ -276,6 +285,10 @@ fn parse_rendered(
          side: Side::Start,
          header: false,
          markup,
+         edits: Vec::new(),
+         row: None,
+         bare: false,
+         gray: false,
       });
    }
    None
@@ -918,7 +931,7 @@ fn build_menu_context<'js>(
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
       // Message rows are called with `build_message_context` instead.
-      MenuTarget::Message => ("message", "messageId"),
+      MenuTarget::Message | MenuTarget::MessageToolbar => ("message", "messageId"),
    };
    arg.set("target", kind)?;
    arg.set("id", id.to_string())?;
@@ -1038,6 +1051,10 @@ fn add_action<'js>(
    } else {
       options.get::<_, Option<Function<'js>>>("relabel")?
    };
+   let place = options
+      .get::<_, Option<Object<'js>>>("place")?
+      .map(|place| menu_place(ctx, &place))
+      .transpose()?;
    let children = options.get::<_, Option<Vec<Object<'js>>>>("children")?;
    let on_press = match (
       options.get::<_, Option<Function<'js>>>("onPress")?,
@@ -1067,10 +1084,11 @@ fn add_action<'js>(
             icon: checked_icon(ctx, plugin, child.get("icon")?)?,
             danger: child.get::<_, Option<bool>>("danger")?.unwrap_or(false),
             priority: i32::try_from(order).unwrap_or(i32::MAX),
-            visible: None,
+            visible: child.get::<_, Option<Function<'js>>>("visible")?,
             relabel: None,
             on_press: child.get("onPress")?,
             parent: Some(id),
+            place: None,
             kind,
          })
       })
@@ -1088,6 +1106,7 @@ fn add_action<'js>(
          relabel,
          on_press,
          parent: None,
+         place,
          kind,
       },
       children,
@@ -1106,6 +1125,18 @@ fn add_message_action<'js>(
 }
 
 /// Which menu a row asked for, as `target` names it.
+fn menu_place(ctx: &Ctx<'_>, place: &Object<'_>) -> rquickjs::Result<RowPlace> {
+   let side = match place.get::<_, String>("side")?.as_str() {
+      "before" => MenuSide::Before,
+      "after" => MenuSide::After,
+      "with" => MenuSide::With,
+      _ => return Err(Exception::throw_type(ctx, "place.side must be before, after or with")),
+   };
+   let row = place.get::<_, String>("row")?;
+   RowPlace::new(side, &row)
+      .ok_or_else(|| Exception::throw_type(ctx, &format!("no menu has a row named {row:?}")))
+}
+
 fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
    match name {
       "user" => Ok(MenuTarget::User),
@@ -2233,6 +2264,7 @@ fn add_profile_tab<'js>(
          relabel: None,
          on_press,
          parent: None,
+         place: None,
          kind: MenuTarget::Message,
       },
       Vec::new(),
@@ -2573,6 +2605,15 @@ fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<
             })?,
          )?;
       }
+   }
+   if crate::discord::rewrites_responses() {
+      let owner = plugin.to_owned();
+      object.set(
+         "freeListenAlong",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            hold_handle(&ctx, &owner, Hold::SpotifyPremium)
+         })?,
+      )?;
    }
    Ok(object)
 }
@@ -3129,7 +3170,7 @@ fn add_server_list_button<'js>(
             if let Some(label) = label
                && held(&ctx)
             {
-               server_list::set(Button { id, label });
+               server_list::set(Button { id, label, ghost: false });
             }
             Ok(())
          },
@@ -3144,7 +3185,7 @@ fn add_server_list_button<'js>(
       .borrow_mut()
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
-   server_list::set(Button { id, label });
+   server_list::set(Button { id, label, ghost: false });
    Ok(remove)
 }
 
@@ -3257,7 +3298,8 @@ pub fn run_shortcut(engine: &Engine, shortcut: &Shortcut) {
    });
 }
 
-/// `phoenix.ui.onEvent`. Desktop sends `rowDoubleTap`, on message rows.
+/// `phoenix.ui.onEvent`. Desktop sends `rowClick` and `rowDoubleTap`, on
+/// message rows.
 fn on_event<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -3269,26 +3311,97 @@ fn on_event<'js>(
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
       return noop_handle(ctx);
    };
-   if event != "rowDoubleTap" {
-      return noop_handle(ctx);
-   }
+   let single = match event {
+      "rowClick" => true,
+      "rowDoubleTap" => false,
+      _ => return noop_handle(ctx),
+   };
    let id = NEXT_TAP.fetch_add(1, Ordering::Relaxed);
-   let mut taps = registry.double_taps.borrow_mut();
-   taps.push((id, plugin.to_owned(), handler));
-   double_click::set_active(true);
-   drop(taps);
+   row_handlers(&registry, single)
+      .borrow_mut()
+      .push((id, plugin.to_owned(), handler));
+   refresh_row_clicks(&registry);
+   drop(registry);
    Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-         let mut taps = registry.double_taps.borrow_mut();
-         taps.retain(|(held, ..)| *held != id);
-         double_click::set_active(!taps.is_empty());
+         row_handlers(&registry, single)
+            .borrow_mut()
+            .retain(|(held, ..)| *held != id);
+         refresh_row_clicks(&registry);
       }
+   })
+}
+
+const fn row_handlers<'a, 'js>(
+   registry: &'a Desktop<'js>,
+   single: bool,
+) -> &'a RefCell<Vec<(u64, String, Function<'js>)>> {
+   if single {
+      &registry.row_clicks
+   } else {
+      &registry.double_taps
+   }
+}
+
+/// Listens on message rows while any `rowClick` or `rowDoubleTap` handler is
+/// registered.
+pub fn refresh_row_clicks(registry: &Desktop<'_>) {
+   double_click::set_active(
+      !registry.double_taps.borrow().is_empty(),
+      !registry.row_clicks.borrow().is_empty(),
+   );
+}
+
+/// The event for a click on `message_id`, with the `held` keys where the OS
+/// tells them.
+fn row_event<'js>(
+   ctx: &Ctx<'js>,
+   message_id: u64,
+   held: Option<HeldKeys>,
+) -> rquickjs::Result<Object<'js>> {
+   let ev = build_message_context(ctx, message_id, 0, true)?;
+   if let Some(held) = held {
+      let keys = Object::new(ctx.clone())?;
+      keys.set("backspace", held.backspace)?;
+      keys.set("shift", held.shift)?;
+      keys.set("ctrl", held.ctrl)?;
+      keys.set("alt", held.alt)?;
+      ev.set("held", keys)?;
+   }
+   Ok(ev)
+}
+
+/// Runs the `rowClick` handlers for a click on `message_id`. Whether one
+/// returned `true`, taking the click from Discord.
+pub fn row_click(engine: &Engine, message_id: u64, held: Option<HeldKeys>) -> bool {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return false;
+      };
+      let handlers = registry
+         .row_clicks
+         .borrow()
+         .iter()
+         .map(|(_, plugin, handler)| (plugin.clone(), handler.clone()))
+         .collect::<Vec<_>>();
+      drop(registry);
+      let mut taken = false;
+      for (plugin, handler) in handlers {
+         let Ok(ev) = row_event(&ctx, message_id, held) else {
+            return taken;
+         };
+         match handler.call::<_, Value<'_>>((ev,)).catch(&ctx) {
+            Ok(result) => taken |= result.as_bool() == Some(true),
+            Err(err) => log::error!("[{plugin}] onEvent rowClick: {err}"),
+         }
+      }
+      taken
    })
 }
 
 /// Runs the `rowDoubleTap` handlers for a double click on `message_id`, and
 /// returns the message menu item one pressed with `ev.press`.
-pub fn double_tap(engine: &Engine, message_id: u64) -> Option<String> {
+pub fn double_tap(engine: &Engine, message_id: u64, held: Option<HeldKeys>) -> Option<String> {
    engine.with(|ctx| {
       let handlers = ctx
          .userdata::<Desktop<'_>>()?
@@ -3299,7 +3412,7 @@ pub fn double_tap(engine: &Engine, message_id: u64) -> Option<String> {
          .collect::<Vec<_>>();
       let pressed = Rc::new(RefCell::new(None::<String>));
       for (plugin, handler) in handlers {
-         let ev = build_message_context(&ctx, message_id, 0, true).ok()?;
+         let ev = row_event(&ctx, message_id, held).ok()?;
          let into = Rc::clone(&pressed);
          let press = Function::new(ctx.clone(), move |action: String| {
             let item = action.strip_prefix("message.actions.").unwrap_or(&action);
@@ -3490,6 +3603,12 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          }
          phoenix_ui_desktop::open_url(&url)
             .map_err(|err| Exception::throw_message(&ctx, &err.to_string()))
+      })?,
+   )?;
+   ui.set(
+      "discordText",
+      Function::new(ctx.clone(), |key: String, english: String| {
+         crate::discord_text::texts(&[(key, english)]).pop()
       })?,
    )?;
    let notify_owner = plugin.to_owned();

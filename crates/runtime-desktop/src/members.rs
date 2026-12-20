@@ -85,9 +85,9 @@ impl Place {
          Self::Members => {
             #[cfg(any(x86_desktop, target_os = "macos"))]
             if redraw::has_target(Target::Members) {
-               redraw::invalidate_or_fallback(&[Target::Members, Target::Dms]);
+               redraw::invalidate_or_fallback(&[Target::Members, Target::Dms, Target::Profiles]);
             } else {
-               let _ = redraw::invalidate(&[Target::Dms]);
+               let _ = redraw::invalidate(&[Target::Dms, Target::Profiles]);
                crate::accessories::invalidate_discord_windows();
             }
             #[cfg(not(any(x86_desktop, target_os = "macos")))]
@@ -120,6 +120,10 @@ impl Place {
          | Decoration::MessageHeader
          | Decoration::MessageText
          | Decoration::ServerTooltip
+         | Decoration::MessageEdits
+         | Decoration::MessageRow
+         | Decoration::MessageToolbar
+         | Decoration::MessageMedia
          | Decoration::ProfileSection => None,
       }
    }
@@ -523,7 +527,7 @@ extern "C" fn capture_member(slot: usize, regs: &member_hook::Regs) {
 
 /// The callee of the call at `site`, before it is hooked: `call rel32`, or
 /// through a pointer slot in ELF builds.
-fn callee_at(image: &Image<'_>, site: usize) -> Option<usize> {
+pub fn callee_at(image: &Image<'_>, site: usize) -> Option<usize> {
    let code = image.read(site, 6).or_else(|| image.read(site, 5))?;
    phoenix_hook::x86::call_target(image, code, site).map(|(_, callee)| callee)
 }
@@ -877,7 +881,7 @@ unsafe extern "C" fn name_child_detour(
 
 /// Appends what the member decorations drew for `user_id` to `row`, `lead`
 /// pixels after the name.
-fn decorate(row: *mut c_void, user_id: u64, lead: f32) {
+pub fn decorate(row: *mut c_void, user_id: u64, lead: f32) {
    if user_id < MIN_SNOWFLAKE {
       return;
    }

@@ -92,6 +92,10 @@ const IO_PER_PLUGIN: usize = 8;
 /// How long an I/O thread waits for work before it exits.
 const IDLE: Duration = Duration::from_secs(30);
 
+/// Another step held a plugin's store past the wait, so the call never ran.
+#[derive(Debug)]
+pub struct Busy;
+
 pub(crate) struct Live {
    pub(crate) store:    Store<Guest>,
    pub(crate) instance: Arc<Exports>,
@@ -171,18 +175,24 @@ impl Session {
       self: &Arc<Self>,
       call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
    ) -> Option<R> {
-      let live = self.hold(Some(LOCK_WAIT))?;
-      self.run_held(live, call)
+      self.blocking_or_busy(true, call).ok().flatten()
    }
 
-   /// Like [`Self::blocking`], returning `None` immediately when the session
-   /// lock is held so UI threads never wait on plugins.
-   pub(crate) fn try_blocking<R>(
+   /// Like [`Self::blocking`], telling a store another step still holds apart
+   /// from one that is gone or trapped. Without `wait`, a held store is busy
+   /// at once, so UI threads never wait on plugins.
+   pub(crate) fn blocking_or_busy<R>(
       self: &Arc<Self>,
+      wait: bool,
       call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
-   ) -> Option<R> {
-      let live = self.try_hold()?;
-      self.run_held(live, call)
+   ) -> Result<Option<R>, Busy> {
+      let live = if wait {
+         self.hold(Some(LOCK_WAIT))
+      } else {
+         self.try_hold()
+      }
+      .ok_or(Busy)?;
+      Ok(self.run_held(live, call))
    }
 
    fn run_held<R>(
@@ -284,6 +294,7 @@ impl Session {
       let dead = (failed.is_some() || refused.is_some())
          .then(|| live.take())
          .flatten();
+      super::pages::flush(self);
       drop(live);
       drop(dead);
       if let Some(err) = failed {

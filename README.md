@@ -107,6 +107,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | Plugin | What it does |
 |---|---|
 | [`always-expand-roles`](plugins/always-expand-roles) | Always expands the role list in profile popouts (Desktop) |
+| [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
 | [`collapse-channels`](plugins/collapse-channels) | Collapses the channel list to the server rail and brings it back, from a header button or a shortcut |
 | [`ctrl-enter-send`](plugins/ctrl-enter-send) | Enter starts a new line and Ctrl+Enter sends (Desktop) |
 | [`desktop-themes`](plugins/desktop-themes) | Live `.theme.css` themes on Desktop Phoenix |
@@ -115,7 +116,9 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`game-activity-toggle`](plugins/game-activity-toggle) | Adds a game activity button next to Mute button (Desktop) |
 | [`gif-paste`](plugins/gif-paste) | Puts a GIF chosen in the picker into the message box instead of sending it (Desktop) |
 | [`hide-composer-buttons`](plugins/hide-composer-buttons) | Hides extra buttons in the message bar (Gift, Voice Message, etc.) |
+| [`horizontal-server-list`](plugins/horizontal-server-list) | Shows the server list in a row across the top or bottom of the window (Desktop) |
 | [`ignore-calls`](plugins/ignore-calls) | Silences incoming calls from people or DMs you pick, or every call (in a group call, one ignored person silences the ring for the whole call) |
+| [`image-zoom`](plugins/image-zoom) | Magnifies the picture under the pointer while you hold the left button on it in the media viewer, with the wheel changing zoom and Shift plus the wheel the lens size (Windows and Linux x86-64) |
 | [`no-accidental-calls`](plugins/no-accidental-calls) | Hides the call buttons at the top of a DM, so a stray tap can't ring someone |
 | [`no-ads`](plugins/no-ads) | Hides Nitro, Shop and Quests in the DM list and the Gift button in the message box |
 | [`no-animations`](plugins/no-animations) | Turns off various Discord animations (Desktop) |
@@ -225,7 +228,7 @@ phoenix.ui.addShortcut?.({
 
 ### Plugin files
 
-An installed plugin is one `.js` or `.wasm` file. Sunbird takes its name from the file name, or from the folder for entry files such as `index.js`. A JavaScript plugin's `// @` lines at the top give its description, version, author, and permissions; a WebAssembly plugin carries the same metadata inside. The example above has no TypeScript-only syntax, so it can be saved as `word-count.js` and installed from a file as written. Other header lines can start a plugin turned off (`// @enabled false`) or name the oldest Sunbird it needs (`// @min-sunbird ...`).
+An installed plugin is one `.js` or `.wasm` file. Sunbird takes its name from the file name, or from the folder for entry files such as `index.js`. A JavaScript plugin's `// @` lines at the top give its description, version, author, and permissions; a WebAssembly plugin carries the same metadata inside. The example above has no TypeScript-only syntax, so it can be saved as `word-count.js` and installed from a file as written. Other header lines can start a plugin turned off (`// @enabled false`) or name the oldest Sunbird it needs (`// @min-sunbird ...`). `// @min-discord 2026-12-09` names the oldest Discord build, by the UTC day its source was committed, which desktop reads from Discord's own release string whatever its version number looks like. On an older Discord the plugin stays unloaded and its updates wait; phones have no such day yet, so there it always loads.
 
 An optional `platform` limits which clients can enable a plugin. Use `mobile` (Android and iOS), `desktop` (Windows, Linux and macOS), or an OS name such as `android`, `ios`, `windows`, `linux` or `macos`. An OS can include a CPU family (`linux-x86` or `linux-arm`) or a specific architecture (`linux-x86_64`, `linux-arm64`, `android-armv7` or `android-i686`). `aarch64` is an alias for `arm64`. The architecture is the one the client process runs on.
 
@@ -271,7 +274,7 @@ A few notes from the type file are worth knowing before you start:
 
 ### Rust plugins
 
-The plugins in this repository are Rust crates in the [`plugins/`](plugins/) workspace, each compiled to a WebAssembly component against [`sunbird-sdk`](crates/sdk). The SDK is a plugin's one dependency: it re-exports the `wit-bindgen` bindings for the `sunbird:plugin` interface in [`wit/`](wit/), so a plugin's component imports exactly the grants it declares. A plugin is one `impl Plugin` behind `#[sunbird_sdk::plugin(..)]`. The attribute carries the manifest (`description`, `version`, `author`, and the optional `platform`, `enabled`, `warning`, `unlisted`, `restart` and `min_sunbird`) plus `grants`, `tags` (the enum its handlers receive) and `settings` (a `#[derive(Settings)]` struct that becomes the plugin's settings page). Only the handlers the `impl` defines are exported.
+The plugins in this repository are Rust crates in the [`plugins/`](plugins/) workspace, each compiled to a WebAssembly component against [`sunbird-sdk`](crates/sdk). The SDK is a plugin's one dependency: it re-exports the `wit-bindgen` bindings for the `sunbird:plugin` interface in [`wit/`](wit/), so a plugin's component imports exactly the grants it declares. A plugin is one `impl Plugin` behind `#[sunbird_sdk::plugin(..)]`. The attribute carries the manifest (`description`, `version`, `author`, and the optional `platform`, `enabled`, `warning`, `unlisted`, `restart`, `min_sunbird` and `min_discord`) plus `grants`, `tags` (the enum its handlers receive) and `settings` (a `#[derive(Settings)]` struct that becomes the plugin's settings page). Only the handlers the `impl` defines are exported.
 
 ```rust
 use std::cell::RefCell;

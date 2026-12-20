@@ -3,6 +3,7 @@
 //! plugins' SQL finds them.
 
 use std::{
+   collections::BTreeMap,
    iter,
    path::Path,
 };
@@ -31,11 +32,26 @@ use crate::{
 
 #[derive(Default)]
 struct Channel {
-   unread:   bool,
-   muted:    bool,
-   mentions: u32,
+   unread:     bool,
+   muted:      bool,
+   mentions:   u32,
+   kind:       u8,
+   recipients: Vec<u64>,
    /// The newest message's id.
-   last:     Option<u64>,
+   last:       Option<u64>,
+   cached:     Cached,
+}
+
+/// How the cache keeps a channel next to what Discord knows of it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Cached {
+   #[default]
+   Current,
+   /// Never opened, so the cache keeps no read state for it.
+   Unopened,
+   /// Its row in `channels` names the message before the newest, which only
+   /// its read state has.
+   Stale,
 }
 
 struct Server {
@@ -71,8 +87,10 @@ pub fn username(user: u64) -> String {
    format!("user{user}")
 }
 
-/// Ids count up from here, clear of the ones tests make up.
-const FIRST: u64 = 1_000_000;
+/// Ids count up from here, clear of the ones tests make up and past 40 bits,
+/// below which the desktop runtime takes an id for something other than a
+/// user and draws no member decorations for it.
+const FIRST: u64 = 1 << 50;
 
 #[derive(Default)]
 pub struct Discord {
@@ -93,11 +111,16 @@ pub struct Discord {
    hidden:    bool,
    /// The language Discord is set to, American English when empty.
    language:  String,
+   /// Messages Phoenix has flushed to SQLite, independent of gateway delivery.
+   pub(crate) cached: BTreeMap<String, Vec<u8>>,
    /// The messages a channel shows, oldest first.
    said:      Vec<Said>,
    last_said: u64,
    /// The users the account blocks.
    blocked:   Vec<u64>,
+
+   /// Server folders in the account's settings, in sidebar order.
+   pub folders: Vec<u64>,
 }
 
 struct Said {
@@ -427,6 +450,9 @@ impl Discord {
          bot:          false,
          premium_type: 2,
       })?];
+      for (key, json) in &self.cached {
+         rows.push(Row(Table::Messages, key.clone(), json.clone()));
+      }
       for user in &self.users {
          rows.push(Row::new(Table::Users, cache::key(*user), &cache::User {
             id:            user.to_string(),
@@ -470,25 +496,36 @@ impl Discord {
             .map(|(server, _)| *server);
          // A DM's key was not read off a real cache: server 0 is a guess.
          let key = cache::key_in(server.unwrap_or(0), *id);
+         let listed = if channel.cached == Cached::Stale {
+            channel.last.map(|last| last - 1)
+         } else {
+            channel.last
+         };
          rows.push(Row::new(Table::Channels, key, &cache::Channel {
             id:              id.to_string(),
             guild_id:        server.map(|server| server.to_string()),
             nsfw:            false,
-            kind:            u8::from(server.is_none()),
+            kind:            if channel.kind != 0 {
+               channel.kind
+            } else {
+               u8::from(server.is_none())
+            },
             flags:           0,
             position:        0,
-            last_message_id: channel.last.map(|last| last.to_string()),
+            last_message_id: listed.map(|last| last.to_string()),
+            recipient_ids:   channel.recipients.iter().map(u64::to_string).collect(),
          })?);
-         if let Some(last) = channel.last {
+         if let Some(last) = channel.last.filter(|_| channel.cached != Cached::Unopened) {
             let acked = if channel.unread { last - 1 } else { last };
             rows.push(Row::new(
                Table::ReadStates,
                cache::key(*id),
                &cache::ReadState {
-                  ack_message_id: Some(acked.to_string()),
-                  mention_count:  channel.mentions,
-                  badge_count:    0,
-                  flags:          0,
+                  ack_message_id:  Some(acked.to_string()),
+                  last_message_id: Some(last.to_string()),
+                  mention_count:   channel.mentions,
+                  badge_count:     0,
+                  flags:           0,
                },
             )?);
          }
@@ -536,6 +573,23 @@ impl Discord {
             },
          )?);
       }
+      if !self.folders.is_empty() {
+         #[derive(Serialize)]
+         struct Folder {
+            id: u64,
+         }
+         #[derive(Serialize)]
+         struct Settings {
+            guild_folders: Vec<Folder>,
+         }
+         rows.push(Row::new(
+            Table::Settings,
+            "settings.v2".to_owned(),
+            &Settings {
+               guild_folders: self.folders.iter().map(|&id| Folder { id }).collect(),
+            },
+         )?);
+      }
       rows.push(Row(
          Table::Settings,
          cache::PRELOADED.to_owned(),
@@ -579,6 +633,28 @@ impl Discord {
       id
    }
 
+   /// A 1-on-1 DM with `user`.
+   pub fn add_dm_with(&mut self, user: u64) -> u64 {
+      let id = self.next();
+      self.channels.push((id, Channel {
+         kind: 1,
+         recipients: vec![user],
+         ..Channel::default()
+      }));
+      id
+   }
+
+   /// A group DM containing `users`.
+   pub fn add_group_dm(&mut self, users: &[u64]) -> u64 {
+      let id = self.next();
+      self.channels.push((id, Channel {
+         kind: 3,
+         recipients: users.to_vec(),
+         ..Channel::default()
+      }));
+      id
+   }
+
    fn server(&mut self, id: u64) -> Option<&mut Server> {
       self
          .servers
@@ -612,6 +688,18 @@ impl Discord {
    pub fn mute_channel(&mut self, id: u64) {
       if let Some(channel) = self.channel_mut(id) {
          channel.muted = true;
+      }
+   }
+
+   pub fn unopen_channel(&mut self, id: u64) {
+      if let Some(channel) = self.channel_mut(id) {
+         channel.cached = Cached::Unopened;
+      }
+   }
+
+   pub fn stale_channel(&mut self, id: u64) {
+      if let Some(channel) = self.channel_mut(id) {
+         channel.cached = Cached::Stale;
       }
    }
 
@@ -672,6 +760,10 @@ impl Discord {
          if let Some(channel) = self.channel_mut(id) {
             channel.unread = false;
             channel.mentions = 0;
+            // Acking a channel gives it a read state.
+            if channel.cached == Cached::Unopened {
+               channel.cached = Cached::Current;
+            }
          }
       }
    }
@@ -796,6 +888,14 @@ struct Versioned {
 }
 
 #[derive(Serialize)]
+struct PrivateChannel<'discord> {
+   id:            String,
+   r#type:        u8,
+   recipient_ids: Vec<String>,
+   recipients:    Vec<Person<'discord>>,
+}
+
+#[derive(Serialize)]
 struct Ready<'discord> {
    v:                       u32,
    user:                    Myself<'discord>,
@@ -804,7 +904,7 @@ struct Ready<'discord> {
    guilds:                  Vec<Whole<'discord>>,
    users:                   Vec<Person<'discord>>,
    merged_members:          Vec<Vec<Membership<'discord>>>,
-   private_channels:        [(); 0],
+   private_channels:        Vec<PrivateChannel<'discord>>,
    relationships:           [(); 0],
    presences:               [(); 0],
    sessions:                [(); 0],
@@ -1156,6 +1256,19 @@ impl Discord {
                .collect()
          })
          .collect();
+      let private_channels = self
+         .channels
+         .iter()
+         .filter(|(_, channel)| matches!(channel.kind, 1 | 3))
+         .map(|(id, channel)| {
+            PrivateChannel {
+               id:            id.to_string(),
+               r#type:        channel.kind,
+               recipient_ids: channel.recipients.iter().map(u64::to_string).collect(),
+               recipients:    channel.recipients.iter().map(|u| self.person(*u)).collect(),
+            }
+         })
+         .collect();
       serde_json::to_string(&Ready {
          v: 9,
          user: self.myself(),
@@ -1164,7 +1277,7 @@ impl Discord {
          guilds,
          users: self.users.iter().map(|user| self.person(*user)).collect(),
          merged_members,
-         private_channels: [],
+         private_channels,
          relationships: [],
          presences: [],
          sessions: [],

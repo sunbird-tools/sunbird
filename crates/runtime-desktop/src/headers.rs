@@ -161,7 +161,7 @@ impl Scale {
 /// The `SmolStr` Discord keeps node text in, built so it owns nothing: up to
 /// 23 bytes inline after the length byte, longer text as a `&'static str`.
 #[repr(C, align(8))]
-struct SmolStr([u8; 24]);
+pub struct SmolStr([u8; 24]);
 
 impl SmolStr {
    const INLINE: usize = 23;
@@ -180,6 +180,14 @@ impl SmolStr {
          let cut = text.floor_char_boundary(Self::INLINE - '…'.len_utf8());
          return Self::inline(&format!("{}…", &text[..cut]));
       };
+      Self::borrowed(text)
+   }
+
+   /// `text`, borrowed for good.
+   pub(crate) fn borrowed(text: &'static str) -> Self {
+      if text.len() <= Self::INLINE {
+         return Self::inline(text);
+      }
       let mut raw = [0; 24];
       raw[0] = Self::STATIC;
       raw[8..16].copy_from_slice(&text.as_ptr().addr().to_ne_bytes());
@@ -675,6 +683,7 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
    };
    // SAFETY: forwards `child_node`'s own arguments.
    let node = unsafe { (symbols.nodes.child_node)(node, child) };
+   crate::edits::named();
    if !active() || node.is_null() || frame.is_null() {
       return node;
    }
@@ -717,9 +726,10 @@ pub fn append_to_node(
 /// Appends the decorations' icons to `node` in `icon_size` px boxes, or their
 /// text where they drew none, and returns the node's handle. With
 /// `pad_icons`, icons also get a space after them, before text or whatever
-/// follows: the header's name carries the gap before the next thing in the
-/// row (the guild tag), so icons placed after the name would otherwise touch
-/// it. Member rows space their children themselves.
+/// follows, and the last item does too: the header's name carries the gap
+/// before the next thing in the row (the guild or APP tag), so what is placed
+/// after the name would otherwise touch it. Member rows space their children
+/// themselves.
 fn append_drawn(
    nodes: &Nodes,
    mut node: *mut c_void,
@@ -781,7 +791,7 @@ fn append_drawn(
       }
    }
    if pad_icons
-      && after_icons
+      && (after_icons || after_text)
       && let Some(fns) = &nodes.text
    {
       node = append_text(node, nodes.child_node, fns, " ", None);
