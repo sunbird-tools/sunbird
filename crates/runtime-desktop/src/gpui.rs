@@ -25,9 +25,12 @@ use std::{
    },
 };
 
-use phoenix_runtime::update::{
-   self,
-   Listed,
+use phoenix_runtime::{
+   plugin_list::matches_query,
+   update::{
+      self,
+      Listed,
+   },
 };
 use phoenix_sigs::{
    layout,
@@ -441,9 +444,9 @@ pub fn fraction(f: f32) -> u64 {
 }
 
 /// `CursorStyle::PointingHand`.
-const CURSOR_POINTING_HAND: u8 = 5;
+pub const CURSOR_POINTING_HAND: u8 = 5;
 /// `Position::Absolute`.
-const POSITION_ABSOLUTE: u8 = 1;
+pub const POSITION_ABSOLUTE: u8 = 1;
 
 /// A press on a plain element made clickable by [`Builder::clickable`]. It is
 /// zero-sized, so the action's id plus one rides in its data pointer, which
@@ -1204,6 +1207,9 @@ pub fn alloc_or_oom_addr() -> Option<usize> {
    SYMBOLS.get().map(|sym| sym.alloc_or_oom as usize)
 }
 
+/// `node_style(&node) -> &mut StyleRefinement`.
+pub type NodeStyleFn = unsafe extern "C" fn(*const *mut c_void) -> *mut u8;
+
 /// A `Div`'s `StyleRefinement`, written through the decoded field offsets.
 pub struct Style {
    ptr:    *mut u8,
@@ -1217,6 +1223,20 @@ impl Style {
    /// `ptr` is a live `StyleRefinement` of `at.bytes` bytes.
    pub const unsafe fn at(ptr: *mut u8, at: &'static StyleOffsets) -> Self {
       Self { ptr, at }
+   }
+
+   /// The style of one of Discord's own nodes, which `getter` reads.
+   ///
+   /// # Safety
+   /// `getter` is the one `header::node_style` located and `node` a live
+   /// handle.
+   pub unsafe fn of_node(getter: NodeStyleFn, node: *mut c_void) -> Option<Self> {
+      let layout = layout()?;
+      // SAFETY: the getter Discord's own setters call on a live handle,
+      // returning its `StyleRefinement`, laid out as GPUI's.
+      let ptr = unsafe { getter(&raw const node) };
+      // SAFETY: `ptr` is that node's live `StyleRefinement`.
+      (!ptr.is_null()).then(|| unsafe { Self::at(ptr, &layout.style) })
    }
 
    fn put<T>(&self, field: usize, value: T) {
@@ -1317,6 +1337,23 @@ impl Style {
          self.put(field + 0x18, [0u64; 6]);
       }
    }
+
+   /// `Some(Background::LinearGradient)` down from clear to `hsla`: tag `1`,
+   /// then the angle and two stops of a color and a share of the way, past the
+   /// unused solid color.
+   pub fn fade_background(&self, hsla: [f32; 4]) {
+      const DOWN: f32 = 180.0;
+      let field = self.at.background;
+      if field + 0x48 <= self.at.bytes {
+         let [h, s, l, _] = hsla;
+         self.put(field, 1u64);
+         self.put(field + 8, [0u64; 2]);
+         self.put(field + 0x18, DOWN);
+         self.put(field + 0x1C, [h, s, l, 0.0, 0.0]);
+         self.put(field + 0x30, [h, s, l, hsla[3], 1.0]);
+         self.put(field + 0x44, 0u32);
+      }
+   }
 }
 
 // ---------------------------------------------------------------------------
@@ -1356,8 +1393,13 @@ impl Builder {
    }
 
    fn style_div(&self, div: &mut RawDiv, f: impl FnOnce(&Style)) {
-      // SAFETY: `div_style_mut` returns `Div`'s boxed `StyleRefinement`.
-      let ptr = unsafe { (self.sym.div_style_mut)(&raw mut *div) };
+      // SAFETY: exclusive access to a live Div.
+      unsafe { self.restyle(div, f) };
+   }
+
+   unsafe fn restyle(&self, div: *mut RawDiv, f: impl FnOnce(&Style)) {
+      // SAFETY: the caller's live Div owns its boxed StyleRefinement.
+      let ptr = unsafe { (self.sym.div_style_mut)(div) };
       if !ptr.is_null() {
          f(&Style {
             ptr,
@@ -1821,6 +1863,16 @@ pub fn style_div(div: &mut RawDiv, f: impl FnOnce(&Style)) {
    }
 }
 
+/// # Safety
+/// `div` is a live native Div with exclusive access for the call. Its storage
+/// can be smaller than a full `RawDiv` scratch buffer.
+pub unsafe fn restyle(div: *mut u8, f: impl FnOnce(&Style)) {
+   if let Some(sym) = SYMBOLS.get() {
+      // SAFETY: the native builder only accesses the Div's actual size.
+      unsafe { Builder::new(sym).restyle(div.cast(), f) };
+   }
+}
+
 /// Sets a fresh `Div`'s native hover background and gives GPUI a stable ID
 /// to store hover state against. Without the ID, pointer motion won't redraw it.
 #[cfg(all(windows, x86_desktop))]
@@ -2242,6 +2294,7 @@ pub fn wrap_with_accessories(
    message: u64,
    lines: &[Line],
    tint: Option<u32>,
+   row: Option<u32>,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
@@ -2271,6 +2324,9 @@ pub fn wrap_with_accessories(
          let [h, sat, l, _] = hsla;
          s.solid_background([h, sat, l, 0.12]);
       });
+   } else if let Some(argb) = row {
+      let hsla = argb_to_hsla(argb);
+      b.style_div(&mut outer, |s| s.solid_background(hsla));
    }
    if !b.push_any(&mut outer, &mut orig) {
       // SAFETY: restore original element if push failed.
@@ -2909,6 +2965,9 @@ pub fn wrap_with_rows(
    true
 }
 
+/// GPUI's `Overflow::Hidden`.
+pub const OVERFLOW_HIDDEN: u8 = 2;
+
 /// Replaces the `AnyElement` at `slot` with a row of `start` pieces, it, and
 /// `end` pieces pushed to the far end of the space it sits in, `gap` pixels
 /// apart.
@@ -2934,7 +2993,6 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
       return false;
    }
    if !end.is_empty() {
-      const OVERFLOW_HIDDEN: u8 = 2;
       // A long name gives way and clips instead of running under the end
       // pieces, which keep their width.
       b.style_div(&mut row, |s| {
@@ -3063,24 +3121,9 @@ impl CatalogGroup {
    }
 }
 
-/// Whether every word of `query` is in `name` or `description`, ignoring case
-/// and the dashes in plugin names, so "message logger" and "messagelogger"
-/// both find `message-logger`.
-fn matches_query(name: &str, description: Option<&str>, query: &str) -> bool {
-   let fold = |text: &str| text.to_lowercase().replace(['-', '_'], " ");
-   let name = fold(name);
-   let compact = name.replace(' ', "");
-   let text = format!("{name} {}", description.map_or_else(String::new, fold));
-   fold(query)
-      .split_whitespace()
-      .all(|word| text.contains(word) || compact.contains(word))
-}
-
 #[cfg(test)]
 mod tests {
    use std::collections::{BTreeMap, BTreeSet};
-
-   use super::matches_query;
 
    #[test]
    fn staged_update_covers_only_the_same_release_and_plugin_contents() {
@@ -3109,21 +3152,5 @@ mod tests {
       assert!(installed.ready_for(&update));
       update.loader = Some("2".to_owned());
       assert!(!installed.ready_for(&update));
-   }
-
-   #[test]
-   fn search_ignores_dashes_and_word_order() {
-      let desc = Some("Keeps deleted messages and edit history");
-      for query in [
-         "message logger",
-         "messagelogger",
-         "Message-Logger",
-         "logger",
-         "edit deleted",
-         "messagelogger history",
-      ] {
-         assert!(matches_query("message-logger", desc, query), "{query}");
-      }
-      assert!(!matches_query("message-logger", desc, "typing"));
    }
 }

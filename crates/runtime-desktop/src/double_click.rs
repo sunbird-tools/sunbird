@@ -62,6 +62,24 @@ pub const fn primary_press(event: *const c_void) -> bool {
    button != RIGHT && button != MIDDLE
 }
 
+/// Where in the window a mouse-down event happened, in GPUI's pixels:
+/// `position` comes first, ahead of `click_count`.
+pub fn press_position(event: *const c_void) -> Option<(f32, f32)> {
+   if event.is_null() {
+      return None;
+   }
+   // SAFETY: as in [`primary_press`], reading the two `f32`s before
+   // `click_count`.
+   let [x, y] = unsafe { event.cast::<[f32; 2]>().read_unaligned() };
+   (x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0).then_some((x, y))
+}
+
+/// Whether a mouse-down event came from the right button.
+pub const fn right_press(event: *const c_void) -> bool {
+   // SAFETY: as in [`primary_press`].
+   !event.is_null() && unsafe { event.cast::<u8>().add(BUTTON).read() } == RIGHT
+}
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CLICKS: AtomicBool = AtomicBool::new(false);
 static WASM_ACTIVE: AtomicBool = AtomicBool::new(false);

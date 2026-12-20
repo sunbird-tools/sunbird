@@ -261,7 +261,7 @@ pub static ACCESS_GATE: Locator<usize> = Locator::new("locate::access_gate", |ix
 });
 pub static BUILD_DATE: Locator<String> =
    Locator::new("locate::build_date", |ix| locate::build_date(ix.image));
-pub static BUILD_EXPIRY: Locator<BuildExpiry> =
+pub static BUILD_EXPIRY: Locator<Vec<BuildExpiry>> =
    Locator::new("build_expiry::state", |ix| build_expiry::state(ix));
 pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::gpui(ix));
 #[cfg(any(x86_desktop, arm64_desktop))]
@@ -306,6 +306,16 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
    menu::target_menus(ix, item)
 });
+#[cfg(x86_desktop)]
+pub static SERVER_DROPDOWN: Locator<menu::ServerDropdown> =
+   Locator::new("menu::server_dropdown", |ix| {
+      let items = TARGET_MENUS
+         .get(ix)?
+         .guild?
+         .items
+         .ok_or("the server menu is made of message menu items")?;
+      menu::server_dropdown(ix, items.new)
+   });
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(x86_desktop)]
 pub static PROFILE_NAME: Locator<ProfileName> = Locator::new("profiles::profile_name", |ix| {
@@ -351,8 +361,23 @@ pub static ELEMENT_SVG: Locator<locate::svg::SvgLayout> = Locator::new("svg::svg
 });
 pub static ELEMENT_PAINTS: Locator<locate::paint::Paints> =
    Locator::new("paint::paints", |ix| locate::paint::paints(ix));
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static PICTURE: Locator<locate::paint::Picture> = Locator::new("paint::picture", |ix| {
+   locate::paint::picture(ix, ELEMENT_PAINTS.get(ix)?.image)
+});
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static MOUSE_INPUT: Locator<locate::mouse_input::MouseInput> =
+   Locator::new("mouse_input::mouse_input", |ix| {
+      let found = KEYSTROKE_DISPATCH.get(ix)?;
+      locate::mouse_input::mouse_input(ix, found.dispatch, found.key_down.tag)
+   });
 pub static SCENE_DRAW: Locator<SceneDraw> =
    Locator::new("mana_theme::scene_draw", |ix| mana_theme::scene_draw(ix));
+#[cfg(all(windows, x86_desktop))]
+pub static PICTURE_DRAW: Locator<locate::picture_draw::PictureDraw> =
+   Locator::new("picture_draw::picture_draw", |ix| {
+      locate::picture_draw::picture_draw(ix, &SCENE_DRAW.get(ix)?)
+   });
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub static WINDOW_FRAMES: Locator<phoenix_sigs::locate::frames::WindowFrames> =
    Locator::new("frames::window_frames", |ix| {
@@ -409,6 +434,17 @@ pub static AVATAR_VIEWER: Locator<AvatarViewer> =
    Locator::new("media_viewer::avatar_viewer", |ix| {
       media_viewer::avatar_viewer(ix)
    });
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static HIDDEN_CURSOR: Locator<u8> =
+   Locator::new("media_viewer::hidden_cursor", |ix| media_viewer::hidden_cursor(ix));
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static VIEWER_OPENER: Locator<media_viewer::Opener> =
+   Locator::new("media_viewer::opener", |ix| {
+      media_viewer::opener(ix, &AVATAR_VIEWER.get(ix)?)
+   });
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub static VIEWER_ZOOM: Locator<usize> =
+   Locator::new("media_viewer::set_zoom", |ix| media_viewer::set_zoom(ix));
 pub static FAVORITE_MEDIA: Locator<FavoriteMedia> =
    Locator::new("favorite_media::favorite_media", |ix| {
       favorite_media::favorite_media(ix)
@@ -437,6 +473,8 @@ pub static FOLDER_TRANSITION: Locator<usize> =
    Locator::new("rail::folder_transition", |ix| rail::folder_transition(ix));
 pub static FOLDER_AREA: Locator<usize> =
    Locator::new("rail::folder_area", |ix| rail::folder_area(ix));
+pub static RAIL_TOOLTIPS: Locator<Vec<rail::Tooltip>> =
+   Locator::new("rail::tooltips", |ix| rail::tooltips(ix));
 pub static RAIL_BOXES: Locator<channel::RailBoxes> = Locator::new("channel::rail_boxes", |ix| {
    channel::rail_boxes(ix, &CHANNEL_SIDEBAR.get(ix)?)
 });
@@ -459,6 +497,21 @@ pub static SERVER_TOOLTIP: Locator<Tooltip> =
 pub static HEADER: Locator<locate::header::MessageHeader> =
    Locator::new("header::message_header", |ix| locate::header::message_header(ix));
 /// Read before the arm64 header hooks rewrite `child_node` and the producer.
+#[cfg(x86_desktop)]
+pub static MESSAGE_TOOLBAR: Locator<locate::message_toolbar::MessageToolbar> =
+   Locator::new("message_toolbar", |ix| {
+      locate::message_toolbar::message_toolbar(ix, HEADER.get(ix)?.child_node)
+   });
+#[cfg(x86_desktop)]
+pub static FOLDS: Locator<locate::folds::Folds> =
+   Locator::new("folds", |ix| locate::folds::folds(ix));
+pub static NODE_STYLE: Locator<usize> = Locator::new("header::node_style", |ix| {
+   locate::header::node_style(
+      ix,
+      &HEADER_TEXT.get(ix)?,
+      GPUI_LAYOUTS.get(ix)?.style.display,
+   )
+});
 pub static HEADER_TEXT: Locator<locate::header::NodeText> =
    Locator::new("header::node_text", |ix| {
       locate::header::node_text(ix, &HEADER.get(ix)?)
@@ -525,7 +578,19 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(all(target_os = "linux", x86_desktop))]
       &LINUX_EVENT_LOOP,
       &MESSAGE_CONTEXT_MENU,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &MOUSE_INPUT,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &VIEWER_OPENER,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &VIEWER_ZOOM,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &HIDDEN_CURSOR,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      &PICTURE,
       &TARGET_MENUS,
+      #[cfg(x86_desktop)]
+      &SERVER_DROPDOWN,
       &DM_ROW,
       #[cfg(x86_desktop)]
       &PROFILE_NAME,
@@ -556,6 +621,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &VIEWS,
       &PANE_COMMANDS,
       &SCENE_DRAW,
+      #[cfg(all(windows, x86_desktop))]
+      &PICTURE_DRAW,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &WINDOW_FRAMES,
       &AVATAR_VIEWER,
@@ -579,6 +646,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
       #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(x86_desktop)]
+      &NODE_STYLE,
       &HEADER_TEXT,
       #[cfg(x86_desktop)]
       &NAME_STYLE,

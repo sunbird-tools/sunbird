@@ -1000,7 +1000,26 @@ declare namespace Phoenix {
         default?: readonly string[];
         onChange?(value: string[]): void;
       })
-    | (SpecBase & { type: "number"; default?: number; onChange?(value: number): void })
+    | (SpecBase & {
+        type: "number";
+        min?: never;
+        max?: never;
+        step?: never;
+        default?: number;
+        onChange?(value: number): void;
+      })
+    /// Clamped to min..max. Only the slider snaps to step (default 1/100 of the range).
+    /// Assigning a value from the plugin skips onChange.
+    | (SpecBase & {
+        type: "slider" | "number";
+        min: number;
+        max: number;
+        step?: number;
+        default?: number;
+        onChange?(value: number): void;
+      })
+    /// Six hex digits with a leading #. Assignments skip onChange.
+    | (SpecBase & { type: "color"; default: string; onChange?(value: string): void })
     | (SpecBase & { type: "button"; onPress(): void })
     /// Read-only text in the plugin's settings. A danger notice is visually emphasized on desktop
     /// and mobile.
@@ -1013,16 +1032,19 @@ declare namespace Phoenix {
       ? V
       : S extends { type: "multiselect"; options: readonly { value: infer V }[] }
       ? V[]
-      : S extends { type: "text" | "secret" }
+      : S extends { type: "text" | "secret" | "color" }
       ? string
-      : S extends { type: "number" }
+      : S extends { type: "number" | "slider" }
         ? number
         : never;
 
+  type WritableSetting = { type: "select" | "switch" | "color" | "slider" }
+    | { type: "number"; min: number; max: number };
+
   type SettingValues<S> = {
-    readonly [K in keyof S as S[K] extends { type: "button" | "select" | "switch" | "notice" } ? never : K]: SettingValue<S[K]>;
+    readonly [K in keyof S as S[K] extends WritableSetting | { type: "button" | "notice" } ? never : K]: SettingValue<S[K]>;
   } & {
-    -readonly [K in keyof S as S[K] extends { type: "select" | "switch" } ? K : never]: SettingValue<S[K]>;
+    -readonly [K in keyof S as S[K] extends WritableSetting ? K : never]: SettingValue<S[K]>;
   };
 
   interface Settings {
@@ -1078,7 +1100,9 @@ declare namespace Phoenix {
     /// `READY` marks it. By then `phoenix.discord` requests go out as the new account. Desktop only.
     onAccountSwitch(handler: (userId: string) => void): void;
     /// Reaches any host with `http`, and throws without it.
-    fetch(url: string, init?: FetchInit): Promise<FetchResponse>;
+    /// redirectHosts limits redirects to these exact HTTPS hosts on port 443. [] refuses all.
+    /// Supplying this option on iOS rejects the request before sending.
+    fetch(url: string, init?: FetchInit & { redirectHosts?: string[] }): Promise<FetchResponse>;
     /// Resolves after `ms` milliseconds, at most an hour. QuickJS has no `setTimeout`.
     sleep(ms: number): Promise<void>;
     /// Discord's API through the app's own HTTP client, with the app's session headers. Paths are
@@ -1393,6 +1417,22 @@ declare namespace Phoenix {
     messageId: string;
     /// The message as Phoenix cached it, when it did.
     message?: Message;
+  }
+
+  /// Where a plugin's menu row goes: before or after Discord's own `row`, or with it at the end of
+  /// its group.
+  interface MenuPlace {
+    side: "before" | "after" | "with";
+    row:
+      | "mark-read"
+      | "mute"
+      | "privacy"
+      | "roles"
+      | "close-dm"
+      | "leave-group"
+      | "copy-text"
+      | "copy-link"
+      | "delete";
   }
 
   /// What an `addMenuAction` row's menu was opened on. The id is under `id`
@@ -1887,6 +1927,9 @@ declare namespace Phoenix {
       icon?: Icon;
       danger?: boolean;
       priority?: number;
+      /// Puts the row next to Discord's own `row` instead of at the end, where it also goes when
+      /// this menu lacks that row. Desktop only.
+      place?: MenuPlace;
       visible?(ctx: MessageContext): boolean | Promise<boolean>;
       /// Required unless `children` is given.
       onPress?(ctx: MessageContext): void;
@@ -1910,6 +1953,9 @@ declare namespace Phoenix {
       icon?: Icon;
       danger?: boolean;
       priority?: number;
+      /// Puts the row next to Discord's own `row` instead of at the end, where it also goes when
+      /// this menu lacks that row. Desktop only.
+      place?: MenuPlace;
       /// Asked once each time the menu opens, and never awaited: a promise
       /// counts as shown.
       visible?(ctx: MenuContext): boolean | Promise<boolean>;
@@ -2129,6 +2175,11 @@ declare namespace Phoenix {
     /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for
     /// anything else. Links off Discord need `http`. Desktop only for now.
     openUrl?(url: string): void;
+    /// Discord's own text for its intl key `key` (like `ROLE_PERMISSIONS_BAN_MEMBERS_DESCRIPTION`) in
+    /// the language Discord shows, as it is stored, with any markdown and `{placeholders}`.
+    /// Discord keeps no English by key, so `english` is what Discord shows for it in English, and
+    /// the answer there and for a key Discord has no text for. Desktop only; absent elsewhere.
+    discordText?(key: string, english: string): string;
     /// A short message at the bottom of the screen, in a banner at the top on iOS, or in a banner
     /// in the bottom right corner on desktop.
     toast(text: string): void;

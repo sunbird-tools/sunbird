@@ -1,6 +1,6 @@
 [package]
-name              = "custom-folder-icons"
-version           = "1.0.0"
+name              = "horizontal-server-list"
+version           = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 

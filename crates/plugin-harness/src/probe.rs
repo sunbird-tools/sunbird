@@ -490,7 +490,7 @@ const PLACES: [Place; 3] = [
 /// Fails where a slot the canary got, by its `log`, laid out none of its
 /// buttons, or one outside the element that slot's buttons go in. Reads what
 /// [`record_elements`] recorded.
-pub fn placed(shell: &str, token: &str, log: &str) -> Result<Report, Error> {
+pub fn placed(shell: &str, token: &str, log: &str, row: bool) -> Result<Report, Error> {
    const PATH: &str = "/themes/elements";
    let got = PLACES
       .into_iter()
@@ -499,6 +499,15 @@ pub fn placed(shell: &str, token: &str, log: &str) -> Result<Report, Error> {
    let mut report = Report::default();
    let start = Instant::now();
 
+   let row_drawn = |recorded: &Recorded| {
+      !row
+         || recorded.elements.iter().any(|seen| {
+            seen
+               .path
+               .last()
+               .is_some_and(|id| id == "sunbird-server-row")
+         })
+   };
    let recorded = loop {
       let answer = ask(shell, token, "GET", PATH, &[])?;
       let recorded = serde_json::from_str::<Recorded>(&answer).map_err(|_| {
@@ -514,7 +523,7 @@ pub fn placed(shell: &str, token: &str, log: &str) -> Result<Report, Error> {
                .is_some_and(|id| id.starts_with(place.prefix))
          })
       });
-      if !recorded.supported || all || start.elapsed() >= DRAW {
+      if !recorded.supported || (all && row_drawn(&recorded)) || start.elapsed() >= DRAW {
          break recorded;
       }
       thread::sleep(Duration::from_millis(250));
@@ -526,6 +535,11 @@ pub fn placed(shell: &str, token: &str, log: &str) -> Result<Report, Error> {
       return Ok(report);
    }
 
+   if !row_drawn(&recorded) {
+      report
+         .failures
+         .push("horizontal-server-list never laid out its row".to_owned());
+   }
    for Place {
       slot,
       hook,
@@ -566,8 +580,10 @@ pub fn placed(shell: &str, token: &str, log: &str) -> Result<Report, Error> {
 }
 
 /// A real id holds the millisecond it was made in above its low 22 bits, and
-/// the harness counts its ids up from far below that.
-const MADE: u32 = 22;
+/// Discord made its first server months after its 2015 epoch, so every real
+/// one sits past 1 << 52 (12 days in). The harness counts its ids up from
+/// 1 << 50.
+const MADE: u32 = 52;
 
 /// Presses every button of every plugin that is on, and fails where a plugin
 /// then holds an error or a hook no longer stands.
