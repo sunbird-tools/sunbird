@@ -150,6 +150,23 @@ fn startup_card(b: &Builder) -> RawDiv {
             Action::SetStartupSetting(|config, on| config.start_minimized = on),
          ),
       );
+      start_card = b.push_div(start_card, b.divider());
+      start_card = b.push_div(
+         start_card,
+         b.switch_row(
+            "sunbird-disable-amd-amf",
+            "Disable AMD AMF hardware encoder",
+            Some(
+               "Block amfrt64.dll in discord_media_core.dll so Go Live falls back to Media \
+                Foundation (wmf-dx11). Fixes green-striped streams on affected AMD GPUs.",
+            ),
+            config.disable_amd_amf,
+            Action::SetStartupSetting(|config, on| {
+               config.disable_amd_amf = on;
+               crate::amd_amf::set_blocked(on);
+            }),
+         ),
+      );
    }
    start_card = b.push_div(start_card, b.divider());
    start_card = b.push_div(

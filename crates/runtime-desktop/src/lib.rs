@@ -5,6 +5,8 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+#[cfg(windows)]
+mod amd_amf;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
@@ -652,6 +654,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("os_redraw", || Os::install(&image, &ix));
    #[cfg(target_os = "macos")]
    feature("krisp", || krisp::install(&image));
+   #[cfg(windows)]
+   if config::read(home).is_some_and(|config| config.disable_amd_amf) {
+      amd_amf::install();
+   }
    #[cfg(target_os = "linux")]
    feature("shortcuts", || {
       // The same Wayland and XCB hooks answer the pointer, which GPUI keeps
