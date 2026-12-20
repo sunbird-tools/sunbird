@@ -433,7 +433,7 @@ pub fn forget_send_hooks(plugin: &str) {
 #[must_use]
 pub(crate) fn matching_send_hooks(op: u32) -> MatchedSends {
    let mut matched = MatchedSends::default();
-   if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 {
+   if !has_send_hooks() {
       return matched;
    }
    let list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -459,11 +459,17 @@ struct FrameOp {
    op: u32,
 }
 
+/// Whether any plugin currently has a `phoenix.gateway.onSend` hook registered.
+#[must_use]
+pub fn has_send_hooks() -> bool {
+   SEND_HOOK_COUNT.load(Ordering::Acquire) > 0
+}
+
 /// Runs the JS send hooks for the frame's opcode, then the wasm ones on what
 /// they left.
 #[must_use]
 pub fn observe_send(frame_json: &str) -> SendAction {
-   if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 || IN_JS.get() {
+   if !has_send_hooks() || IN_JS.get() {
       return SendAction::Pass;
    }
    let Ok(FrameOp { op }) = serde_json::from_str::<FrameOp>(frame_json) else {

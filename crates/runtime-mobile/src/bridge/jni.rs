@@ -526,18 +526,22 @@ unsafe extern "system" fn call_object_method_a(
       let request = (*args).l;
       let head = read_bytes(env, request, Some(6));
       if !head.starts_with(&[0; 4]) {
-         match bridge::host_call(&head, || read_bytes(env, request, None)) {
-            Action::Pass => {},
-            Action::Drop => return ptr::null_mut(),
+         return match bridge::host_call(&head, || read_bytes(env, request, None)) {
+            Action::Pass => original(env, obj, method, args),
+            Action::Drop => ptr::null_mut(),
             Action::Replace(replaced) => {
-               if let Some((array, _)) = new_bytes(env, &replaced) {
-                  let result = original(env, obj, method, [jvalue { l: array }].as_ptr());
-                  jni!(env, DeleteLocalRef, array);
-                  return result;
-               }
+               let Some((array, _)) = new_bytes(env, &replaced) else {
+                  if crate::socket::wants_send(&head) {
+                     log::warn!("bridge: could not allocate replacement host call, dropping it");
+                     return ptr::null_mut();
+                  }
+                  return original(env, obj, method, args);
+               };
+               let result = original(env, obj, method, [jvalue { l: array }].as_ptr());
+               jni!(env, DeleteLocalRef, array);
+               result
             },
-         }
-         return original(env, obj, method, args);
+         };
       }
       let frame = read_bytes(env, request, None);
       let (action, _guard) = bridge::ops(&frame[4..]);

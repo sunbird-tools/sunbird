@@ -141,7 +141,7 @@ fn haptics_locks(change: impl FnOnce(&mut Vec<(u64, String)>)) {
 }
 
 /// A guest-to-host call that is not a UI batch. `frame` reads the whole frame,
-/// which only Discord's requests and theme need.
+/// which only Discord's requests, outgoing gateway frames and theme need.
 fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
    if phoenix_runtime::remote::enabled()
       && let Some((module, method)) = phoenix_wire::HostCall::target(head)
@@ -169,6 +169,9 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
             Action::Replace(rewritten)
          },
       };
+   }
+   if crate::socket::wants_send(head) {
+      return crate::socket::intercept_send(&frame());
    }
    if discord::wants(head) {
       discord::intercept_call(&frame())

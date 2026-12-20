@@ -914,7 +914,7 @@ declare namespace Phoenix {
   }
 
   interface GatewaySendApi {
-    /// Intercepts outgoing gateway frames for numeric opcode `op` (desktop only).
+    /// Intercepts outgoing gateway frames for numeric opcode `op`.
     /// Receives the frame's `d` payload; return a replacement payload, `false` to
     /// drop the frame, or nothing to pass the (possibly mutated) payload on.
     /// Identify (2) and Resume (6) carry credentials and cannot be hooked. Other opcodes need

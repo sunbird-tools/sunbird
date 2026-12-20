@@ -1,14 +1,20 @@
-//! `READY`, which Phoenix's gateway session applies itself and never passes
-//! through the registry, and `READY_SUPPLEMENTAL`. Both are read off the
-//! host's `@ws` events, where Java hands Rust each inflated gateway message.
+//! Gateway WebSocket frames on mobile: incoming `READY` and
+//! `READY_SUPPLEMENTAL` off `@ws` events (which Phoenix's session applies
+//! outside the registry), and outgoing `WebSocket.sendText` calls for
+//! `phoenix.gateway.onSend`.
 
 use std::sync::OnceLock;
 
 use memchr::memmem;
-use phoenix_runtime::gateway;
+use phoenix_runtime::gateway::{
+   self,
+   SendAction,
+};
 use phoenix_sigs::registry::EventId;
 use phoenix_wire::{
    DispatchEvent,
+   HostCall,
+   Value as WireValue,
    decode_dispatch,
    edit_frames,
 };
@@ -27,7 +33,11 @@ use crate::{
       Action,
       Sink,
    },
-   host::Event,
+   host::{
+      Event,
+      Field,
+      Method,
+   },
 };
 
 /// Discord's gateway JSON is compact, so `READY` and `READY_SUPPLEMENTAL` hold
@@ -70,6 +80,62 @@ fn with_staff(data: &str) -> Option<String> {
 
    let start = user.as_ptr().addr() - data.as_ptr().addr();
    Some([&data[..start], &marked, &data[start + user.len()..]].concat())
+}
+
+/// Whether an outgoing `invoke` frame starting with `head` is a
+/// `WebSocket.sendText` call that `phoenix.gateway.onSend` hooks want to see.
+pub fn wants_send(head: &[u8]) -> bool {
+   gateway::has_send_hooks()
+      && crate::host::table()
+         .and_then(|host| host.call(Method::WebSocketSendText))
+         .is_some_and(|target| HostCall::target(head) == Some(target))
+}
+
+/// Hands an outgoing `WebSocket.sendText` frame to `phoenix.gateway.onSend`
+/// hooks on Android and iOS.
+pub fn intercept_send(frame: &[u8]) -> Action {
+   let Ok(mut call) = HostCall::decode(frame) else {
+      return Action::Pass;
+   };
+   let (text_key, text) = if let Ok(text) = std::str::from_utf8(&call.body)
+      && text.trim_start().starts_with('{')
+   {
+      (None, text)
+   } else {
+      let Some(key) = crate::host::table().and_then(|host| host.key(Field::Text)) else {
+         return Action::Pass;
+      };
+      let Some(text) = call.args.field(key).and_then(WireValue::as_str) else {
+         return Action::Pass;
+      };
+      if !text.trim_start().starts_with('{') {
+         return Action::Pass;
+      }
+      (Some(key), text)
+   };
+   match gateway::observe_send(text) {
+      SendAction::Pass => Action::Pass,
+      SendAction::Drop => Action::Drop,
+      SendAction::Replace(rewritten) => {
+         match text_key {
+            Some(text_key) => {
+               if let WireValue::Obj(fields) = &mut call.args
+                  && let Some((_, value)) = fields.iter_mut().find(|(key, _)| *key == text_key)
+               {
+                  *value = WireValue::Str(rewritten);
+               }
+            },
+            None => call.body = rewritten.into_bytes(),
+         }
+         let mut encoded = call.encode();
+         // Preserve the original header's reserved/call-id bytes (6..12) that
+         // `HostCall::encode` zeroes.
+         if let (Some(dst), Some(src)) = (encoded.get_mut(6..12), frame.get(6..12)) {
+            dst.copy_from_slice(src);
+         }
+         Action::Replace(encoded)
+      },
+   }
 }
 
 pub struct Socket;
