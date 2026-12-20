@@ -37,6 +37,7 @@ mod edge_scroll;
 mod elements;
 mod double_click;
 mod emoji;
+#[cfg(target_os = "macos")] mod external_browser;
 #[cfg(x86_desktop)]
 mod favorite_media;
 mod fetch;
@@ -551,6 +552,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());
    critical("modal", modal);
+   #[cfg(target_os = "macos")]
+   external_browser::init(home);
    feature("context_menu", || context_menu::install(&image, &ix));
    feature("gif_menu", || gif_menu::install(&image, &ix));
    feature("completions", || completions::install(&image, &ix));

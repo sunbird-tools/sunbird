@@ -683,6 +683,8 @@ enum Action {
    ReloadAll,
    SetAllPlugins(bool),
    OpenDevTools,
+   #[cfg(target_os = "macos")]
+   ChooseExternalBrowser,
    JoinServer,
    CheckUpdates,
    ApplyUpdates,
@@ -901,6 +903,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ReloadAll => phoenix_runtime::reload_all(),
          Action::SetAllPlugins(on) => set_all_plugins(on),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
+         #[cfg(target_os = "macos")]
+         Action::ChooseExternalBrowser => crate::external_browser::choose(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
                log::warn!("sunbird: open invite: {err}");
