@@ -143,6 +143,9 @@ pub struct Desktop<'js> {
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
    pub shortcuts:        RefCell<Vec<(u64, String, Shortcut, Function<'js>)>>,
+   /// `phoenix.ui.addSelectionButton` handlers by id and plugin.
+   #[cfg(windows)]
+   pub selection:        RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addUserPanel` panels by id and plugin.
    pub user_panels:      RefCell<Vec<(u64, String)>>,
    /// The presses of those panels' buttons.
@@ -184,6 +187,10 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
 /// counts, call idle holds, avatar viewer unlocks, sidebar collapses, forward
 /// stays, header, composer and server list buttons and shortcuts `name`
 /// registered and redraws Discord without them.
+#[expect(
+   clippy::too_many_lines,
+   reason = "unloading every desktop registration stays in one place"
+)]
 pub fn unload(ctx: &Ctx<'_>, name: &str) {
    let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
       return;
@@ -290,6 +297,9 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
          }
          !held
       });
+
+   #[cfg(windows)]
+   ui::unload_selection_buttons(&registry, name);
 
    ui::unload_user_panels(&registry, name);
    crate::views::remove(None, name);
