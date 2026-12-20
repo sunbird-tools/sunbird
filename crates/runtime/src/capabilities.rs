@@ -146,3 +146,32 @@ impl Tweak {
       }
    }
 }
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn idle_timeout_is_windows_only_and_cannot_shorten_the_default() {
+      let windows = ("windows", "x86_64");
+      for minutes in [0, 10, u16::MAX] {
+         assert!(Tweak::IdleTimeout(minutes).check_desktop(windows).is_ok());
+      }
+      for minutes in [1, 9] {
+         assert!(matches!(
+            Tweak::IdleTimeout(minutes).check_desktop(windows),
+            Err(UiRefusal::Failed)
+         ));
+      }
+      for os in ["linux", "macos"] {
+         assert!(matches!(
+            Tweak::IdleTimeout(30).check_desktop((os, "x86_64")),
+            Err(UiRefusal::NotOnThisPlatform)
+         ));
+      }
+      assert!(matches!(
+         MobileTweak::try_from(Tweak::IdleTimeout(30)),
+         Err(UiRefusal::NotOnThisPlatform)
+      ));
+   }
+}

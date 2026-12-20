@@ -31,24 +31,21 @@ thread_local! {
    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
 }
 
-/// The timeout to hold for `minutes`: whole minutes, 0 for never, and at
-/// least Discord's own otherwise.
-fn timeout(minutes: f64) -> u16 {
+fn apply(minutes: f64) -> Result<(), String> {
+   // A small positive fraction must not round to "never".
    #[expect(
       clippy::cast_possible_truncation,
       clippy::cast_sign_loss,
-      reason = "clamped to 0..=u16::MAX first"
+      reason = "positive minutes are clamped to the supported u16 range"
    )]
-   let minutes = minutes.round().clamp(0.0, f64::from(u16::MAX)) as u16;
-   if minutes == 0 {
+   let minutes = if minutes <= 0.0 {
       0
    } else {
-      minutes.max(DISCORD_MINUTES)
-   }
-}
-
-fn apply(minutes: f64) -> Result<(), String> {
-   let held = take(&sunbird_sdk::idle_timeout(timeout(minutes))).map_err(|err| err.name())?;
+      minutes
+         .round()
+         .clamp(f64::from(DISCORD_MINUTES), f64::from(u16::MAX)) as u16
+   };
+   let held = take(&sunbird_sdk::idle_timeout(minutes)).map_err(|err| err.name())?;
    HELD.set(Some(held));
    Ok(())
 }
