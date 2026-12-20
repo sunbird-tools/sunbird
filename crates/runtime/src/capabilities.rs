@@ -1,4 +1,5 @@
 use crate::{
+   MenuSide,
    MenuTarget,
    MountSlot,
    PageControl,
@@ -27,11 +28,22 @@ impl TryFrom<MountSlot> for MobileSlot {
 }
 
 impl MenuTarget {
+   /// Phones open a profile where Desktop has a person's menu.
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
-         Self::Message => Ok(()),
-         Self::User | Self::Channel | Self::Guild => Err(UiRefusal::NotOnThisPlatform),
+         Self::Message | Self::Channel | Self::Guild => Ok(()),
+         Self::User | Self::MessageToolbar => Err(UiRefusal::NotOnThisPlatform),
       }
+   }
+}
+
+impl MenuSide {
+   /// Phones place a row at the top of the message menu or leave it above
+   /// Delete.
+   pub fn on_mobile(self, row: &str) -> Result<(), UiRefusal> {
+      (self == Self::Before && row == "first")
+         .then_some(())
+         .ok_or(UiRefusal::NotOnThisPlatform)
    }
 }
 
@@ -41,9 +53,17 @@ impl PageControl {
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
          Self::Radio | Self::Checkbox => Ok(()),
-         Self::Segmented | Self::Progress | Self::Slider | Self::Range | Self::Badge => {
-            Err(UiRefusal::NotOnThisPlatform)
-         },
+         Self::Segmented
+         | Self::Progress
+         | Self::Slider
+         | Self::Range
+         | Self::Badge
+         | Self::Markup
+         | Self::HoverRow
+         | Self::Panes
+         | Self::ContextMenu
+         | Self::ServerIcon
+         | Self::Tabs => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -80,11 +100,16 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::IdleTimeout(_)
          | Tweak::SpotifyKeepPlayingInVoice
          | Tweak::SpotifyKeepActivityWhenIdle
+         | Tweak::SpotifyFreeListenAlong
          | Tweak::UnlockStreamQuality
          | Tweak::WheelLineHeight
          | Tweak::NoAnimationMessageFade
          | Tweak::CtrlEnterSend
-         | Tweak::GifPaste => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::GifPaste
+         | Tweak::FolderColumn
+         | Tweak::HorizontalServers(_)
+         | Tweak::PlainFolderIcons
+         | Tweak::Folders(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }

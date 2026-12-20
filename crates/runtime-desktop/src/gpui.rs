@@ -25,9 +25,12 @@ use std::{
    },
 };
 
-use phoenix_runtime::update::{
-   self,
-   Listed,
+use phoenix_runtime::{
+   plugin_list::matches_query,
+   update::{
+      self,
+      Listed,
+   },
 };
 use phoenix_sigs::{
    layout,
@@ -55,7 +58,7 @@ mod general;
 pub mod hosted;
 mod markup;
 mod page;
-mod plugin_page;
+pub mod plugin_page;
 mod plugins;
 mod themes;
 
@@ -291,6 +294,23 @@ pub unsafe fn push_listener(
    }
 }
 
+/// Whether `vec` reads as the `Vec` of two-word boxes a push extends: no more
+/// items than room, a capacity whose bytes fit an allocation, and a buffer
+/// aligned for them (dangling while it holds none). A push past a capacity it
+/// trusts writes outside the buffer.
+pub fn holds_listeners(vec: *const u8) -> bool {
+   // SAFETY: `vec` points into the live `Interactivity` the caller read it
+   // from, at a `[cap, ptr, len]` the locator found there.
+   let held = unsafe { vec.cast::<crate::discord::RawVec>().read_unaligned() };
+   held.len <= held.cap
+      && held
+         .cap
+         .checked_mul(2 * size_of::<usize>())
+         .is_some_and(|bytes| isize::try_from(bytes).is_ok())
+      && !held.ptr.is_null()
+      && held.ptr.addr().is_multiple_of(align_of::<usize>())
+}
+
 pub type RawDiv = Scratch<{ layout::DIV_CAP }>;
 type RawSwitch = Scratch<{ layout::SCRATCH_CAP }>;
 /// A GPUI `ElementId`, 0x28 bytes, padded to [`Scratch`]'s alignment.
@@ -424,9 +444,9 @@ pub fn fraction(f: f32) -> u64 {
 }
 
 /// `CursorStyle::PointingHand`.
-const CURSOR_POINTING_HAND: u8 = 5;
+pub const CURSOR_POINTING_HAND: u8 = 5;
 /// `Position::Absolute`.
-const POSITION_ABSOLUTE: u8 = 1;
+pub const POSITION_ABSOLUTE: u8 = 1;
 
 /// A press on a plain element made clickable by [`Builder::clickable`]. It is
 /// zero-sized, so the action's id plus one rides in its data pointer, which
@@ -675,7 +695,8 @@ enum Action {
    EditPluginCode(String),
    OpenInstallUrl,
    InstallFromFile,
-   UninstallPlugin(String),
+   ExportPlugins,
+   ImportPlugins,
    InstallCatalog(String),
    /// A plugin a repository lists: the repository's index URL and the name.
    InstallFromRepo(String, String),
@@ -935,10 +956,9 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                }
             });
          },
-         Action::UninstallPlugin(name) => {
-            if let Err(err) = phoenix_runtime::uninstall(&name) {
-               log::warn!("sunbird settings: uninstall {name}: {err}");
-            }
+         Action::ExportPlugins => plugins::export_list(),
+         Action::ImportPlugins => {
+            std::thread::spawn(plugins::import_list);
          },
          Action::ImportThemeFile => themes::import_file(),
          Action::ImportThemeUrl => themes::import_url(),
@@ -962,19 +982,62 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
 fn open_add_repository() {
    crate::modal::open_prompt(crate::modal::Prompt {
       title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
-      on_submit: Arc::new(|text| {
-         match phoenix_runtime::repos::add(&text) {
-            Ok(url) => {
-               let label = phoenix_runtime::repos::label(&url);
-               phoenix_ui_desktop::toast(&format!("Added repository {label}"));
-            },
-            Err(err) => {
-               log::warn!("sunbird settings: add repository: {err}");
-               phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
-            },
-         }
-      }),
+      on_submit: Arc::new(confirm_repository),
    });
+}
+
+/// Asks before adding repository `text`, since its plugins run with the
+/// user's Discord session and nobody has checked them.
+fn confirm_repository(text: String) {
+   use crate::modal::{
+      ModalButton,
+      ModalSection,
+      PageModalSpec,
+   };
+
+   let page_id = Arc::new(OnceLock::<u64>::new());
+   let close_id = Arc::clone(&page_id);
+   let body = format!(
+      "Plugins from {text} run inside Discord as you: they can read your messages, send messages \
+       and change your account. Sunbird does not review them.\n\nAdd it only if you trust whoever \
+       runs it."
+   );
+   let id = crate::modal::open_page(PageModalSpec {
+      title:    "Add this repository?".to_owned(),
+      sections: vec![
+         ModalSection::Text {
+            title: Some("Unreviewed plugins".to_owned()),
+            text:  body,
+         },
+         ModalSection::Footer(vec![ModalButton {
+            label:    "Add Repository".to_owned(),
+            icon:     None,
+            size:     None,
+            danger:   true,
+            primary:  false,
+            on_press: Arc::new(move || {
+               if let Some(&id) = close_id.get() {
+                  crate::modal::close_page(id);
+               }
+               let text = text.clone();
+               std::thread::spawn(move || {
+                  match phoenix_runtime::repos::add(&text) {
+                     Ok(url) => {
+                        let label = phoenix_runtime::repos::label(&url);
+                        phoenix_ui_desktop::toast(&format!("Added repository {label}"));
+                     },
+                     Err(err) => {
+                        log::warn!("sunbird settings: add repository: {err}");
+                        phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
+                     },
+                  }
+               });
+            }),
+         }]),
+      ],
+      frames:   Vec::new(),
+   });
+   let _ = page_id.set(id);
 }
 
 /// Installs plugin `name` as repository `repo` last listed it.
@@ -1144,6 +1207,9 @@ pub fn alloc_or_oom_addr() -> Option<usize> {
    SYMBOLS.get().map(|sym| sym.alloc_or_oom as usize)
 }
 
+/// `node_style(&node) -> &mut StyleRefinement`.
+pub type NodeStyleFn = unsafe extern "C" fn(*const *mut c_void) -> *mut u8;
+
 /// A `Div`'s `StyleRefinement`, written through the decoded field offsets.
 pub struct Style {
    ptr:    *mut u8,
@@ -1159,12 +1225,41 @@ impl Style {
       Self { ptr, at }
    }
 
+   /// The style of one of Discord's own nodes, which `getter` reads.
+   ///
+   /// # Safety
+   /// `getter` is the one `header::node_style` located and `node` a live
+   /// handle.
+   pub unsafe fn of_node(getter: NodeStyleFn, node: *mut c_void) -> Option<Self> {
+      let layout = layout()?;
+      // SAFETY: the getter Discord's own setters call on a live handle,
+      // returning its `StyleRefinement`, laid out as GPUI's.
+      let ptr = unsafe { getter(&raw const node) };
+      // SAFETY: `ptr` is that node's live `StyleRefinement`.
+      (!ptr.is_null()).then(|| unsafe { Self::at(ptr, &layout.style) })
+   }
+
    fn put<T>(&self, field: usize, value: T) {
       if field + size_of::<T>() <= self.at.bytes {
          // SAFETY: `ptr` is the live `StyleRefinement` of `at.bytes` bytes that
          // `div_style_mut` returned, and the write is inside it.
          unsafe { self.ptr.add(field).cast::<T>().write_unaligned(value) };
       }
+   }
+
+   /// The `T` at `field`, as the `Div` has it.
+   pub fn read<T: Copy>(&self, field: usize) -> Option<T> {
+      (field + size_of::<T>() <= self.at.bytes).then(|| {
+         // SAFETY: `ptr` is the live `StyleRefinement` of `at.bytes` bytes,
+         // and the read is inside it.
+         unsafe { self.ptr.add(field).cast::<T>().read_unaligned() }
+      })
+   }
+
+   /// A field's bytes as [`Style::read`] took them from another `Div`, for
+   /// fields that own nothing.
+   pub fn raw<const N: usize>(&self, field: usize, bytes: [u8; N]) {
+      self.put(field, bytes);
    }
 
    /// A one-byte enum field.
@@ -1242,6 +1337,23 @@ impl Style {
          self.put(field + 0x18, [0u64; 6]);
       }
    }
+
+   /// `Some(Background::LinearGradient)` down from clear to `hsla`: tag `1`,
+   /// then the angle and two stops of a color and a share of the way, past the
+   /// unused solid color.
+   pub fn fade_background(&self, hsla: [f32; 4]) {
+      const DOWN: f32 = 180.0;
+      let field = self.at.background;
+      if field + 0x48 <= self.at.bytes {
+         let [h, s, l, _] = hsla;
+         self.put(field, 1u64);
+         self.put(field + 8, [0u64; 2]);
+         self.put(field + 0x18, DOWN);
+         self.put(field + 0x1C, [h, s, l, 0.0, 0.0]);
+         self.put(field + 0x30, [h, s, l, hsla[3], 1.0]);
+         self.put(field + 0x44, 0u32);
+      }
+   }
 }
 
 // ---------------------------------------------------------------------------
@@ -1281,8 +1393,13 @@ impl Builder {
    }
 
    fn style_div(&self, div: &mut RawDiv, f: impl FnOnce(&Style)) {
-      // SAFETY: `div_style_mut` returns `Div`'s boxed `StyleRefinement`.
-      let ptr = unsafe { (self.sym.div_style_mut)(&raw mut *div) };
+      // SAFETY: exclusive access to a live Div.
+      unsafe { self.restyle(div, f) };
+   }
+
+   unsafe fn restyle(&self, div: *mut RawDiv, f: impl FnOnce(&Style)) {
+      // SAFETY: the caller's live Div owns its boxed StyleRefinement.
+      let ptr = unsafe { (self.sym.div_style_mut)(div) };
       if !ptr.is_null() {
          f(&Style {
             ptr,
@@ -1543,9 +1660,18 @@ impl Builder {
       if let Some(label) = self.text_line(chosen, text, 15.0) {
          picker = self.push_div(picker, label);
       }
-      let chevron = if open { "\u{25b4}" } else { "\u{25be}" };
-      if let Some(chevron) = self.text_line(chevron, muted, 14.0) {
-         picker = self.push_div(picker, chevron);
+      // The chevron Discord's own select draws, so a multi-select beside a
+      // native select looks the same.
+      let icon = if open { "icons/ChevronSmallUp.svg" } else { "icons/ChevronSmallDown.svg" };
+      let drawn = SVG.get().is_some_and(|svgs| {
+         let mut chevron = svg_icon(self, svgs, icon, gpui_px(20.0), muted);
+         self.push_any(&mut picker, &mut chevron)
+      });
+      if !drawn {
+         let glyph = if open { "\u{25b4}" } else { "\u{25be}" };
+         if let Some(chevron) = self.text_line(glyph, muted, 14.0) {
+            picker = self.push_div(picker, chevron);
+         }
       }
       let picker = clickable(picker, None);
       if !open {
@@ -1597,21 +1723,57 @@ impl Builder {
       });
    }
 
-   /// An 18px icon drawn from `svg`, or `fallback` as text when icons cannot
-   /// be drawn, running `action` when pressed.
-   fn icon_button(&self, svg: &str, fallback: &str, action: Action) -> Option<RawDiv> {
-      self.tinted_icon_button(svg, fallback, self.theme.muted, action)
+   /// An 18px icon drawn from `svg` with `label` as its tooltip, or
+   /// `fallback` as text when icons cannot be drawn, running `action` when
+   /// pressed. `id` names the tooltip's element.
+   fn icon_button(
+      &self,
+      id: &str,
+      svg: &str,
+      fallback: &str,
+      label: &str,
+      action: Action,
+   ) -> Option<RawAnyElement> {
+      self.tinted_icon_button(id, svg, fallback, label, self.theme.muted, action)
+   }
+
+   /// Discord's `mana` icon as a toolbar button running `action`, with
+   /// `label` as its tooltip, or `label` as text where icons cannot be drawn.
+   /// `id` names the tooltip's element.
+   fn tool_button(
+      &self,
+      id: &str,
+      mana: &str,
+      label: &str,
+      color: [f32; 4],
+      action: Action,
+   ) -> Option<RawAnyElement> {
+      let mut cell = chain(self.sym.div_flex, self.raw_div());
+      self.style_div(&mut cell, |s| {
+         s.lengths(&s.at.padding, gpui_px(6.0));
+         s.lengths(&s.at.corner_radii, gpui_px(4.0));
+      });
+      let path = crate::icons::path(&phoenix_runtime::IconSpec::Mana(mana.to_owned()));
+      if let (Some(svgs), Some(path)) = (SVG.get(), path) {
+         let mut icon = svg_icon(self, svgs, path, gpui_px(20.0), color);
+         self.push_any(&mut cell, &mut icon);
+      } else {
+         cell = self.push_div(cell, self.text_line(label, color, 13.0)?);
+      }
+      crate::composer::buttons::with_tooltip(self.clickable(cell, action), id, label)
    }
 
    /// [`Self::icon_button`] in `color`, like the theme's danger red for a
    /// destructive action.
    fn tinted_icon_button(
       &self,
+      id: &str,
       svg: &str,
       fallback: &str,
+      label: &str,
       color: [f32; 4],
       action: Action,
-   ) -> Option<RawDiv> {
+   ) -> Option<RawAnyElement> {
       let mut button = chain(self.sym.div_flex, self.raw_div());
       self.style_div(&mut button, |s| {
          s.lengths(&s.at.padding, gpui_px(4.0));
@@ -1623,7 +1785,7 @@ impl Builder {
       } else {
          button = self.push_div(button, self.text_line(fallback, color, 16.0)?);
       }
-      Some(self.clickable(button, action))
+      crate::composer::buttons::with_tooltip(self.clickable(button, action), id, label)
    }
 
    fn text_line(&self, text: &str, color_hsla: [f32; 4], font_px: f32) -> Option<RawDiv> {
@@ -1698,6 +1860,16 @@ pub fn raw_div() -> Option<RawDiv> {
 pub fn style_div(div: &mut RawDiv, f: impl FnOnce(&Style)) {
    if let Some(sym) = SYMBOLS.get() {
       Builder::new(sym).style_div(div, f);
+   }
+}
+
+/// # Safety
+/// `div` is a live native Div with exclusive access for the call. Its storage
+/// can be smaller than a full `RawDiv` scratch buffer.
+pub unsafe fn restyle(div: *mut u8, f: impl FnOnce(&Style)) {
+   if let Some(sym) = SYMBOLS.get() {
+      // SAFETY: the native builder only accesses the Div's actual size.
+      unsafe { Builder::new(sym).restyle(div.cast(), f) };
    }
 }
 
@@ -1976,6 +2148,12 @@ pub fn text_line(
    Builder::new(SYMBOLS.get()?).text_line_weighted(text, color_hsla, font_px, weight)
 }
 
+/// `prepared` drawn like a message's text, in Discord's text color.
+pub fn markup_div(prepared: &crate::markup::Prepared) -> Option<RawDiv> {
+   let b = Builder::new(SYMBOLS.get()?);
+   Some(markup::draw(&b, prepared, 0, Some(crate::markup::palette().text)))
+}
+
 pub fn write_any(div: RawDiv, sret: *mut RawAnyElement) {
    if let Some(sym) = SYMBOLS.get() {
       Builder::new(sym).write_any(div, sret);
@@ -2116,6 +2294,7 @@ pub fn wrap_with_accessories(
    message: u64,
    lines: &[Line],
    tint: Option<u32>,
+   row: Option<u32>,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
@@ -2145,6 +2324,9 @@ pub fn wrap_with_accessories(
          let [h, sat, l, _] = hsla;
          s.solid_background([h, sat, l, 0.12]);
       });
+   } else if let Some(argb) = row {
+      let hsla = argb_to_hsla(argb);
+      b.style_div(&mut outer, |s| s.solid_background(hsla));
    }
    if !b.push_any(&mut outer, &mut orig) {
       // SAFETY: restore original element if push failed.
@@ -2173,7 +2355,10 @@ pub fn wrap_with_accessories(
       } in lines
       {
          if let Some(markup) = markup {
-            acc_box = b.push_div(acc_box, markup::draw(&b, markup, message, *color));
+            acc_box = b.push_div(
+               acc_box,
+               markup::draw(&b, markup, message, color.map(argb_to_hsla)),
+            );
             continue;
          }
          let hsla = color.map_or(muted, argb_to_hsla);
@@ -2780,6 +2965,9 @@ pub fn wrap_with_rows(
    true
 }
 
+/// GPUI's `Overflow::Hidden`.
+pub const OVERFLOW_HIDDEN: u8 = 2;
+
 /// Replaces the `AnyElement` at `slot` with a row of `start` pieces, it, and
 /// `end` pieces pushed to the far end of the space it sits in, `gap` pixels
 /// apart.
@@ -2805,7 +2993,6 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
       return false;
    }
    if !end.is_empty() {
-      const OVERFLOW_HIDDEN: u8 = 2;
       // A long name gives way and clips instead of running under the end
       // pieces, which keep their width.
       b.style_div(&mut row, |s| {
@@ -2934,24 +3121,9 @@ impl CatalogGroup {
    }
 }
 
-/// Whether every word of `query` is in `name` or `description`, ignoring case
-/// and the dashes in plugin names, so "message logger" and "messagelogger"
-/// both find `message-logger`.
-fn matches_query(name: &str, description: Option<&str>, query: &str) -> bool {
-   let fold = |text: &str| text.to_lowercase().replace(['-', '_'], " ");
-   let name = fold(name);
-   let compact = name.replace(' ', "");
-   let text = format!("{name} {}", description.map_or_else(String::new, fold));
-   fold(query)
-      .split_whitespace()
-      .all(|word| text.contains(word) || compact.contains(word))
-}
-
 #[cfg(test)]
 mod tests {
    use std::collections::{BTreeMap, BTreeSet};
-
-   use super::matches_query;
 
    #[test]
    fn staged_update_covers_only_the_same_release_and_plugin_contents() {
@@ -2980,21 +3152,5 @@ mod tests {
       assert!(installed.ready_for(&update));
       update.loader = Some("2".to_owned());
       assert!(!installed.ready_for(&update));
-   }
-
-   #[test]
-   fn search_ignores_dashes_and_word_order() {
-      let desc = Some("Keeps deleted messages and edit history");
-      for query in [
-         "message logger",
-         "messagelogger",
-         "Message-Logger",
-         "logger",
-         "edit deleted",
-         "messagelogger history",
-      ] {
-         assert!(matches_query("message-logger", desc, query), "{query}");
-      }
-      assert!(!matches_query("message-logger", desc, "typing"));
    }
 }

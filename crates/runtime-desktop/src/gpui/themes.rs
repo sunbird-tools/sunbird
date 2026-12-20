@@ -56,8 +56,6 @@ use serde_json::Value;
 
 use super::{
    Action,
-   BtnSize,
-   BtnVariant,
    Builder,
    RawDiv,
    plugins::{
@@ -331,7 +329,11 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// `themes.json` a few times a second rather than on every frame.
 const SAVE_AFTER: Duration = Duration::from_millis(150);
 /// Node keys per parameter, so a key tells which one it belongs to.
-const KEYS: u32 = 8;
+pub(super) const KEYS: u32 = 8;
+
+pub(super) fn next_tree() -> u64 {
+   NEXT_TREE.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Opens the dialog of `file`'s `@param` settings, read from the file now.
 pub(super) fn open_settings(file: String) {
@@ -348,7 +350,7 @@ pub(super) fn open_settings(file: String) {
          Ok(_) => return report(Err(format!("{file} has no settings"))),
          Err(err) => return report(Err(format!("Reading {file}: {err}"))),
       };
-      let tree = NEXT_TREE.fetch_add(1, Ordering::Relaxed);
+      let tree = next_tree();
       let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
       // Delete holds the lock until the file is gone: a file still here
       // means delete comes later and closes this dialog.
@@ -554,10 +556,17 @@ fn slider_step(min: f64, max: f64) -> f64 {
 /// `min` and `max` are written with, so 0.125..100.125 keeps 1.125.
 fn snap(number: f64, min: f64, max: f64) -> f64 {
    let step = slider_step(min, max);
+   snap_to(number, min, max, step, decimals(step) + 2)
+}
+
+/// A plugin specifies its own step, including how many decimals it needs.
+pub(super) fn snap_step(number: f64, min: f64, max: f64, step: f64) -> f64 {
+   snap_to(number, min, max, step, written_decimals(step))
+}
+
+fn snap_to(number: f64, min: f64, max: f64, step: f64, places: usize) -> f64 {
    let snapped = ((number - min) / step).round().mul_add(step, min);
-   let places = (decimals(step) + 2)
-      .max(written_decimals(min))
-      .max(written_decimals(max));
+   let places = places.max(written_decimals(min)).max(written_decimals(max));
    format!("{snapped:.places$}").parse().unwrap_or(snapped)
 }
 
@@ -587,15 +596,23 @@ fn decimals(step: f64) -> usize {
 /// Whether a slider, which takes f32, can still tell the steps of
 /// `min..max` apart: 1..1.00000001 collapses to one value, so it gets a
 /// field instead.
-fn slider_fits(min: f64, max: f64) -> bool {
+fn slider_fits(min: f64, max: f64, step: f64) -> bool {
    let (low, high) = (single(min), single(max));
-   let step = single(slider_step(min, max));
-   low.is_finite() && high.is_finite() && low < high && step > 0.0 && low + step > low
+   let step = single(step);
+   (high - low).is_finite()
+      && low < high
+      && step.is_finite()
+      && low + step > low
+      && high - step < high
 }
 
 /// Whether a number over `min..max` gets a slider here rather than a field.
 fn slides(min: f64, max: f64) -> bool {
-   slider_fits(min, max) && drawn(PageControl::Slider)
+   can_slide(min, max, slider_step(min, max))
+}
+
+pub(super) fn can_slide(min: f64, max: f64, step: f64) -> bool {
+   slider_fits(min, max, step) && drawn(PageControl::Slider)
 }
 
 /// `number` for a field: 1e40 rather than its 41 digits.
@@ -678,13 +695,13 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
          max: Some(max),
          ..
       } if slides(*min, *max) => {
-         node(key + 1, PageKind::Slider {
-            min:   single(*min),
-            max:   single(*max),
-            step:  single(slider_step(*min, *max)),
-            value: single(value.as_f64().unwrap_or(*min)),
-            marks: Vec::new(),
-         })
+         slider(
+            key,
+            value.as_f64().unwrap_or(*min),
+            *min,
+            *max,
+            slider_step(*min, *max),
+         )
       },
       ParamKind::Number { default, .. } => {
          field(
@@ -694,22 +711,7 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
          )
       },
       ParamKind::Color { default } => {
-         let hex = value.as_str().unwrap_or_default().to_owned();
-         let [r, g, b] = parse_hex(&hex).unwrap_or(*default);
-         let mut row = node(key + 2, PageKind::Row {
-            gap:   Space::Sm,
-            align: Align::Center,
-            wrap:  false,
-         });
-         // The swatch shows the color where this build has Discord's badge.
-         if drawn(PageControl::Badge) {
-            row.children.push(node(key + 3, PageKind::Badge {
-               text:  hex.clone(),
-               color: Some(u32::from_be_bytes([0, r, g, b])),
-            }));
-         }
-         row.children.push(field(key + 1, hex, to_hex(*default)));
-         row
+         color(key, value.as_str().unwrap_or_default().to_owned(), *default)
       },
       ParamKind::Select { options } => {
          let entries = options
@@ -732,18 +734,64 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
          node(key + 1, kind)
       },
    };
+   labelled(key, param.label.clone(), None, control)
+}
+
+pub(super) const fn slider(key: u32, value: f64, min: f64, max: f64, step: f64) -> PageNode {
+   node(key + 1, PageKind::Slider {
+      min:   single(min),
+      max:   single(max),
+      step:  single(step),
+      value: single(value),
+      marks: Vec::new(),
+   })
+}
+
+pub(super) fn color(key: u32, hex: String, default: [u8; 3]) -> PageNode {
+   let [r, g, b] = parse_hex(&hex).unwrap_or(default);
+   let mut row = node(key + 2, PageKind::Row {
+      gap:   Space::Sm,
+      align: Align::Center,
+      wrap:  false,
+   });
+   // The swatch shows the color where this build has Discord's badge.
+   if drawn(PageControl::Badge) {
+      row.children.push(node(key + 3, PageKind::Badge {
+         text:  hex.clone(),
+         color: Some(u32::from_be_bytes([0, r, g, b])),
+      }));
+   }
+   row.children.push(field(key + 1, hex, to_hex(default)));
+   row
+}
+
+pub(super) fn labelled(
+   key: u32,
+   label: String,
+   description: Option<&str>,
+   control: PageNode,
+) -> PageNode {
    let mut column = node(key, PageKind::Column {
       gap:   Space::Xs,
       align: Align::Stretch,
    });
-   column.children = vec![
-      node(key + 4, PageKind::Text {
-         text:  param.label.clone(),
-         style: TextStyle::Label,
+   column.children.push(node(key + 4, PageKind::Text {
+      text:  label,
+      style: if description.is_some() {
+         TextStyle::Body
+      } else {
+         TextStyle::Label
+      },
+      color: None,
+   }));
+   if let Some(description) = description {
+      column.children.push(node(key + 5, PageKind::Text {
+         text:  description.to_owned(),
+         style: TextStyle::Muted,
          color: None,
-      }),
-      control,
-   ];
+      }));
+   }
+   column.children.push(control);
    column
 }
 
@@ -797,6 +845,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
          "Themes",
          cards,
          "Import a .theme.css file or link, or put one in the themes folder.",
+         None,
       ),
    )
 }
@@ -813,28 +862,31 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    ) {
       row = b.push_div(row, about);
    }
-   let mut actions = b.h_row(6.0, false);
-   for (id, label, variant, action) in [
-      (
-         "sunbird-theme-import-file",
-         "+ File",
-         BtnVariant::Primary,
-         Action::ImportThemeFile,
-      ),
+   // Icons with tooltips, like the plugins page's.
+   let mut actions = b.h_row(2.0, false);
+   for (id, icon, label, action) in [
       (
          "sunbird-theme-import-url",
-         "+ URL",
-         BtnVariant::Secondary,
+         "LinkPlus",
+         "Install from URL",
          Action::ImportThemeUrl,
       ),
       (
+         "sunbird-theme-import-file",
+         "FileUp",
+         "Install from File",
+         Action::ImportThemeFile,
+      ),
+      (
          "sunbird-theme-folder",
-         "Open Folder",
-         BtnVariant::Secondary,
+         "Folder",
+         "Open Themes Folder",
          Action::OpenThemesFolder,
       ),
    ] {
-      actions = b.push_button(actions, id, label, variant, BtnSize::Small, action);
+      if let Some(mut tool) = b.tool_button(id, icon, label, b.theme.muted, action) {
+         b.push_any(&mut actions, &mut tool);
+      }
    }
    row = b.push_div(row, actions);
    bar = b.push_div(bar, row);
@@ -881,20 +933,35 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
    let text = card_text(b, &theme.name, &desc, None);
    let mut controls = b.h_row(8.0, false);
    if theme.settings
-      && let Some(gear) = b.icon_button(
+      && let Some(mut gear) = b.icon_button(
+         &format!("sunbird-theme-settings-{}", theme.file),
          GEAR_SVG,
          "\u{2699}",
+         "Settings",
          Action::ThemeSettings(theme.file.clone()),
       )
    {
-      controls = b.push_div(controls, gear);
+      b.push_any(&mut controls, &mut gear);
    }
-   for (svg, fallback, color, action) in [
-      (PENCIL_SVG, "Edit", b.theme.muted, Action::EditTheme(theme.file.clone())),
-      (TRASH_SVG, "Delete", b.theme.danger, Action::DeleteTheme(theme.file.clone())),
+   for (what, svg, label, color, action) in [
+      (
+         "edit",
+         PENCIL_SVG,
+         "Edit",
+         b.theme.muted,
+         Action::EditTheme(theme.file.clone()),
+      ),
+      (
+         "delete",
+         TRASH_SVG,
+         "Delete",
+         b.theme.danger,
+         Action::DeleteTheme(theme.file.clone()),
+      ),
    ] {
-      if let Some(icon) = b.tinted_icon_button(svg, fallback, color, action) {
-         controls = b.push_div(controls, icon);
+      let id = format!("sunbird-theme-{what}-{}", theme.file);
+      if let Some(mut icon) = b.tinted_icon_button(&id, svg, label, label, color, action) {
+         b.push_any(&mut controls, &mut icon);
       }
    }
    if supported {
@@ -949,11 +1016,25 @@ mod tests {
    }
 
    #[test]
+   fn plugin_sliders_snap_relative_to_the_minimum() {
+      for (number, min, max, step, expected) in [
+         (3.109, 1.0, 50.0, 0.25, 3.0),
+         (3.13, 1.0, 50.0, 0.25, 3.25),
+         (0.300_000_01, 0.1, 5.0, 0.1, 0.3),
+         (1.123_45, 1.0, 2.0, 0.123_45, 1.123_45),
+      ] {
+         assert!((super::snap_step(number, min, max, step) - expected).abs() < f64::EPSILON);
+      }
+      assert!(!slider_fits(1.0, 2.0, 1.0e-10));
+   }
+
+   #[test]
    fn sliders_need_ranges_f32_can_tell_apart() {
-      assert!(slider_fits(0.0, 1.0));
-      assert!(slider_fits(0.0, 0.000_000_01));
+      let fits = |min, max| slider_fits(min, max, super::slider_step(min, max));
+      assert!(fits(0.0, 1.0));
+      assert!(fits(0.0, 0.000_000_01));
       // Both ends round to the same f32.
-      assert!(!slider_fits(1.0, 1.000_000_01));
-      assert!(!slider_fits(0.0, f64::MAX));
+      assert!(!fits(1.0, 1.000_000_01));
+      assert!(!fits(0.0, f64::MAX));
    }
 }

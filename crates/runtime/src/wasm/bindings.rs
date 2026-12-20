@@ -35,10 +35,12 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/ui.action": crate::wasm::actions::Action,
       "sunbird:plugin/ui.completions": crate::wasm::completions::Completions,
       "sunbird:plugin/ui.decorator": crate::wasm::decorations::Decorator,
+      "sunbird:plugin/ui.message-fold": crate::wasm::folds::Fold,
       "sunbird:plugin/ui.gif-action": crate::wasm::actions::GifAction,
       "sunbird:plugin/ui.mounted": crate::wasm::imports::Mounted,
       "sunbird:plugin/ui.node": crate::wasm::imports::Node,
       "sunbird:plugin/ui.profile-tab": crate::wasm::tabs::ProfileTab,
       "sunbird:plugin/ui.user-panel": crate::wasm::imports::UserPanel,
+      "sunbird:plugin/ui.dm-list": crate::wasm::imports::DmList,
    },
 });
