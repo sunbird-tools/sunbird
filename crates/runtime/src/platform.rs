@@ -25,6 +25,7 @@ use rquickjs::{
 };
 
 use crate::{
+   WasmFavoriteEmojis,
    account::FrontAccount,
    discord::{
       Authorization,
@@ -1708,6 +1709,13 @@ pub trait Platform: Sync {
    }
 
    fn completions_removed(&self, _id: u64) {}
+
+   /// Puts `favorites`' emoji ahead of the rest in the message box's `:` autocomplete.
+   fn favorite_emojis_set(&self, _favorites: WasmFavoriteEmojis) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn favorite_emojis_removed(&self, _id: u64) {}
 
    /// Takes `fold`, with no messages in it until [`Self::fold_updated`].
    fn fold_added(&self, _fold: MessageFold) -> Result<(), UiRefusal> {

@@ -421,6 +421,10 @@ interface ui {
    /// Dropping it takes the rows down.
    resource completions;
 
+   /// Dropping it stops putting its emoji first from the next update of the message box's `:`
+   /// autocomplete.
+   resource favorite-emojis;
+
    /// Messages drawn as Discord draws blocked ones, each run of them as one row that opens on a
    /// click. Dropping it shows them again.
    resource message-fold {
@@ -518,6 +522,11 @@ interface ui {
    /// Up to 1024 rows per plugin, with nonempty names of at most 256 bytes and inserts
    /// of at most 2048 bytes. The host can also refuse rows when its shared list is full.
    add-completions: func(rows: list<completion>) -> result<completions, ui-error>;
+   /// Puts the emoji named in `emojis` ahead of the rest in the message box's `:` autocomplete:
+   /// unicode emoji names like `smile` and custom emoji snowflake ids. Desktop only. Up to
+   /// 1024 names per plugin, each at most 256 bytes. The host can also refuse them when its
+   /// shared list is full.
+   set-favorite-emojis: func(emojis: list<string>) -> result<favorite-emojis, ui-error>;
    add-profile-tab: func(tag: u32, title: string, priority: s32) -> result<profile-tab, ui-error>;
    /// A section headed `title` on phone profiles, drawn through `ui-handler.render` per user id.
    /// Desktop draws none.

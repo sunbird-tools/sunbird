@@ -1672,6 +1672,15 @@ impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
       .ok_or(discord::FavoritesError::Network)?
    }
 
+   async fn favorite_emojis(
+      accessor: &Accessor<T, Self>,
+   ) -> Result<Vec<String>, discord::FavoritesError> {
+      off_thread(&owner(accessor), crate::favorites::favorite_emojis)
+         .await
+         .ok_or(discord::FavoritesError::Network)?
+         .map_err(Into::into)
+   }
+
    async fn share_sources(accessor: &Accessor<T, Self>) -> Result<discord::GoLiveSources, String> {
       off_thread(&owner(accessor), || {
          let sources = crate::platform()
@@ -3546,6 +3555,13 @@ impl ui::Host for Guest {
       rows: Vec<ui::Completion>,
    ) -> Result<Resource<crate::wasm::completions::Completions>, ui::UiError> {
       self.add_completions(rows)
+   }
+
+   fn set_favorite_emojis(
+      &mut self,
+      emojis: Vec<String>,
+   ) -> Result<Resource<crate::wasm::favorite_emojis::FavoriteEmojis>, ui::UiError> {
+      self.set_favorite_emojis(emojis)
    }
 
    fn add_message_fold(

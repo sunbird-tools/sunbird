@@ -15,6 +15,7 @@
 pub mod actions;
 pub mod appearance;
 pub mod completions;
+pub mod favorite_emojis;
 pub mod folds;
 mod bindings;
 pub mod commands;

@@ -1,19 +1,24 @@
 //! Plugin rows in the message box's `:` autocomplete, after Discord's own
-//! emoji matches.
+//! emoji matches, and favorite emoji sorted ahead of them.
 //!
 //! Each row is one of Discord's mention items without a user id, which draws
 //! its label beside an avatar showing the label's first letter. Discord's
 //! accept inserts its text and a space, as for any item. Rows match when the
 //! state builder returns, against names lowercased once when a plugin adds
-//! them.
+//! them. Favorite emoji keep Discord's order among themselves and for the
+//! rest, and are matched by the name or id their label or insert carries.
 
-use std::sync::{
-   OnceLock,
-   PoisonError,
-   RwLock,
-   atomic::{
-      AtomicBool,
-      Ordering,
+use std::{
+   collections::HashSet,
+   mem::MaybeUninit,
+   sync::{
+      OnceLock,
+      PoisonError,
+      RwLock,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
@@ -21,6 +26,7 @@ use phoenix_hook::image::Image;
 use phoenix_runtime::{
    UiRefusal,
    WasmCompletions,
+   WasmFavoriteEmojis,
 };
 use phoenix_sigs::locate::autocomplete::Autocomplete;
 
@@ -52,8 +58,12 @@ type BuildFn = unsafe extern "C" fn(
 const MAX_ROWS: usize = 20;
 /// The longest query read off the state.
 const MAX_QUERY: usize = 256;
+/// The longest label or insert read off an item.
+const MAX_TEXT: usize = 512;
 /// The most items a state is believed to hold.
 const MAX_ITEMS: usize = 4096;
+/// The most bytes one item in a state is believed to take.
+const MAX_ITEM: usize = 4096;
 /// Items hold `u64`s and `String`s.
 const ITEM_ALIGN: usize = 8;
 
@@ -81,10 +91,19 @@ struct Registration {
    bytes:  usize,
 }
 
+struct FavoriteRegistration {
+   id:     u64,
+   plugin: String,
+   keys:   HashSet<String>,
+   bytes:  usize,
+}
+
 static FOUND: OnceLock<Autocomplete> = OnceLock::new();
 static BUILD: OnceLock<BuildFn> = OnceLock::new();
 static ROWS: RwLock<Vec<Registration>> = RwLock::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FAVORITES: RwLock<Vec<FavoriteRegistration>> = RwLock::new(Vec::new());
+static FAVORITES_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Locates and hooks the autocomplete state builder.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -168,6 +187,48 @@ pub fn removed(id: u64) {
    ACTIVE.store(!all.is_empty(), Ordering::Release);
 }
 
+pub fn favorite_emojis_set(favorites: WasmFavoriteEmojis) -> Result<(), UiRefusal> {
+   if BUILD.get().is_none() {
+      return Err(UiRefusal::NotFoundInThisBuild);
+   }
+   if favorites.emojis.is_empty() {
+      return Ok(());
+   }
+   let keys: HashSet<String> = favorites
+      .emojis
+      .into_iter()
+      .map(|emoji| emoji.to_lowercase())
+      .collect();
+   let bytes = keys.iter().map(String::len).sum::<usize>();
+   let mut all = FAVORITES.write().unwrap_or_else(PoisonError::into_inner);
+   let own = all
+      .iter()
+      .filter(|set| set.plugin == favorites.plugin)
+      .map(|set| set.keys.len())
+      .sum::<usize>();
+   if own + keys.len() > 1024
+      || all.iter().map(|set| set.keys.len()).sum::<usize>() + keys.len() > 4096
+      || all.iter().map(|set| set.bytes).sum::<usize>() + bytes > 1024 * 1024
+   {
+      return Err(UiRefusal::Failed);
+   }
+   FAVORITES_ACTIVE.store(true, Ordering::Release);
+   all.push(FavoriteRegistration {
+      id: favorites.id,
+      plugin: favorites.plugin,
+      keys,
+      bytes,
+   });
+   drop(all);
+   Ok(())
+}
+
+pub fn favorite_emojis_removed(id: u64) {
+   let mut all = FAVORITES.write().unwrap_or_else(PoisonError::into_inner);
+   all.retain(|set| set.id != id);
+   FAVORITES_ACTIVE.store(!all.is_empty(), Ordering::Release);
+}
+
 unsafe extern "C" fn build(
    out: *mut u8,
    a1: Word,
@@ -186,13 +247,20 @@ unsafe extern "C" fn build(
    let original = *BUILD.wait();
    // SAFETY: forwards Discord's arguments to the original builder.
    let ret = unsafe { original(out, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
-   if ACTIVE.load(Ordering::Acquire)
-      && !out.is_null()
+   if !out.is_null()
+      && (ACTIVE.load(Ordering::Acquire) || FAVORITES_ACTIVE.load(Ordering::Acquire))
       && let Some(found) = FOUND.get()
    {
       // SAFETY: the builder just built its state in `out`, which its caller
       // owns on this thread.
-      let _ = std::panic::catch_unwind(|| unsafe { append(found, out) });
+      let _ = std::panic::catch_unwind(|| unsafe {
+         if FAVORITES_ACTIVE.load(Ordering::Acquire) {
+            sort_favorites(found, out);
+         }
+         if ACTIVE.load(Ordering::Acquire) {
+            append(found, out);
+         }
+      });
    }
    ret
 }
@@ -204,12 +272,8 @@ unsafe extern "C" fn build(
 /// `state` is a live autocomplete state laid out as `found` says, which no
 /// other thread touches.
 unsafe fn append(found: &Autocomplete, state: *mut u8) {
-   // SAFETY: an empty state initializes only the discriminant.
-   if unsafe { state.cast::<u32>().read_unaligned() } == found.none {
-      return;
-   }
-   // SAFETY: the returned state is open and the locator bounds its trigger field.
-   if unsafe { state.add(found.trigger).cast::<u32>().read_unaligned() } != u32::from(':') {
+   // SAFETY: the state is live and its layout is the locator's.
+   if !unsafe { colon_state(found, state) } {
       return;
    }
    // SAFETY: the query is a `String` inside the state.
@@ -225,6 +289,186 @@ unsafe fn append(found: &Autocomplete, state: *mut u8) {
    };
    // SAFETY: the items are a `Vec` inside the state, from Discord's allocator.
    unsafe { push(found, state.add(found.items), &rows, alloc, dealloc) };
+}
+
+/// Whether `state`, at its discriminant and trigger, is an open `:`
+/// autocomplete.
+///
+/// # Safety
+///
+/// `state` is a live autocomplete state laid out as `found` says.
+unsafe fn colon_state(found: &Autocomplete, state: *mut u8) -> bool {
+   // SAFETY: an empty state initializes only the discriminant.
+   if unsafe { state.cast::<u32>().read_unaligned() } == found.none {
+      return false;
+   }
+   // SAFETY: the returned state is open and the locator bounds its trigger field.
+   (unsafe { state.add(found.trigger).cast::<u32>().read_unaligned() }) == u32::from(':')
+}
+
+/// The favorite keys of every plugin holding them, lowercased.
+fn favorite_keys() -> HashSet<String> {
+   FAVORITES
+      .read()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .flat_map(|set| set.keys.iter().cloned())
+      .collect()
+}
+
+/// Moves the emoji matching a favorite ahead of the rest in the state's
+/// items, keeping Discord's order for both groups.
+///
+/// # Safety
+///
+/// `state` is a live autocomplete state laid out as `found` says, which no
+/// other thread touches.
+unsafe fn sort_favorites(found: &Autocomplete, state: *mut u8) {
+   // SAFETY: the state is live and its layout is the locator's.
+   if !unsafe { colon_state(found, state) } {
+      return;
+   }
+   let keys = favorite_keys();
+   if keys.is_empty() {
+      return;
+   }
+   // SAFETY: the state is live and its layout is the locator's.
+   unsafe { reorder(found, state, &keys) };
+}
+
+/// Reorders the state's items according to `keys`.
+///
+/// # Safety
+///
+/// `state` is a live autocomplete state laid out as `found` says, which no
+/// other thread touches.
+unsafe fn reorder(found: &Autocomplete, state: *mut u8, keys: &HashSet<String>) {
+   let size = found.item_size;
+   if size == 0 || size > MAX_ITEM {
+      return;
+   }
+   let vec = unsafe { state.add(found.items) };
+   // SAFETY: the items are a `Vec` inside the state, three words.
+   let raw = unsafe { read_raw(vec) };
+   let (cap, data, len) = (raw.cap, raw.ptr, raw.len);
+   if len < 2
+      || len > cap
+      || cap > MAX_ITEMS
+      || (cap > 0 && (data.is_null() || !data.addr().is_multiple_of(ITEM_ALIGN)))
+   {
+      return;
+   }
+   let mut favorite = Vec::with_capacity(len);
+   let mut any = false;
+   for index in 0..len {
+      // SAFETY: `index` is inside the Vec's initialized items, whose stride
+      // is the locator's item size.
+      let item = unsafe { data.add(index * size) };
+      // SAFETY: `item` is a live item in the state.
+      let is_favorite = unsafe { item_favorite(found, item, keys) };
+      any |= is_favorite;
+      favorite.push(is_favorite);
+   }
+   if !any {
+      return;
+   }
+   // Items can hold uninitialized padding, so move them through MaybeUninit
+   // bytes rather than typed reads.
+   let mut scratch = vec![MaybeUninit::<u8>::uninit(); size];
+   let mut write = 0;
+   for (read, is_favorite) in favorite.into_iter().enumerate() {
+      if !is_favorite {
+         continue;
+      }
+      if write != read {
+         // SAFETY: both item offsets are inside the Vec, `scratch` has one
+         // item's bytes, and the backward copy moves the initialized prefix
+         // into the range the favorite vacates.
+         unsafe {
+            let item = data.add(read * size);
+            let at = data.add(write * size);
+            std::ptr::copy(item.cast::<MaybeUninit<u8>>(), scratch.as_mut_ptr(), size);
+            std::ptr::copy(
+               at.cast::<MaybeUninit<u8>>(),
+               at.add(size).cast::<MaybeUninit<u8>>(),
+               (read - write) * size,
+            );
+            std::ptr::copy(scratch.as_ptr(), at.cast::<MaybeUninit<u8>>(), size);
+         }
+      }
+      write += 1;
+   }
+}
+
+/// Whether `item`'s label or insert names a favorite emoji.
+///
+/// # Safety
+///
+/// `item` is a live autocomplete item laid out as `found` says.
+unsafe fn item_favorite(
+   found: &Autocomplete,
+   item: *const u8,
+   keys: &HashSet<String>,
+) -> bool {
+   let [first, second] = found.emoji;
+   // SAFETY: the locator bounds the first emoji String inside the item.
+   let first = unsafe { text_at(item.add(first)) };
+   // SAFETY: the locator bounds the second emoji String inside the item.
+   let second = unsafe { text_at(item.add(second)) };
+   [first, second]
+      .into_iter()
+      .flatten()
+      .any(|text| names_favorite(text, keys))
+}
+
+/// `<:name:id>` or `<a:name:id>`'s name and id.
+fn custom_emoji(text: &str) -> Option<(&str, &str)> {
+   let inner = text.trim().strip_prefix('<')?.strip_suffix('>')?;
+   let inner = inner
+      .strip_prefix("a:")
+      .or_else(|| inner.strip_prefix(':'))?;
+   inner.rsplit_once(':')
+}
+
+/// Whether `text`, a label or insert, carries a favorite name or custom emoji
+/// id.
+fn names_favorite(text: &str, keys: &HashSet<String>) -> bool {
+   let text = text.trim();
+   if text.is_empty() {
+      return false;
+   }
+   if let Some((name, id)) = custom_emoji(text)
+      && (keys.contains(&id.to_lowercase()) || keys.contains(&name.to_lowercase()))
+   {
+      return true;
+   }
+   let bare = text
+      .strip_prefix(':')
+      .and_then(|text| text.strip_suffix(':'))
+      .unwrap_or(text);
+   keys.contains(&bare.to_lowercase())
+}
+
+/// `field` as `str`, bounded by [`MAX_TEXT`].
+///
+/// # Safety
+///
+/// `field` is a live `String` inside an item or state of Discord's.
+unsafe fn text_at<'a>(field: *const u8) -> Option<&'a str> {
+   // SAFETY: the caller's `String`, three words.
+   let raw = unsafe { read_raw(field) };
+   if raw.len > raw.cap
+      || raw.len > MAX_TEXT
+      || ((raw.len > 0 || raw.cap > 0) && raw.ptr.is_null())
+   {
+      return None;
+   }
+   if raw.len == 0 {
+      return Some("");
+   }
+   // SAFETY: a `String`'s first `len` bytes are initialized and live with it.
+   let bytes = unsafe { std::slice::from_raw_parts(raw.ptr, raw.len) };
+   std::str::from_utf8(bytes).ok()
 }
 
 /// The lowercased text after `:`, when there is any.
@@ -404,4 +648,91 @@ unsafe fn free_string(raw: Raw, dealloc: HostDeallocFn) {
 const unsafe fn read_raw(field: *const u8) -> Raw {
    // SAFETY: the live String or Vec has the three-word host layout.
    unsafe { field.cast::<Raw>().read_unaligned() }
+}
+
+#[cfg(test)]
+mod tests {
+   use std::collections::HashSet;
+
+   use super::{
+      Autocomplete,
+      Raw,
+      names_favorite,
+      reorder,
+   };
+
+   #[test]
+   fn favorite_names_and_custom_ids_match() {
+      let keys = HashSet::from(["smile".to_owned(), "123456789".to_owned()]);
+      assert!(names_favorite(":smile:", &keys));
+      assert!(names_favorite("smile", &keys));
+      assert!(names_favorite("<:grin:123456789>", &keys));
+      assert!(names_favorite("<a:grin:123456789>", &keys));
+      assert!(!names_favorite("<:grin:987654321>", &keys));
+      assert!(!names_favorite(":sad:", &keys));
+   }
+
+   #[test]
+   fn favorites_keep_discords_order_and_the_rest_too() {
+      const SIZE: usize = 48;
+      let labels = [":one:", ":fav1:", ":two:", ":fav2:", ":three:"];
+      let inserts = ["one", "fav1", "two", "fav2", "three"];
+      let mut data = vec![0u8; labels.len() * SIZE];
+      for (index, (label, insert)) in labels.iter().zip(inserts).enumerate() {
+         let raw = |text: &str| Raw {
+            cap: text.len(),
+            ptr: text.as_ptr().cast_mut(),
+            len: text.len(),
+         };
+         // SAFETY: the buffer has room for both three-word Raw values.
+         unsafe {
+            let item = data.as_mut_ptr().add(index * SIZE);
+            item.cast::<Raw>().write_unaligned(raw(label));
+            item.add(24).cast::<Raw>().write_unaligned(raw(insert));
+         }
+      }
+      let len = labels.len();
+      let mut state = [0u8; 32];
+      // SAFETY: the state buffer holds the discriminant, trigger and items Vec
+      // the reorder reads.
+      unsafe {
+         state.as_mut_ptr().cast::<u32>().write_unaligned(1);
+         state.as_mut_ptr().add(4).cast::<u32>().write_unaligned(u32::from(':'));
+         state.as_mut_ptr().add(8).cast::<Raw>().write_unaligned(Raw {
+            cap: len,
+            ptr: data.as_mut_ptr(),
+            len,
+         });
+      }
+      let found = Autocomplete {
+         build: 0,
+         state_size: 32,
+         none: 0,
+         trigger: 4,
+         query: 0,
+         items: 8,
+         item_size: SIZE,
+         label: 0,
+         insert: 24,
+         emoji: [0, 24],
+         absent: Vec::new(),
+      };
+      let keys = HashSet::from(["fav1".to_owned(), "fav2".to_owned()]);
+      // SAFETY: the synthetic state and items are live and laid out as found.
+      unsafe { reorder(&found, state.as_mut_ptr(), &keys) };
+      let mut order = Vec::new();
+      for index in 0..len {
+         // SAFETY: every item's label still points at a live static string.
+         let raw = unsafe {
+            data.as_ptr()
+               .add(index * SIZE)
+               .cast::<Raw>()
+               .read_unaligned()
+         };
+         // SAFETY: `raw` came from the labels above.
+         let label = unsafe { std::slice::from_raw_parts(raw.ptr, raw.len) };
+         order.push(std::str::from_utf8(label).unwrap());
+      }
+      assert_eq!(order, [":fav1:", ":fav2:", ":one:", ":two:", ":three:"]);
+   }
 }

@@ -34,6 +34,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/tweaks.held": crate::wasm::imports::Held,
       "sunbird:plugin/ui.action": crate::wasm::actions::Action,
       "sunbird:plugin/ui.completions": crate::wasm::completions::Completions,
+      "sunbird:plugin/ui.favorite-emojis": crate::wasm::favorite_emojis::FavoriteEmojis,
       "sunbird:plugin/ui.decorator": crate::wasm::decorations::Decorator,
       "sunbird:plugin/ui.message-fold": crate::wasm::folds::Fold,
       "sunbird:plugin/ui.gif-action": crate::wasm::actions::GifAction,

@@ -81,6 +81,10 @@ interface discord {
    /// The signed-in account's favorite GIFs, in the order its GIF picker shows them.
    favorite-gifs: async func() -> result<list<favorite-gif>, favorites-error>;
 
+   /// The signed-in account's favorite emoji, by a unicode emoji's name like `smile` or a custom
+   /// emoji's id.
+   favorite-emojis: async func() -> result<list<string>, favorites-error>;
+
    /// Sees the client's own requests and their responses without changing them.
    observe: func(tag: u32, route: route) -> interceptor;
 

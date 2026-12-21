@@ -51,6 +51,9 @@ pub struct Autocomplete {
    pub item_size:  usize,
    pub label:      usize,
    pub insert:     usize,
+   /// The label and insert offsets of the emoji item variant, which the
+   /// builder refreshes against the `:` trigger.
+   pub emoji:      [usize; 2],
    /// First words set to the absent niche, including a nested server avatar
    /// when present.
    pub absent:     Vec<usize>,
@@ -179,6 +182,13 @@ pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
       (items, STRING),
    ])?;
    let (label, insert, absent) = labelled_drop(ix, &steps, build, item_size)?;
+   let emoji = emoji_fields(&steps, item_size)?;
+   ranges(item_size, &mut [
+      (label, STRING),
+      (insert, STRING),
+      (emoji[0], STRING),
+      (emoji[1], STRING),
+   ])?;
    Ok(Autocomplete {
       build,
       state_size,
@@ -189,8 +199,55 @@ pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
       item_size,
       label,
       insert,
+      emoji,
       absent,
    })
+}
+
+/// The emoji item variant's two String fields, which the builder copies
+/// between when the `:` trigger fires: `rdi` (the first offset) receives `rsi`
+/// (the second). Both builds refresh that variant in a loop over the items,
+/// comparing the trigger on the stack before two `add reg, imm` steps and a
+/// call.
+fn emoji_fields(steps: &[Step], size: usize) -> Found<[usize; 2]> {
+   const WINDOW: usize = 12;
+   let mut found = Vec::new();
+   for (at, step) in steps.iter().enumerate() {
+      let Op::CmpMem {
+         size: 4, value, ..
+      } = step.op
+      else {
+         continue;
+      };
+      if value != u64::from(b':') {
+         continue;
+      }
+      let tail = &steps[at + 1..steps.len().min(at + 1 + WINDOW)];
+      let Some(call) = tail
+         .iter()
+         .position(|step| matches!(step.op, Op::Call(_) | Op::Jump(_)))
+      else {
+         continue;
+      };
+      let mut offsets = tail[..call].iter().filter_map(|step| {
+         match step.op {
+            Op::Offset { reg, base, offset } if reg == base && offset > 0 => {
+               usize::try_from(offset).ok()
+            },
+            _ => None,
+         }
+      });
+      let (Some(first), Some(second), None) = (offsets.next(), offsets.next(), offsets.next())
+      else {
+         continue;
+      };
+      let mut fields = [first, second];
+      fields.sort_unstable();
+      if ranges(size, &mut [(fields[0], STRING), (fields[1], STRING)]).is_ok() {
+         found.push(fields);
+      }
+   }
+   only(found, "emoji item fields")
 }
 
 fn builder<'a>(ix: &'a Index<'a>) -> Found<Func<'a>> {
@@ -452,8 +509,8 @@ fn drop_glue(ix: &Index<'_>, func: usize, size: usize) -> Option<ItemDrop> {
    let strings: [usize; 2] = strings.try_into().ok()?;
    let mut spans = strings
       .iter()
-      .chain(&absent)
-      .map(|&at| (at, 8))
+      .map(|&at| (at, STRING))
+      .chain(absent.iter().map(|&at| (at, 8)))
       .collect::<Vec<_>>();
    if absent.len() < 2 || ranges(size, &mut spans).is_err() {
       return None;

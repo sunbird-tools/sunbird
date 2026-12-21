@@ -2107,6 +2107,17 @@ impl Platform for Desktop {
       completions::removed(id);
    }
 
+   fn favorite_emojis_set(
+      &self,
+      favorites: phoenix_runtime::WasmFavoriteEmojis,
+   ) -> Result<(), UiRefusal> {
+      completions::favorite_emojis_set(favorites)
+   }
+
+   fn favorite_emojis_removed(&self, id: u64) {
+      completions::favorite_emojis_removed(id);
+   }
+
    #[cfg(x86_desktop)]
    fn fold_added(&self, fold: phoenix_runtime::MessageFold) -> Result<(), UiRefusal> {
       folds::added(fold)

@@ -1,4 +1,4 @@
-//! The signed-in account's favorite GIFs, read from Discord's settings API.
+//! The signed-in account's favorite GIFs and emoji, read from Discord's settings API.
 
 use base64::{
    Engine,
@@ -23,7 +23,7 @@ pub enum FavoritesError {
    NoSession,
    #[error("Discord's settings could not be fetched")]
    Network,
-   #[error("Discord's GIF favorites did not decode")]
+   #[error("Discord's favorites did not decode")]
    Unreadable,
 }
 
@@ -34,9 +34,8 @@ struct Settings {
    settings: String,
 }
 
-/// The signed-in account's favorite GIFs, in the order its picker shows them.
-/// Discord's API answers with what a star in the picker saved a moment ago.
-pub fn favorite_gifs() -> Result<Vec<FavoriteGif>, FavoritesError> {
+/// The account's `FrecencyUserSettings` protobuf.
+fn frecency() -> Result<Vec<u8>, FavoritesError> {
    let platform = crate::platform().ok_or(FavoritesError::NoSession)?;
    let response = platform
       .discord("GET", "/users/@me/settings-proto/2", Vec::new(), Vec::new())
@@ -51,12 +50,24 @@ pub fn favorite_gifs() -> Result<Vec<FavoriteGif>, FavoritesError> {
    }
    let settings: Settings =
       serde_json::from_slice(&response.body).map_err(|_| FavoritesError::Unreadable)?;
-   let frecency = STANDARD
+   STANDARD
       .decode(settings.settings)
-      .map_err(|_| FavoritesError::Unreadable)?;
-   let mut gifs = decode_favorite_gifs(&frecency).ok_or(FavoritesError::Unreadable)?;
+      .map_err(|_| FavoritesError::Unreadable)
+}
+
+/// The signed-in account's favorite GIFs, in the order its picker shows them.
+/// Discord's API answers with what a star in the picker saved a moment ago.
+pub fn favorite_gifs() -> Result<Vec<FavoriteGif>, FavoritesError> {
+   let settings = frecency()?;
+   let mut gifs = decode_favorite_gifs(&settings).ok_or(FavoritesError::Unreadable)?;
    gifs.sort_by_key(|gif| gif.order);
    Ok(gifs)
+}
+
+/// The signed-in account's favorite emoji, by unicode name or custom emoji id.
+pub fn favorite_emojis() -> Result<Vec<String>, FavoritesError> {
+   let settings = frecency()?;
+   decode_favorite_emojis(&settings).ok_or(FavoritesError::Unreadable)
 }
 
 /// One field of a protobuf message, by its wire type.
@@ -150,4 +161,58 @@ fn decode_favorite_gifs(frecency: &[u8]) -> Option<Vec<FavoriteGif>> {
       }
    }
    Some(gifs)
+}
+
+/// `FrecencyUserSettings.favorite_emojis` (5), a `FavoriteEmojis` whose `emojis`
+/// (1) are repeated strings: unicode emoji names or custom emoji ids.
+fn decode_favorite_emojis(settings: &[u8]) -> Option<Vec<String>> {
+   let mut emojis = Vec::new();
+   for (number, value) in fields(settings)? {
+      let (5, Field::Bytes(favorites)) = (number, value) else {
+         continue;
+      };
+      for (entry_number, entry) in fields(favorites)? {
+         if let (1, Field::Bytes(emoji)) = (entry_number, entry) {
+            emojis.push(String::from_utf8(emoji.to_vec()).ok()?);
+         }
+      }
+   }
+   Some(emojis)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::decode_favorite_emojis;
+
+   fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
+      let mut out = vec![number << 3 | 2];
+      let mut len = bytes.len();
+      loop {
+         let [low, ..] = len.to_le_bytes();
+         len >>= 7;
+         if len == 0 {
+            out.push(low & 0x7F);
+            break;
+         }
+         out.push(low | 0x80);
+      }
+      out.extend_from_slice(bytes);
+      out
+   }
+
+   #[test]
+   fn decodes_favorite_emoji_names_and_ids() {
+      let emojis = [field(1, b"smile"), field(1, b"123456789012345678")].concat();
+      let frecency = [field(2, b""), field(5, &emojis)].concat();
+      assert_eq!(
+         decode_favorite_emojis(&frecency),
+         Some(vec!["smile".to_owned(), "123456789012345678".to_owned()])
+      );
+   }
+
+   #[test]
+   fn missing_favorites_decode_empty() {
+      assert_eq!(decode_favorite_emojis(&[]), Some(Vec::new()));
+      assert_eq!(decode_favorite_emojis(&[0x0e]), None);
+   }
 }

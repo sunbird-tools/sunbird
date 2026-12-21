@@ -2006,6 +2006,17 @@ impl App {
       RECORDER.discord(|discord| discord.favorite(url));
    }
 
+   /// Stars an emoji, by a unicode emoji's name or a custom emoji's id.
+   pub fn favorite_emoji(&self, key: &str) {
+      RECORDER.discord(|discord| discord.favorite_emoji(key));
+   }
+
+   /// The emoji the plugins put first in autocomplete.
+   #[must_use]
+   pub fn favorite_emojis(&self) -> Vec<String> {
+      RECORDER.favorite_emojis()
+   }
+
    /// The copy of a message the desktop client has drawn, even before saving
    /// it.
    ///

@@ -102,6 +102,8 @@ pub struct Discord {
    devices:   Vec<Device>,
    /// The URLs of the account's favorite GIFs, in the picker's order.
    favorites: Vec<String>,
+   /// The account's favorite emoji, by unicode name or custom emoji id.
+   favorite_emojis: Vec<String>,
    /// The friends who are online.
    online:    Vec<u64>,
    /// Others do not see what the account plays.
@@ -302,6 +304,11 @@ impl Discord {
       self.favorites.push(url.to_owned());
    }
 
+   /// Stars an emoji, so it is one of the account's favorites.
+   pub fn favorite_emoji(&mut self, key: &str) {
+      self.favorite_emojis.push(key.to_owned());
+   }
+
    pub fn sign_in(&mut self, device: Device) {
       self.devices.push(device);
    }
@@ -339,7 +346,7 @@ impl Discord {
    }
 
    /// What `GET /users/@me/settings-proto/2` answers: the account's
-   /// `FrecencyUserSettings` in base64, with its favorite GIFs.
+   /// `FrecencyUserSettings` in base64, with its favorite GIFs and emoji.
    pub fn favorites_reply(&self) -> Vec<u8> {
       #[derive(Serialize)]
       struct Settings {
@@ -355,8 +362,13 @@ impl Discord {
             field(1, &[field(1, url.as_bytes()), field(2, &gif)].concat())
          })
          .collect::<Vec<u8>>();
+      let emojis = self
+         .favorite_emojis
+         .iter()
+         .flat_map(|emoji| field(1, emoji.as_bytes()))
+         .collect::<Vec<u8>>();
       let settings = Settings {
-         settings: STANDARD.encode(field(2, &gifs)),
+         settings: STANDARD.encode([field(2, &gifs), field(5, &emojis)].concat()),
       };
       serde_json::to_vec(&settings).unwrap_or_default()
    }

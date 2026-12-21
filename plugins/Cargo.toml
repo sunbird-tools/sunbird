@@ -23,6 +23,7 @@ members  = [
   "example",
   "fake-profile-themes",
   "favorite-anything",
+  "favorite-emoji-first",
   "fix-embeds",
   "font-changer",
   "game-activity-toggle",

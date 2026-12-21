@@ -74,6 +74,14 @@ pub mod traffic;
 pub mod update;
 pub mod wasm;
 
+/// A wasm plugin's favorite emoji, put ahead of the rest in the message box's `:` autocomplete.
+#[derive(Clone, Debug)]
+pub struct WasmFavoriteEmojis {
+   pub id:     u64,
+   pub plugin: String,
+   pub emojis: Vec<String>,
+}
+
 pub use platform::{
    Align,
    BannerPicture,
