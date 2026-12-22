@@ -954,11 +954,17 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
 
 pub struct Payload {
    store: Option<usize>,
+   source: crate::gateway::Source,
    lease: Lease,
    name:  String,
 }
 
 impl gateway::HostPayload for Guest {
+   fn source_account(&mut self, payload: Resource<Payload>) -> Option<u64> {
+      let payload = self.table.get(&payload).ok()?;
+      payload.source.account(payload.store)
+   }
+
    fn event(&mut self, payload: Resource<Payload>) -> String {
       self
          .table
@@ -1114,6 +1120,8 @@ pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
    let hooks = hooks_for(event, true, &parsed);
    let mut current = Doc::shared(parsed);
    let mut accepted = None::<String>;
+   let store = crate::gateway::handling_store();
+   let source = crate::gateway::Source::capture(store);
    let mut vouched = Vouched::default();
    let mut edited = false;
    for (session, tag) in hooks {
@@ -1136,7 +1144,8 @@ pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
             access.get().table.push(Payload {
                lease: lease.clone(),
                name:  name.to_owned(),
-               store: crate::gateway::handling_store(),
+               store,
+               source,
             })
          })?;
          let borrowed = Resource::new_borrow(payload.rep());
@@ -1253,6 +1262,7 @@ pub fn after(event: EventId, name: &str, json: &str, parsed: Option<Parsed>) {
       Doc::shared(parsed)
    };
    let store = crate::gateway::handling_store();
+   let source = crate::gateway::Source::capture(store);
    let hooks = hooks_for(event, false, &lock(&current).parsed);
    for (session, tag) in hooks {
       let Some(session) = session.upgrade() else {
@@ -1270,6 +1280,7 @@ pub fn after(event: EventId, name: &str, json: &str, parsed: Option<Parsed>) {
                   lease: lease.clone(),
                   name,
                   store,
+                  source,
                })
             })?;
             let borrowed = Resource::new_borrow(payload.rep());
@@ -3643,6 +3654,36 @@ impl ui::Host for Guest {
       footer: Option<Resource<Node>>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       self.show_dialog(dialog, &root, footer.as_ref())
+   }
+
+   fn voice_preview(
+      &mut self,
+      account: u64,
+      guild: Option<u64>,
+      channel: u64,
+      mut participants: Vec<u64>,
+      total: u32,
+   ) -> bool {
+      // Never relabel an already assembled roster after an account switch.
+      // Channel lookup also requires the stores/gateway permission.
+      self.voice_preview = None;
+      if !self.plugin.permissions.allows(Permission::Gateway)
+         || crate::account::foreground_user() != Some(account)
+      {
+         return false;
+      }
+      participants.truncate(8);
+      self.voice_preview = Some(crate::VoicePreview {
+         account,
+         source: self.plugin.name.clone(),
+         decorator: 0,
+         user: 0,
+         guild,
+         channel,
+         participants,
+         total,
+      });
+      true
    }
 
    fn decorate(

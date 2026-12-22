@@ -100,7 +100,11 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
       }
    }
    let mut clip = None;
+   let mut original = None;
    guard("painting", || {
+      if KIND == SVG && FOUND.get().is_some() && crate::voice_preview::has_targets() {
+         original = voice_icon(&call.x);
+      }
       if KIND == QUAD {
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
          clip = unsafe { turn_marker(&mut call.x) };
@@ -108,7 +112,12 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
       // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
       unsafe { repaint(KIND, &mut call.x) };
    });
-   // SAFETY: the caller's call, its subject at most swapped for a copy.
+   // Keep one raster cache entry per original SVG, even across many
+   // messages. The replaced inline string owns no allocation.
+   if let Some(path) = &original {
+      call.x[2] = std::ptr::from_ref(path).addr();
+   }
+   // SAFETY: both the borrowed path and any replaced subject outlive pass.
    let out = unsafe { HOOKS[KIND].pass(&call) };
    if let Some((at, clip)) = clip {
       // SAFETY: the window's own clip, which painting a quad neither moves nor
@@ -116,6 +125,31 @@ unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
       unsafe { at.write_unaligned(clip) };
    }
    out
+}
+
+// The locator resolves color independently of path and bounds. Read
+// through the OS so a different ABI never dereferences a guessed pointer.
+// Only replace a complete inline alias with its registered SVG.
+fn voice_icon(x: &[usize; 8]) -> Option<crate::headers::SmolStr> {
+   use crate::os::{DesktopOs, Os};
+   let path = Os::read_memory(x[2], 24)?;
+   let [23, bytes @ ..] = path.as_slice() else { return None };
+   let original = crate::voice_preview::asset(std::str::from_utf8(bytes).ok()?)?;
+   let bounds: [u8; 16] = Os::read_memory(x[1], 16)?.try_into().ok()?;
+   let rect = bounds.as_chunks::<4>().0.first_chunk::<4>()?.map(f32::from_ne_bytes);
+   if rect.iter().all(|value| value.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0 {
+      crate::voice_preview::paint(x[0], bytes, rect);
+   }
+   Some(crate::headers::SmolStr::borrowed(original))
+}
+
+#[test]
+fn a_non_voice_path_or_unreadable_paint_argument_is_ignored() {
+   let mut args = [1usize; 8];
+   assert!(voice_icon(&args).is_none());
+   let path = crate::headers::SmolStr::borrowed("ordinary-icon-path.svg!");
+   args[2] = std::ptr::from_ref(&path).addr();
+   assert!(voice_icon(&args).is_none());
 }
 
 /// Points the call's argument at a changed copy when rules match.

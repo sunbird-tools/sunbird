@@ -518,15 +518,60 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    Some((name, bytes))
 }
 
-/// Opens `url` in the system's default browser / handler.
-pub fn open_url(url: &str) -> Result<(), Error> {
+fn validate_url(url: &str) -> Result<(), Error> {
    if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("discord://")
    {
       return Err(Error::Platform {
          message: format!("refusing to open non-web URL: {url}"),
       });
    }
+   Ok(())
+}
+
+/// Opens `url` in the system's default browser / handler.
+pub fn open_url(url: &str) -> Result<(), Error> {
+   validate_url(url)?;
    Os::open(url)
+}
+
+/// Waits for the URL handler's launch result on a background worker.
+/// Never call this on the UI thread. The opener can block, and Windows
+/// may pump messages and re-enter GPUI during `ShellExecuteW`.
+pub fn open_url_on_worker(url: &str) -> Result<(), Error> {
+   validate_url(url)?;
+   #[cfg(windows)]
+   return windows::shell_open(url);
+   #[cfg(target_os = "linux")]
+   return wait_for_opener(std::process::Command::new("xdg-open").arg(url));
+   #[cfg(target_os = "macos")]
+   return wait_for_opener(
+      std::process::Command::new("/usr/bin/open")
+         .env_remove("DYLD_INSERT_LIBRARIES")
+         .arg("--")
+         .arg(url),
+   );
+   #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+   Os::open(url)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn wait_for_opener(command: &mut std::process::Command) -> Result<(), Error> {
+   use std::process::Stdio;
+   let program = command.get_program().to_owned();
+   let status = command
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .status()
+      .map_err(|err| Error::Platform {
+         message: format!("{}: {err}", program.display()),
+      })?;
+   if !status.success() {
+      return Err(Error::Platform {
+         message: format!("{}: {status}", program.display()),
+      });
+   }
+   Ok(())
 }
 
 type InApp = Box<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
@@ -655,6 +700,26 @@ mod tests {
    fn rejects_unsafe_url_schemes() {
       assert!(open_url("file:///C:/Windows/notepad.exe").is_err());
       assert!(open_url("javascript:alert(1)").is_err());
+      assert!(open_url_on_worker("file:///C:/Windows/notepad.exe").is_err());
+      assert!(open_url_on_worker("javascript:alert(1)").is_err());
+   }
+
+   #[test]
+   fn worker_checks_the_opener_exit_status() {
+      use std::process::Command;
+      let run = |code| {
+         #[cfg(windows)]
+         let mut child = Command::new("cmd.exe");
+         #[cfg(windows)]
+         child.args(["/d", "/c", "exit", code]);
+         #[cfg(not(windows))]
+         let mut child = Command::new("sh");
+         #[cfg(not(windows))]
+         child.args(["-c", r#"exit "$1""#, "sh", code]);
+         wait_for_opener(&mut child)
+      };
+      assert!(run("0").is_ok());
+      assert!(matches!(run("7"), Err(Error::Platform { .. })));
    }
 
    #[test]

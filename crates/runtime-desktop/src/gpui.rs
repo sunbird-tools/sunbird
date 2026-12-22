@@ -2543,6 +2543,7 @@ fn accessory_muted() -> [f32; 4] {
 /// can draw them, else its text.
 #[derive(Clone, Debug)]
 pub struct Piece {
+   pub voice: Option<Arc<phoenix_runtime::VoicePreview>>,
    pub text:  String,
    pub color: Option<u32>,
    pub icons: Vec<Icon>,
@@ -2938,18 +2939,19 @@ pub fn svg_ready() -> bool {
 fn svg_icon(
    b: &Builder,
    svg: &SvgSymbols,
-   path: &'static str,
+   path: &str,
    size: u64,
    color: [f32; 4],
 ) -> RawAnyElement {
    let mut fresh = RawSvg::zeroed();
    let mut icon = RawSvg::zeroed();
    // SAFETY: `svg()` builds into a buffer that fits an `Svg`, and `path` moves
-   // it into the second with a `'static` path.
+   // it into the second, copying the path into a SmolStr.
    unsafe {
       (svg.new)(&raw mut fresh, b.sym.caller_loc);
       (svg.path)(&raw mut icon, &raw mut fresh, path.as_ptr(), path.len());
    }
+   crate::voice_preview::GPUI.check(path, icon.as_mut_ptr().addr(), layout::SVG_CAP);
    // SAFETY: the `Svg`'s boxed `StyleRefinement`, at the decoded offset.
    let style = unsafe {
       icon
@@ -2979,7 +2981,7 @@ fn svg_icon(
 /// they can be drawn, else its text. An icon's image is drawn in place of its
 /// SVG where the render's `App` is known ([`with_app`]) or not needed.
 fn inline_row(b: &Builder, pieces: &[Piece], font_px: f32) -> RawDiv {
-   inline_row_weighted(b, pieces, font_px, None)
+   inline_row_weighted(b, pieces, font_px, None, None)
 }
 
 /// The text size of pieces after a member's or DM recipient's name, in px at
@@ -2991,37 +2993,82 @@ pub const fn icon_px(font_px: f32) -> f32 {
    font_px + 3.0
 }
 
+// Only the first SVG can consume the one-shot path probe. An image
+// bypasses the SVG builder entirely, including its validation callback.
+fn render_icon<T>(
+   image: Option<T>,
+   glyph: usize,
+   alias: impl FnOnce() -> Option<std::borrow::Cow<'static, str>>,
+   svg: impl FnOnce(Option<&str>) -> T,
+) -> (T, bool) {
+   if let Some(image) = image {
+      return (image, false);
+   }
+   let marker = (glyph == 0).then(alias).flatten();
+   (svg(marker.as_deref()), marker.is_some())
+}
+
 /// [`inline_row`] with its text at `weight`, sized in rems so icons, text and
 /// gaps follow Discord's zoom.
-fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Option<f32>) -> RawDiv {
+fn inline_row_weighted(
+   b: &Builder,
+   pieces: &[Piece],
+   font_px: f32,
+   weight: Option<f32>,
+   name_run: Option<usize>,
+) -> RawDiv {
    let size = icon_px(font_px);
    let icon_size = zoomed(size);
    let mut row = b.h_row_gap(zoomed(4.0), false);
-   for piece in pieces {
+   for (index, piece) in pieces.iter().enumerate() {
       let hsla = piece.color.map_or_else(accessory_muted, argb_to_hsla);
       if let Some(svg) = SVG.get().filter(|_| !piece.icons.is_empty()) {
+         let mut anchored = false;
          let mut icons = b.h_row_gap(zoomed(2.0), false);
-         for icon in &piece.icons {
+         // A retained DM row may never repaint its SVG during a hover.
+         if piece.icons.len() == 1 && let Some(voice) = &piece.voice {
+            anchored = crate::voice_preview::attach(&mut icons, voice);
+         }
+         for (glyph, icon) in piece.icons.iter().enumerate() {
             let radius = zoomed(f32::from(icon.radius).min(size / 2.0));
             let image = icon
                .uri
                .as_deref()
                .and_then(|uri| image_sized(uri, icon_size, icon_size, radius));
-            let mut element = image.unwrap_or_else(|| {
-               if icon.frames.len() > 1 {
-                  DREW_ANIMATED.set(true);
-               }
-               svg_icon(
-                  b,
-                  svg,
-                  icon.path(),
-                  icon_size,
-                  icon.color.map_or(hsla, argb_to_hsla),
-               )
-            });
+            let (mut element, marked) = render_icon(
+               image,
+               glyph,
+               || {
+                  if anchored {
+                     return None;
+                  }
+                  crate::voice_preview::GPUI.path(piece.voice.as_ref()?, None, icon.path())
+               },
+               |marker| {
+                  if icon.frames.len() > 1 {
+                     DREW_ANIMATED.set(true);
+                  }
+                  svg_icon(
+                     b,
+                     svg,
+                     marker.unwrap_or_else(|| icon.path()),
+                     icon_size,
+                     icon.color.map_or(hsla, argb_to_hsla),
+                  )
+               },
+            );
+            anchored |= marked;
             b.push_any(&mut icons, &mut element);
          }
-         row = b.push_div(row, icons);
+         // Retained native tooltips cannot revalidate account details.
+         if !anchored && piece.voice.is_some() && let Some(run) = name_run {
+            let id = format!("sunbird-name-{run}-{index}");
+            if let Some(mut tip) = crate::composer::buttons::with_tooltip(icons, &id, "In Voice Chat") {
+               b.push_any(&mut row, &mut tip);
+            }
+         } else {
+            row = b.push_div(row, icons);
+         }
       } else if !piece.text.is_empty()
          && let Some(line) = b.text_line_sized(
             &piece.text,
@@ -3071,7 +3118,7 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], name_gap: Option<f32>) 
    let b = Builder::new(sym);
    let icons = |piece: &Piece| name_gap.is_some() && SVG.get().is_some() && !piece.icons.is_empty();
    for (i, run) in pieces.chunk_by(|a, b| icons(a) == icons(b)).enumerate() {
-      let mut row = inline_row(&b, run, NAME_PIECE_PX);
+      let mut row = inline_row_weighted(&b, run, NAME_PIECE_PX, None, name_gap.map(|_| i));
       if let Some(lead) = name_gap {
          b.style_div(&mut row, |style| {
             let gap = if i == 0 { lead } else { 4.0 };
@@ -3127,7 +3174,7 @@ pub fn wrap_with_rows(
       }
    }
    for pieces in rows {
-      outer = b.push_div(outer, inline_row_weighted(&b, pieces, font_px, weight));
+      outer = b.push_div(outer, inline_row_weighted(&b, pieces, font_px, weight, None));
    }
    b.write_any(outer, sret);
    true
@@ -3322,6 +3369,17 @@ mod tests {
       assert!(!installed.ready_for(&update));
    }
 
+   #[test]
+   fn an_image_leaves_the_first_svg_probe_available() {
+      let mut probe = Some(std::borrow::Cow::Borrowed("speaker"));
+      let mut draw = |image, index| {
+         super::render_icon(image, index, || probe.take(), |path| path == Some("speaker"))
+      };
+      assert_eq!(draw(Some(true), 0), (true, false));
+      assert_eq!(draw(None, 1), (false, false));
+      assert_eq!(draw(None, 0), (true, true));
+   }
+
    #[cfg(x86_desktop)]
    fn marks(icons: &[usize]) -> Vec<super::Piece> {
       icons
@@ -3329,6 +3387,7 @@ mod tests {
          .map(|count| {
             super::Piece {
                text:  "text".to_owned(),
+               voice: None,
                color: None,
                icons: vec![
                   super::Icon {
