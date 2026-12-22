@@ -5,6 +5,7 @@
 //! [`plugin_harness::Paths::from_env`] reads them, which
 //! `scripts/test-plugins.nu` sets up.
 
+mod add_attachments;
 mod always_expand_roles;
 mod always_super;
 mod anonymise_file_names;
