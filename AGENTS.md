@@ -56,6 +56,7 @@ Read this file before changing code. Every fact here cost someone hours to learn
 | `scripts/*.nu` | `phoenix.nu` builds, patches, and installs on a phone; `site.nu` builds the site's native libs and wasm. |
 | `scripts/sunbird-{linux,macos}.sh` | Desktop installers served by the site. Each creates a launcher that fetches the loader before every start and never patches Discord's files (the Linux one swaps in a build the Updater tab staged). |
 | `scripts/install-discord.sh` | Installs a pinned or channel-latest Discord Phoenix into a per-user folder marked `.install-discord`, then Sunbird. On Linux only that folder is updated in place. |
+| `packaging/flatpak/` | The `tools.sunbird.Sunbird` Flatpak around `install-discord.sh` and `sunbird-linux.sh`; `build.sh` makes a signed, statically hosted repo and a bundle. |
 | `scripts/dev.ps1` | Windows dev loop (details below). |
 | `scripts/dev.nu` | Nushell version of `dev.ps1 -Desktop` and its debug-shell switches (`nu scripts/dev.nu --help`). |
 | `scripts/dev-macos.sh` | macOS dev loop: builds, copies plugins, relaunches the installed `Sunbird.app` copy with the new dylib, and wraps the debug shell (`help` lists commands). |

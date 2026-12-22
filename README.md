@@ -53,6 +53,28 @@ curl -fsSL https://assets.sunbird.tools/plugins/sunbird-macos.sh | sh -s -- --un
 
 On mobile, remove the Sunbird app as you would any other app.
 
+### Flatpak (unofficial)
+
+[`packaging/flatpak`](packaging/flatpak) packages the Linux installers as `tools.sunbird.Sunbird` for x86-64. It holds no Discord code: the first start downloads Discord Phoenix and the loader into the app's data folder, and needs a few minutes.
+
+```sh
+flatpak remote-add --user --if-not-exists sunbird https://luohoa97.github.io/sunbird/flatpak/sunbird.flatpakrepo
+flatpak install --user sunbird tools.sunbird.Sunbird
+```
+
+The sandbox has no access to your home folder beyond Downloads. It can use the whole unlocked keyring, since Discord keeps its login there.
+
+Rich presence apps look for Discord in `$XDG_RUNTIME_DIR`, where the sandbox cannot write. This links the Flatpak's socket there at every login, and replaces any other Discord's socket:
+
+```sh
+mkdir -p ~/.config/user-tmpfiles.d
+echo 'L+ %t/discord-ipc-0 - - - - app/tools.sunbird.Sunbird/discord-ipc-0' > ~/.config/user-tmpfiles.d/sunbird-rpc.conf
+systemctl --user enable --now systemd-tmpfiles-setup.service
+systemd-tmpfiles --user --create
+```
+
+Sunbird's own updater updates Discord and the loader, so `flatpak update` only updates the package. "Start at login" does nothing inside the sandbox, and opening Sunbird a second time while it runs can crash the second copy. `flatpak uninstall --delete-data tools.sunbird.Sunbird` removes it with its login.
+
 ## Plugins
 
 Plugins are how Sunbird changes Discord. Bundled plugins are Rust compiled to WebAssembly against `sunbird-sdk`, and custom plugins can also be JavaScript bundles that Sunbird runs in QuickJS with a typed `phoenix` object. A plugin can watch or change events as Discord handles them, add UI inside Discord, keep its own settings and data, and, only with permission, talk to Discord or the web.

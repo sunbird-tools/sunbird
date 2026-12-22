@@ -1,0 +1,64 @@
+# Sunbird with Discord Phoenix in a Flatpak. Discord is proprietary, so the
+# package holds only the installers: the first start downloads Discord and the
+# loader into the app's own data folder.
+id: tools.sunbird.Sunbird
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: sunbird-flatpak
+build-options:
+  no-debuginfo: true
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  # The GPU only: the camera and screen share come through portals.
+  - --device=dri
+  - --filesystem=xdg-download
+  - --talk-name=org.freedesktop.Notifications
+  # Discord keeps its login in the keyring and has no Secret portal support.
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # Discord's tray icon owns a name ending in its pid, which the sandbox
+  # makes 2. Flatpak can't wildcard after a dash.
+  - --own-name=org.kde.StatusNotifierItem-2-1
+modules:
+  # install-discord.sh unpacks Discord's package with it.
+  - name: brotli
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBROTLI_DISABLE_TESTS=ON
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /share/man
+    sources:
+      - type: archive
+        url: https://github.com/google/brotli/archive/refs/tags/v1.2.0.tar.gz
+        sha256: 816c96e8e8f193b40151dad7e8ff37b1221d019dbcb9c35cd3fadbfe6477dfec
+  - name: sunbird
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 sunbird-flatpak.sh /app/bin/sunbird-flatpak
+      - install -Dm644 -t /app/share/sunbird install-discord.sh sunbird-linux.sh rpc-bridge.py
+      - install -Dm644 -t /app/share/applications tools.sunbird.Sunbird.desktop
+      - install -Dm644 -t /app/share/metainfo tools.sunbird.Sunbird.metainfo.xml
+      # The icon the Linux installer writes, so there is one copy of it.
+      - sed -n '/^<svg /,/^<\/svg>/p' sunbird-linux.sh > icon.svg
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/tools.sunbird.Sunbird.svg
+    sources:
+      - type: file
+        path: sunbird-flatpak.sh
+      - type: file
+        path: rpc-bridge.py
+      - type: file
+        path: tools.sunbird.Sunbird.desktop
+      - type: file
+        path: tools.sunbird.Sunbird.metainfo.xml
+      - type: file
+        path: ../../scripts/install-discord.sh
+      - type: file
+        path: ../../scripts/sunbird-linux.sh

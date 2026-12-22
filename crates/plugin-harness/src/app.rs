@@ -2391,6 +2391,13 @@ impl Server {
       Channel(RECORDER.discord(|discord| discord.add_channel(Some(self.0))))
    }
 
+   /// A new role in it at `position`, higher ones first, that draws names in
+   /// `color`, `0xRRGGBB` with 0 for none.
+   #[must_use]
+   pub fn role(self, position: i64, color: u32) -> Role {
+      Role(RECORDER.discord(|discord| discord.add_role(self.0, position, color)))
+   }
+
    /// `user` as a member of it, joining them first.
    pub fn member(self, user: User) -> Member {
       RECORDER.discord(|discord| discord.join(self.0, user.0));
@@ -2474,7 +2481,18 @@ pub struct Member {
    user:   u64,
 }
 
+/// A role in a server.
+#[derive(Clone, Copy)]
+pub struct Role(u64);
+
 impl Member {
+   /// Gives them `role`.
+   #[must_use]
+   pub fn with_role(self, role: Role) -> Self {
+      RECORDER.discord(|discord| discord.give_role(self.server, self.user, role.0));
+      self
+   }
+
    pub fn nickname(self, nick: &str) {
       RECORDER.discord(|discord| discord.nick(self.server, self.user, nick));
    }

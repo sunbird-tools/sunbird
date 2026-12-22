@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>tools.sunbird.Sunbird</id>
+  <name>Sunbird</name>
+  <summary>Plugins and themes for Discord Phoenix</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <developer id="tools.sunbird">
+    <name>sunbird-tools</name>
+  </developer>
+  <description>
+    <p>Sunbird is a client modification for Discord Phoenix. The first start
+    downloads Discord Phoenix and Sunbird. Sunbird is not affiliated with
+    Discord.</p>
+  </description>
+  <launchable type="desktop-id">tools.sunbird.Sunbird.desktop</launchable>
+  <url type="homepage">https://sunbird.tools/</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+</component>

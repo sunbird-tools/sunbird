@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sunbird
+Comment=Discord with Sunbird
+Exec=sunbird-flatpak %U
+Icon=tools.sunbird.Sunbird
+Terminal=false
+Categories=Network;InstantMessaging;
+MimeType=x-scheme-handler/discord;
+StartupWMClass=com.discord.libdiscord

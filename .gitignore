@@ -74,6 +74,12 @@
 !frida/package.json
 !frida/package-lock.json
 
+!packaging/
+!packaging/flatpak/
+!packaging/flatpak/*.sh
+!packaging/flatpak/*.py
+!packaging/flatpak/tools.sunbird.Sunbird.*
+
 !nix/
 !nix/*.nix
 !nix/*.nu
