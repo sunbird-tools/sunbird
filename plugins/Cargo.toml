@@ -38,6 +38,7 @@ members  = [
   "horizontal-server-list",
   "ignore-calls",
   "image-zoom",
+  "longer-texts",
   "member-count",
   "message-latency",
   "message-tags",
