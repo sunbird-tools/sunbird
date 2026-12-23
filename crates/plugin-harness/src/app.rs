@@ -1506,6 +1506,12 @@ impl App {
          .collect()
    }
 
+   /// Whether the plugin currently has a button mounted in `slot`.
+   #[must_use]
+   pub fn has_button(&self, slot: MountSlot) -> bool {
+      RECORDER.button(slot).is_some()
+   }
+
    /// The button the plugin mounted in `slot`.
    ///
    /// # Panics

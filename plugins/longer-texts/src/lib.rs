@@ -75,6 +75,7 @@ use sunbird::plugin::{
       Mounted,
       Node,
       current_place,
+      insert_composer,
       mount,
       toast,
    },
@@ -229,19 +230,24 @@ impl Options {
 }
 
 struct SendJob {
-   channel:    u64,
-   sender:     Option<u64>,
-   parts:      Vec<String>,
-   meta:       Option<MessageMeta>,
-   delay_ms:   u64,
-   show_toast: bool,
+   channel:            u64,
+   sender:             Option<u64>,
+   original_text:      String,
+   parts:              Vec<String>,
+   join:               &'static str,
+   meta:               Option<MessageMeta>,
+   delay_ms:           u64,
+   show_toast:         bool,
+   restore_on_failure: bool,
+   from_button:        bool,
 }
 
 struct Hooks {
-   _send:          SendHook,
-   _interceptor:   Interceptor,
-   button_node:    Option<Node>,
-   button_mounted: Option<Mounted>,
+   _send:            SendHook,
+   _interceptor:     Interceptor,
+   button_node:      Option<Node>,
+   button_mounted:   Option<Mounted>,
+   last_mount_error: Option<&'static str>,
 }
 
 thread_local! {
@@ -249,6 +255,8 @@ thread_local! {
    static LIMITER: RefCell<RateLimiter> = RefCell::new(RateLimiter::new());
    static BUSY: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
    static PENDING: RefCell<HashMap<u64, SendJob>> = RefCell::new(HashMap::new());
+   static SAVED_REMAINDERS: RefCell<HashMap<(Option<u64>, u64), String>> = RefCell::new(HashMap::new());
+   static LAST_BUTTON_SENT: RefCell<HashMap<(Option<u64>, u64), String>> = RefCell::new(HashMap::new());
    static MOBILE_REFUSED: RefCell<Option<(Option<u64>, String)>> = const { RefCell::new(None) };
    static NEXT_JOB: Cell<u64> = const { Cell::new(0) };
    static NEXT_NONCE: Cell<u64> = const { Cell::new(0) };
@@ -302,12 +310,20 @@ fn extract_meta(root: &Value) -> MessageMeta {
 
 /// Validates and queues a split send job. Returns `true` when the job was
 /// accepted and scheduled, so the caller should drop the original send.
-fn queue_split(text: &str, channel: Option<u64>, meta: Option<MessageMeta>, options: &Options) -> bool {
+fn queue_split(
+   text: &str,
+   channel: Option<u64>,
+   meta: Option<MessageMeta>,
+   options: &Options,
+   restore_on_failure: bool,
+   from_button: bool,
+) -> bool {
    let Some(channel) = channel.or_else(|| current_place().channel) else {
       toast("No open channel to send split message");
       return false;
    };
-   let parts = split_message(text, options.max_chars(), options.mode.to_mode(), options.numbering);
+   let mode = options.mode.to_mode();
+   let parts = split_message(text, options.max_chars(), mode, options.numbering);
    if parts.is_empty() {
       return false;
    }
@@ -332,13 +348,18 @@ fn queue_split(text: &str, channel: Option<u64>, meta: Option<MessageMeta>, opti
    }
    let id = NEXT_JOB.get().wrapping_add(1);
    NEXT_JOB.set(id);
+   let join = if mode == Mode::Exact { "" } else { "\n" };
    let job = SendJob {
       channel,
       sender: current_user(),
+      original_text: text.to_owned(),
       parts,
+      join,
       meta,
       delay_ms: options.delay(),
       show_toast: options.show_toast,
+      restore_on_failure,
+      from_button,
    };
    PENDING.with_borrow_mut(|pending| pending.insert(id, job));
    defer(DEFER_SEND, id);
@@ -449,6 +470,7 @@ async fn send_chunk(
 
 async fn run_job(job: SendJob) {
    let total = job.parts.len();
+   let mut sent_count = 0usize;
    let mut outcome = Ok(());
 
    for (index, part) in job.parts.iter().enumerate() {
@@ -467,28 +489,77 @@ async fn run_job(job: SendJob) {
          outcome = Err(format!("Stopped at part {} of {total}: {err}", index + 1));
          break;
       }
+      sent_count = index + 1;
    }
 
    BUSY.with_borrow_mut(|busy| busy.remove(&job.channel));
 
    match outcome {
-      Ok(()) if job.show_toast => {
-         if total == 1 {
-            toast("Sent message");
-         } else {
-            toast(&format!("Sent {total} parts"));
+      Ok(()) => {
+         SAVED_REMAINDERS.with_borrow_mut(|saved| saved.remove(&(job.sender, job.channel)));
+         if job.from_button {
+            LAST_BUTTON_SENT.with_borrow_mut(|sent| {
+               sent.insert((job.sender, job.channel), job.original_text);
+            });
+         }
+         if job.show_toast {
+            if total == 1 {
+               toast("Sent message");
+            } else {
+               toast(&format!("Sent {total} parts"));
+            }
          }
       },
-      Ok(()) => {},
       Err(err) => {
-         write(Level::Warn, &err);
-         toast(&err);
+         let mut note = "";
+         let unsent = &job.parts[sent_count..];
+         if job.restore_on_failure && !unsent.is_empty() {
+            let same_account = job.sender.is_none() || current_user() == job.sender;
+            let same_channel = current_place().channel == Some(job.channel);
+            let empty_composer = composer_text().is_some_and(|t| t.is_empty());
+            let restored = same_account
+               && same_channel
+               && empty_composer
+               && insert_composer(&unsent.join(job.join)).is_ok();
+            if restored {
+               SAVED_REMAINDERS.with_borrow_mut(|saved| saved.remove(&(job.sender, job.channel)));
+               note = " (unsent text restored)";
+            } else {
+               SAVED_REMAINDERS.with_borrow_mut(|saved| {
+                  saved.insert((job.sender, job.channel), unsent.join(job.join));
+               });
+               note = " (unsent text saved)";
+            }
+         }
+         let message = format!("{err}{note}");
+         write(Level::Warn, &message);
+         toast(&message);
       },
    }
 }
 
 fn update_button_visibility() {
-   let should_show = composer_text().is_some_and(|text| char_count(&text) > DISCORD_CHAR_LIMIT);
+   let mut draft = composer_text();
+   if let Some(channel) = current_place().channel {
+      let key = (current_user(), channel);
+      if draft.as_deref() == Some("") {
+         let saved = SAVED_REMAINDERS.with_borrow_mut(|map| map.remove(&key));
+         if let Some(text) = saved
+            && insert_composer(&text).is_ok()
+         {
+            toast("Restored unsent text");
+            draft = Some(text);
+         }
+      }
+      LAST_BUTTON_SENT.with_borrow_mut(|sent| {
+         if let Some(previous) = sent.get(&key)
+            && draft.as_deref() != Some(previous.as_str())
+         {
+            sent.remove(&key);
+         }
+      });
+   }
+   let should_show = draft.is_some_and(|text| char_count(&text) > DISCORD_CHAR_LIMIT);
    HOOKS.with_borrow_mut(|hooks| {
       let Some(hooks) = hooks.as_mut() else {
          return;
@@ -496,9 +567,16 @@ fn update_button_visibility() {
       if should_show && hooks.button_mounted.is_none() {
          if let Some(node) = &hooks.button_node {
             match mount(Slot::ComposerActions.name(), node) {
-               Ok(mounted) => hooks.button_mounted = Some(mounted),
+               Ok(mounted) => {
+                  hooks.button_mounted = Some(mounted);
+                  hooks.last_mount_error = None;
+               },
                Err(err) => {
-                  write(Level::Info, &format!("no composer button: {}", err.name()));
+                  let name = err.name();
+                  if hooks.last_mount_error != Some(name) {
+                     hooks.last_mount_error = Some(name);
+                     write(Level::Warn, &format!("no composer button: {name}"));
+                  }
                },
             }
          }
@@ -539,20 +617,21 @@ impl Plugin for LongerTexts {
       ) {
          Ok(node) => Some(node),
          Err(err) => {
-            write(Level::Info, &format!("no composer button: {}", err.name()));
+            write(Level::Warn, &format!("no composer button: {}", err.name()));
             None
          },
       };
 
       let has_watcher = button_node.is_some();
       HOOKS.set(Some(Hooks {
-         _send:          hook_send(0),
-         _interceptor:   intercept_requests(0, &Route {
+         _send:            hook_send(0),
+         _interceptor:     intercept_requests(0, &Route {
             method:   Some(Method::Post),
             endpoint: Api::Messages.into(),
          }),
          button_node,
-         button_mounted: None,
+         button_mounted:   None,
+         last_mount_error: None,
       }));
       if has_watcher {
          update_button_visibility();
@@ -573,7 +652,9 @@ impl Plugin for LongerTexts {
       if !options.enabled || char_count(&text) <= options.max_chars() {
          return messages_handler::Verdict::Keep;
       }
-      if queue_split(&text, place.channel, None, &options) {
+      // WIT `on-send` does not yet carry reply/attachment/sticker/allowed_mentions
+      // metadata, so `meta` is unavailable on mobile until the host API exposes it.
+      if queue_split(&text, place.channel, None, &options, true, false) {
          messages_handler::Verdict::Drop
       } else {
          MOBILE_REFUSED.set(Some((place.channel, text)));
@@ -617,7 +698,7 @@ impl Plugin for LongerTexts {
          return discord_write_handler::RequestVerdict::Keep;
       }
       let meta = extract_meta(&root);
-      if queue_split(&content, request.channel, Some(meta), &options) {
+      if queue_split(&content, request.channel, Some(meta), &options, true, false) {
          discord_write_handler::RequestVerdict::Drop
       } else {
          discord_write_handler::RequestVerdict::Keep
@@ -639,7 +720,20 @@ impl Plugin for LongerTexts {
       if !matches!(event, ui_handler::Event::Press) {
          return;
       }
-      let Some(text) = composer_text() else {
+      let Some(target) = place.channel else {
+         toast("No open channel to send split message");
+         return;
+      };
+      // WIT `ui-handler.on-event` does not yet bundle the composer text with the
+      // press event, so bracket the read with channel checks to narrow the race.
+      let before = current_place().channel;
+      let text = composer_text();
+      let after = current_place().channel;
+      if before != Some(target) || after != Some(target) {
+         toast("Channel changed; nothing sent");
+         return;
+      }
+      let Some(text) = text else {
          toast("No message box found");
          return;
       };
@@ -647,7 +741,14 @@ impl Plugin for LongerTexts {
          toast("Message is not over 2000 characters");
          return;
       }
+      let key = (current_user(), target);
+      if LAST_BUTTON_SENT.with_borrow(|sent| sent.get(&key).is_some_and(|prev| prev == &text)) {
+         toast("Already sent this draft. Edit or clear the message box to send again.");
+         return;
+      }
+      // WIT has no composer metadata API or draft-clear API yet; `meta` is None
+      // and `LAST_BUTTON_SENT` prevents accidental duplicate sends of the same draft.
       let options = Options::load();
-      let _ = queue_split(&text, place.channel, None, &options);
+      let _ = queue_split(&text, Some(target), None, &options, false, true);
    }
 }

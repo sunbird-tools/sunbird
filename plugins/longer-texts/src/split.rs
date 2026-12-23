@@ -637,6 +637,9 @@ pub const fn should_retry_status(status: u16) -> bool {
 #[derive(Default)]
 struct ChannelBucket {
    sent_at:        VecDeque<u64>,
+   /// Latest successful send time, kept outside `sent_at` so slowmode still
+   /// sees it after the 5s burst window expires.
+   last_sent_at:   Option<u64>,
    cooldown_until: u64,
    /// Learned slowmode spacing `(gap_ms, expires_at_ms)`.
    slowmode:       Option<(u64, u64)>,
@@ -695,7 +698,7 @@ impl RateLimiter {
       if let Some(bucket) = self.channels.get_mut(&channel) {
          bucket.prune(now_ms);
          target = target.max(bucket.cooldown_until);
-         if let Some(&last_sent) = bucket.sent_at.back() {
+         if let Some(last_sent) = bucket.last_sent_at {
             if !is_first_in_batch {
                target = target.max(last_sent.saturating_add(base_delay_ms));
             }
@@ -717,6 +720,7 @@ impl RateLimiter {
       let bucket = self.channels.entry(channel).or_default();
       bucket.prune(now_ms);
       bucket.sent_at.push_back(now_ms);
+      bucket.last_sent_at = Some(bucket.last_sent_at.map_or(now_ms, |prev| prev.max(now_ms)));
       if self.channels.len() > PRUNE_THRESHOLD {
          self.channels.retain(|_, b| {
             b.prune(now_ms);
@@ -735,46 +739,59 @@ impl RateLimiter {
       code: Option<u64>,
       attempt: u32,
    ) -> RateDecision {
+      const MAX_SLOWMODE_WAIT_SECS: f64 = 15.0;
+      const MAX_RETRY_WAIT_SECS: f64 = 60.0;
+      const MAX_DISPLAY_SECS: f64 = 1e18;
+
+      let valid_secs = retry_after_secs.filter(|s| s.is_finite() && *s >= 0.0);
+      let wait_ms = if let Some(secs) = valid_secs {
+         let raw_ms = (secs * 1000.0).ceil();
+         #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped non-negative finite float"
+         )]
+         {
+            raw_ms.min(f64::from(u32::MAX)) as u64 + RETRY_PAD_MS
+         }
+      } else {
+         let shift = attempt.min(5);
+         DEFAULT_RETRY_BASE_MS
+            .saturating_mul(1u64 << shift)
+            .min(MAX_BACKOFF_MS)
+      };
+
+      // Always record cooldowns before deciding whether this job aborts so later
+      // jobs in the same channel or across channels still respect the 429.
+      let cooldown_ms = wait_ms.min(MAX_HOST_SLEEP_MS);
+      let until = now_ms.saturating_add(cooldown_ms);
+      let bucket = self.channels.entry(channel).or_default();
+      bucket.cooldown_until = bucket.cooldown_until.max(until);
+      if code == Some(SLOWMODE_CODE) && valid_secs.is_some() {
+         bucket.slowmode = Some((cooldown_ms, now_ms.saturating_add(SLOWMODE_TTL_MS)));
+      }
+      if global {
+         self.global_cooldown_until = self.global_cooldown_until.max(until);
+      }
+
       if attempt >= MAX_RETRIES {
          return RateDecision::Abort("HTTP 429".to_owned());
       }
-      let wait_ms = if let Some(secs) = retry_after_secs.filter(|s| s.is_finite() && *s >= 0.0) {
-         const MAX_SLOWMODE_WAIT_SECS: f64 = 15.0;
-         const MAX_RETRY_WAIT_SECS: f64 = 60.0;
-         const MAX_DISPLAY_SECS: f64 = 1e18;
-         if code == Some(SLOWMODE_CODE) {
-            let raw_ms = (secs * 1000.0).ceil();
-            if secs > MAX_SLOWMODE_WAIT_SECS {
+      if let Some(secs) = valid_secs {
+         if code == Some(SLOWMODE_CODE) && secs > MAX_SLOWMODE_WAIT_SECS {
+            return RateDecision::Abort(if secs > MAX_DISPLAY_SECS {
+               "Slowmode active".to_owned()
+            } else {
                #[expect(
                   clippy::cast_possible_truncation,
                   clippy::cast_sign_loss,
-                  reason = "clamped non-negative finite float"
+                  reason = "bounded to MAX_DISPLAY_SECS"
                )]
-               let padded = raw_ms.min(f64::from(u32::MAX)) as u64 + RETRY_PAD_MS;
-               let bucket = self.channels.entry(channel).or_default();
-               bucket.slowmode = Some((padded, now_ms.saturating_add(SLOWMODE_TTL_MS)));
-               return RateDecision::Abort(if secs > MAX_DISPLAY_SECS {
-                  "Slowmode active".to_owned()
-               } else {
-                  #[expect(
-                     clippy::cast_possible_truncation,
-                     clippy::cast_sign_loss,
-                     reason = "bounded to MAX_DISPLAY_SECS"
-                  )]
-                  let display = secs.ceil() as u64;
-                  format!("Slowmode active ({display}s wait)")
-               });
-            }
-            #[expect(
-               clippy::cast_possible_truncation,
-               clippy::cast_sign_loss,
-               reason = "bounded to MAX_SLOWMODE_WAIT_SECS"
-            )]
-            let padded = raw_ms as u64 + RETRY_PAD_MS;
-            let bucket = self.channels.entry(channel).or_default();
-            bucket.slowmode = Some((padded, now_ms.saturating_add(SLOWMODE_TTL_MS)));
-            padded
-         } else if secs > MAX_RETRY_WAIT_SECS {
+               let display = secs.ceil() as u64;
+               format!("Slowmode active ({display}s wait)")
+            });
+         }
+         if code != Some(SLOWMODE_CODE) && secs > MAX_RETRY_WAIT_SECS {
             return RateDecision::Abort(if secs > MAX_DISPLAY_SECS {
                "Rate limited for too long".to_owned()
             } else {
@@ -786,27 +803,7 @@ impl RateLimiter {
                let display = secs.ceil() as u64;
                format!("Rate limited for {display}s")
             });
-         } else {
-            #[expect(
-               clippy::cast_possible_truncation,
-               clippy::cast_sign_loss,
-               reason = "bounded to MAX_RETRY_WAIT_SECS"
-            )]
-            {
-               (secs * 1000.0).ceil() as u64 + RETRY_PAD_MS
-            }
          }
-      } else {
-         let shift = attempt.min(5);
-         DEFAULT_RETRY_BASE_MS
-            .saturating_mul(1u64 << shift)
-            .min(MAX_BACKOFF_MS)
-      };
-      let until = now_ms.saturating_add(wait_ms);
-      let bucket = self.channels.entry(channel).or_default();
-      bucket.cooldown_until = bucket.cooldown_until.max(until);
-      if global {
-         self.global_cooldown_until = self.global_cooldown_until.max(until);
       }
       RateDecision::Wait(clamp_sleep_ms(wait_ms))
    }
@@ -1106,6 +1103,46 @@ mod tests {
          rl.on_rate_limited(4, 0, Some(60.0), false, None, 0),
          RateDecision::Wait(60_150)
       );
+   }
+
+   #[test]
+   fn rate_limiter_records_cooldown_before_aborting() {
+      let mut rl = RateLimiter::new();
+      assert_eq!(
+         rl.on_rate_limited(1, 1000, Some(120.0), true, None, 0),
+         RateDecision::Abort("Rate limited for 120s".to_owned())
+      );
+      // Global cooldown still applies to a new job in another channel.
+      assert_eq!(rl.global_wait_ms(1000), 120_150);
+      assert_eq!(rl.wait_before_send(2, 1000, 600, true), 120_150);
+
+      let mut rl = RateLimiter::new();
+      assert_eq!(
+         rl.on_rate_limited(1, 500, Some(10.0), true, None, MAX_RETRIES),
+         RateDecision::Abort("HTTP 429".to_owned())
+      );
+      assert_eq!(rl.global_wait_ms(500), 10_150);
+      assert_eq!(rl.wait_before_send(2, 500, 600, true), 10_150);
+
+      let mut rl = RateLimiter::new();
+      assert_eq!(
+         rl.on_rate_limited(1, 0, Some(120.0), false, None, 0),
+         RateDecision::Abort("Rate limited for 120s".to_owned())
+      );
+      assert_eq!(rl.wait_before_send(1, 0, 600, true), 120_150);
+      assert_eq!(rl.wait_before_send(2, 0, 600, true), 0);
+   }
+
+   #[test]
+   fn slowmode_keeps_last_sent_time_past_burst_window() {
+      let mut rl = RateLimiter::new();
+      assert_eq!(
+         rl.on_rate_limited(1, 0, Some(10.0), false, Some(SLOWMODE_CODE), 0),
+         RateDecision::Wait(10_150)
+      );
+      rl.record_sent(1, 0);
+      // Six seconds later, the 5s burst deque is empty, but slowmode still waits 4,150 ms.
+      assert_eq!(rl.wait_before_send(1, 6_000, 600, true), 4_150);
    }
 
    #[test]
