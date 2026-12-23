@@ -1549,6 +1549,9 @@ pub(crate) fn intercept_gateway_send(hooks: &[WasmSend], op: u32, frame: &str) -
       }
       let d = fields.get("d").map_or("null", |d| d.get()).to_owned();
       let verdict = session.blocking(async |accessor, exports| {
+         if !crate::gateway::send_hook_registered(hook.id) {
+            return Ok(FrameVerdict::Keep);
+         }
          let Some(handler) = exports.gateway_send.as_ref() else {
             return Ok(FrameVerdict::Keep);
          };
