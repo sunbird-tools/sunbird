@@ -962,6 +962,17 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "chat mention painter",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let style = role_colors::mention_style(ix)?;
+            role_colors::mention_painter(ix, style.style_at).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "composer mention",
       families: DESKTOP,
       run:      |ix| {

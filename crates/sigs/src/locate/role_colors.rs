@@ -110,6 +110,132 @@ pub fn mention_style(ix: &Index<'_>) -> Found<MentionStyle> {
    })
 }
 
+/// The chat's text painter, where it searches a markup's runs itself instead
+/// of calling [`MentionStyle::style_at`].
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MentionPainter {
+   /// `fn(out, &Markup, ..)`, seven arguments in all.
+   pub paint:  usize,
+   /// Where markup keeps its runs' pointer, with their count 8 bytes on.
+   pub runs:   isize,
+   /// The size of a run, which opens with the length of its text.
+   pub stride: usize,
+   /// Where a run keeps its style.
+   pub style:  isize,
+}
+
+/// [`MentionPainter`], or `None` where the chat calls `style_at`. Windows
+/// 2.0.101989 inlined it there, and left it to forum cards and notices.
+pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionPainter>> {
+   let Some(markup) = ix.isa.arg(1).filter(|_| ix.isa.arg(4).is_none()) else {
+      return Ok(None);
+   };
+   let tree = ix.source("markup/src/chat/tree.rs");
+   let shapers = callees(ix, &tree.iter().copied().collect::<Vec<_>>());
+   let painters = callees(ix, &shapers);
+   if painters.iter().any(|func| func.calls().contains(&style_at)) {
+      return Ok(None);
+   }
+   let steps = ix.func(style_at)?.steps();
+   let (_, runs, stride) =
+      run_search(ix, &steps).ok_or("the style of a text position multiplies no run count")?;
+   // The run's address moves past its length to the style the copy reads.
+   let style = steps
+      .iter()
+      .find_map(|step| {
+         match step.op {
+            Op::Offset { reg, base, offset } if reg == base && (1..0x20).contains(&offset) => {
+               Some(offset)
+            },
+            _ => None,
+         }
+      })
+      .ok_or("the style of a text position copies from no run")?;
+   let paint = only(
+      painters
+         .iter()
+         .filter(|func| {
+            let steps = func.steps();
+            (0..steps.len()).any(|from| {
+               run_search(ix, &steps[from..steps.len().min(from + RUN_SEARCH)]).is_some_and(
+                  |(base, at, size)| {
+                     (at, size) == (runs, stride) && holds_arg(&steps[..from], base, markup)
+                  },
+               )
+            })
+         })
+         .map(|func| func.start)
+         .collect::<Vec<_>>(),
+      "the chat's text painter",
+   )?;
+   Ok(Some(MentionPainter {
+      paint,
+      runs,
+      stride,
+      style,
+   }))
+}
+
+/// How many steps a search loads a markup's runs and scales their count in.
+const RUN_SEARCH: usize = 12;
+
+/// `(markup, runs, stride)` where `steps` start to search a markup's runs: the
+/// count and pointer of one `Vec`, with the count multiplied by a run's size.
+fn run_search(ix: &Index<'_>, steps: &[Step]) -> Option<(Reg, isize, usize)> {
+   let load = |step: &Step| {
+      match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } => Some((base, offset)),
+         _ => None,
+      }
+   };
+   let first = steps.iter().position(|step| load(step).is_some())?;
+   let (base, count) = load(&steps[first])?;
+   let near = &steps[first..steps.len().min(first + RUN_SEARCH)];
+   near
+      .iter()
+      .any(|step| load(step) == Some((base, count - 8)))
+      .then_some(())?;
+   let stride = near.iter().find_map(|step| {
+      matches!(step.native, Native::X86(Mnemonic::Imul)).then_some(())?;
+      let code = ix.image.read(step.at, usize::from(step.len))?;
+      let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
+      (insn.op_count() == 3).then(|| usize::try_from(insn.immediate(2)).ok())?
+   })?;
+   Some((base, count - 8, stride))
+}
+
+/// Whether `reg` holds the argument that arrived in `arg` after `steps`,
+/// reloaded from the slot the opening saved it in.
+fn holds_arg(steps: &[Step], reg: Reg, arg: Reg) -> bool {
+   let Some(Op::Load {
+      base: frame,
+      offset: slot,
+      ..
+   }) = steps
+      .iter()
+      .rev()
+      .find(|step| step.writes & 1 << reg != 0)
+      .map(|step| step.op)
+   else {
+      return false;
+   };
+   steps
+      .iter()
+      .take_while(|step| step.writes & 1 << arg == 0)
+      .any(|step| {
+         matches!(
+            step.op,
+            Op::Store { value: Value::Reg(value), base, offset, size: 8 }
+               if (value, base, offset) == (arg, frame, slot)
+         )
+      })
+}
+
 /// Every function `funcs` call, each once.
 fn callees<'ix>(ix: &'ix Index<'ix>, funcs: &[Func<'ix>]) -> Vec<Func<'ix>> {
    let mut starts = funcs.iter().flat_map(Func::calls).collect::<Vec<_>>();
