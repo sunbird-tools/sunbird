@@ -114,7 +114,7 @@ pub fn mention_style(ix: &Index<'_>) -> Found<MentionStyle> {
 /// of calling [`MentionStyle::style_at`].
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MentionPainter {
-   /// `fn(out, &Markup, ..)`, seven arguments in all.
+   /// `fn(out, &Markup, ..)`, eight arguments at most.
    pub paint:  usize,
    /// Where markup keeps its runs' pointer, with their count 8 bytes on.
    pub runs:   isize,
@@ -139,18 +139,25 @@ pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionP
    let steps = ix.func(style_at)?.steps();
    let (_, runs, stride) =
       run_search(ix, &steps).ok_or("the style of a text position multiplies no run count")?;
-   // The run's address moves past its length to the style the copy reads.
-   let style = steps
+   let copy = only(
+      (0..steps.len())
+         .filter(|&at| copies_run(ix, &steps[at]))
+         .collect(),
+      "the copy of a run's style",
+   )?;
+   // The copy's source moves past the run's length to its style.
+   let source = steps[..copy]
       .iter()
-      .find_map(|step| {
-         match step.op {
-            Op::Offset { reg, base, offset } if reg == base && (1..0x20).contains(&offset) => {
-               Some(offset)
-            },
-            _ => None,
-         }
-      })
-      .ok_or("the style of a text position copies from no run")?;
+      .rev()
+      .find(|step| step.writes & 1 << RSI != 0);
+   let Some(Op::Offset {
+      base: RSI,
+      offset: style,
+      ..
+   }) = source.map(|step| step.op)
+   else {
+      return Err("the style of a text position copies from no run".to_owned());
+   };
    let paint = only(
       painters
          .iter()
@@ -159,7 +166,7 @@ pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionP
             (0..steps.len()).any(|from| {
                run_search(ix, &steps[from..steps.len().min(from + RUN_SEARCH)]).is_some_and(
                   |(base, at, size)| {
-                     (at, size) == (runs, stride) && holds_arg(&steps[..from], base, markup)
+                     (at, size) == (runs, stride) && holds_arg(ix, &steps[..=from], base, markup)
                   },
                )
             })
@@ -168,6 +175,7 @@ pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionP
          .collect::<Vec<_>>(),
       "the chat's text painter",
    )?;
+   super::passes_on(ix, &ix.func(paint)?)?;
    Ok(Some(MentionPainter {
       paint,
       runs,
@@ -176,6 +184,8 @@ pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionP
    }))
 }
 
+/// The register a block copy reads from.
+const RSI: Reg = 6;
 /// How many steps a search loads a markup's runs and scales their count in.
 const RUN_SEARCH: usize = 12;
 
@@ -185,55 +195,37 @@ fn run_search(ix: &Index<'_>, steps: &[Step]) -> Option<(Reg, isize, usize)> {
    let load = |step: &Step| {
       match step.op {
          Op::Load {
+            reg,
             base,
             offset,
             size: 8,
-            ..
-         } => Some((base, offset)),
+         } => Some((reg, base, offset)),
          _ => None,
       }
    };
    let first = steps.iter().position(|step| load(step).is_some())?;
-   let (base, count) = load(&steps[first])?;
-   let near = &steps[first..steps.len().min(first + RUN_SEARCH)];
+   let (count, base, at) = load(&steps[first])?;
+   let near = &steps[first + 1..steps.len().min(first + RUN_SEARCH)];
    near
       .iter()
-      .any(|step| load(step) == Some((base, count - 8)))
+      .any(|step| load(step).is_some_and(|(_, from, slot)| (from, slot) == (base, at - 8)))
       .then_some(())?;
-   let stride = near.iter().find_map(|step| {
-      matches!(step.native, Native::X86(Mnemonic::Imul)).then_some(())?;
-      let code = ix.image.read(step.at, usize::from(step.len))?;
-      let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
-      (insn.op_count() == 3).then(|| usize::try_from(insn.immediate(2)).ok())?
-   })?;
-   Some((base, count - 8, stride))
+   // The count's next write scales it in place.
+   let scale = near.iter().find(|step| step.writes & 1 << count != 0)?;
+   matches!(scale.native, Native::X86(Mnemonic::Imul)).then_some(())?;
+   let code = ix.image.read(scale.at, usize::from(scale.len))?;
+   let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
+   (insn.op_count() == 3 && insn.op1_register() == insn.op0_register()).then_some(())?;
+   let stride = usize::try_from(insn.immediate(2)).ok()?;
+   Some((base, at - 8, stride))
 }
 
-/// Whether `reg` holds the argument that arrived in `arg` after `steps`,
-/// reloaded from the slot the opening saved it in.
-fn holds_arg(steps: &[Step], reg: Reg, arg: Reg) -> bool {
-   let Some(Op::Load {
-      base: frame,
-      offset: slot,
-      ..
-   }) = steps
-      .iter()
-      .rev()
-      .find(|step| step.writes & 1 << reg != 0)
-      .map(|step| step.op)
-   else {
-      return false;
-   };
-   steps
-      .iter()
-      .take_while(|step| step.writes & 1 << arg == 0)
-      .any(|step| {
-         matches!(
-            step.op,
-            Op::Store { value: Value::Reg(value), base, offset, size: 8 }
-               if (value, base, offset) == (arg, frame, slot)
-         )
-      })
+/// Whether `reg` holds the argument that arrived in `arg` before the last of
+/// `steps`.
+fn holds_arg(ix: &Index<'_>, steps: &[Step], reg: Reg, arg: Reg) -> bool {
+   let mut holds = false;
+   flow::follow(ix.isa, steps, arg, |_, copies| holds = copies(reg));
+   holds
 }
 
 /// Every function `funcs` call, each once.

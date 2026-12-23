@@ -20,7 +20,9 @@ const PLAIN: u32 = 2;
 type StyleAt = unsafe extern "C" fn(*mut u8, *const u8, usize) -> *mut u8;
 
 /// Win64 passes every argument past the fourth, floats included, in a slot.
-type Paint = unsafe extern "C" fn(*mut u8, *const u8, usize, usize, usize, usize, usize) -> *mut u8;
+/// The locator checks that the painter takes no more than these eight.
+type Paint =
+   unsafe extern "C" fn(*mut u8, *const u8, usize, usize, usize, usize, usize, usize) -> *mut u8;
 
 static HOOK: OnceLock<(MentionStyle, StyleAt)> = OnceLock::new();
 static PAINTER: OnceLock<(MentionPainter, Paint)> = OnceLock::new();
@@ -94,14 +96,16 @@ unsafe extern "C" fn paint_detour(
    s0: usize,
    s1: usize,
    s2: usize,
+   s3: usize,
 ) -> *mut u8 {
    let (painter, orig) = PAINTER.wait();
    // SAFETY: the caller's own arguments.
    let plain = unsafe { color_runs(painter, markup) };
    // SAFETY: the caller's own arguments.
-   let element = unsafe { orig(out, markup, a2, a3, s0, s1, s2) };
+   let element = unsafe { orig(out, markup, a2, a3, s0, s1, s2, s3) };
    for (tag, color, rgb) in plain {
-      // SAFETY: the markup outlives its paint, and only this thread paints it.
+      // SAFETY: the painter borrows the markup, so its runs stay where they
+      // are until it returns, and only this thread paints it.
       unsafe {
          tag.cast::<u32>().write_unaligned(PLAIN);
          color.cast::<u32>().write_unaligned(rgb);
