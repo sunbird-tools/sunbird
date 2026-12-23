@@ -137,7 +137,7 @@ pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionP
       return Ok(None);
    }
    let steps = ix.func(style_at)?.steps();
-   let (_, runs, stride) =
+   let (_, _, runs, stride) =
       run_search(ix, &steps).ok_or("the style of a text position multiplies no run count")?;
    let copy = only(
       (0..steps.len())
@@ -165,8 +165,9 @@ pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionP
             let steps = func.steps();
             (0..steps.len()).any(|from| {
                run_search(ix, &steps[from..steps.len().min(from + RUN_SEARCH)]).is_some_and(
-                  |(base, at, size)| {
-                     (at, size) == (runs, stride) && holds_arg(ix, &steps[..=from], base, markup)
+                  |(load, base, at, size)| {
+                     (at, size) == (runs, stride)
+                        && holds_arg(ix, &steps[..=from + load], base, markup)
                   },
                )
             })
@@ -189,9 +190,10 @@ const RSI: Reg = 6;
 /// How many steps a search loads a markup's runs and scales their count in.
 const RUN_SEARCH: usize = 12;
 
-/// `(markup, runs, stride)` where `steps` start to search a markup's runs: the
-/// count and pointer of one `Vec`, with the count multiplied by a run's size.
-fn run_search(ix: &Index<'_>, steps: &[Step]) -> Option<(Reg, isize, usize)> {
+/// `(load, markup, runs, stride)` where `steps` start to search a markup's
+/// runs: the count and pointer of one `Vec`, with the count, loaded by step
+/// `load`, multiplied by a run's size.
+fn run_search(ix: &Index<'_>, steps: &[Step]) -> Option<(usize, Reg, isize, usize)> {
    let load = |step: &Step| {
       match step.op {
          Op::Load {
@@ -206,6 +208,8 @@ fn run_search(ix: &Index<'_>, steps: &[Step]) -> Option<(Reg, isize, usize)> {
    let first = steps.iter().position(|step| load(step).is_some())?;
    let (count, base, at) = load(&steps[first])?;
    let near = &steps[first + 1..steps.len().min(first + RUN_SEARCH)];
+   // A call clobbers the loaded count without a write of its own.
+   let near = near.split(flow::calls).next()?;
    near
       .iter()
       .any(|step| load(step).is_some_and(|(_, from, slot)| (from, slot) == (base, at - 8)))
@@ -217,7 +221,7 @@ fn run_search(ix: &Index<'_>, steps: &[Step]) -> Option<(Reg, isize, usize)> {
    let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
    (insn.op_count() == 3 && insn.op1_register() == insn.op0_register()).then_some(())?;
    let stride = usize::try_from(insn.immediate(2)).ok()?;
-   Some((base, at - 8, stride))
+   Some((first, base, at - 8, stride))
 }
 
 /// Whether `reg` holds the argument that arrived in `arg` before the last of

@@ -136,7 +136,7 @@ unsafe fn color_runs(painter: &MentionPainter, markup: *const u8) -> Vec<(*mut u
          .offset(painter.runs)
          .cast::<[usize; 2]>()
          .read_unaligned();
-      if runs == 0 || count > 16_384 {
+      if runs == 0 || !runs.is_multiple_of(align_of::<usize>()) || count > 16_384 {
          return plain;
       }
       let runs = std::ptr::with_exposed_provenance_mut::<u8>(runs);
