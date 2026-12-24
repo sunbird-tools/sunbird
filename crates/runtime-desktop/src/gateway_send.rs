@@ -3,7 +3,10 @@
 // events plugins enqueue
 
 use std::{
-   collections::VecDeque,
+   collections::{
+      HashSet,
+      VecDeque,
+   },
    ffi::c_void,
    panic::{
       self,
@@ -28,12 +31,14 @@ use phoenix_hook::image::Image;
 use phoenix_runtime::gateway::{
    SendAction,
    observe_send,
+   observe_voice_send,
 };
 use phoenix_sigs::{
    Found,
    locate::gateway::{
       self,
       GatewayRecv,
+      VoiceGatewaySend,
       WS_MESSAGE_TEXT_TAG,
    },
 };
@@ -102,6 +107,30 @@ struct Stream {
 
 static FRAMES: Mutex<VecDeque<Frame>> = Mutex::new(VecDeque::new());
 static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
+
+// sret (Poll<Result<(), WsError>>), this (Send), &mut Context
+type VoiceSendPollFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
+// sret (Bytes), &mut Vec<u8>
+type BytesFromVecFn = unsafe extern "C" fn(*mut c_void, *mut RawVec) -> *mut c_void;
+// &mut Message
+type DropMsgFn = unsafe extern "C" fn(*mut c_void);
+
+struct VoiceInstalled {
+   send_poll:      VoiceSendPollFn,
+   bytes_from_vec: BytesFromVecFn,
+   drop_msg:       DropMsgFn,
+   host_alloc:     Option<HostAllocFn>,
+   layout:         VoiceGatewaySend,
+}
+
+static VOICE: OnceLock<VoiceInstalled> = OnceLock::new();
+// Tracks `(this, ptr, len)` for frames whose poll returned Pending so retries do not re-run hooks.
+static VOICE_IN_FLIGHT: Mutex<Option<HashSet<(usize, usize, usize)>>> = Mutex::new(None);
+const MAX_VOICE_MSG_SIZE: usize = 128;
+const MAX_VOICE_IN_FLIGHT: usize = 64;
+
+#[repr(C, align(8))]
+struct MsgBuf([u8; MAX_VOICE_MSG_SIZE]);
 
 #[derive(Serialize)]
 struct Dispatch<'a, T> {
@@ -484,5 +513,223 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
    vec.cap = new_len;
    vec.ptr = new_ptr;
    vec.len = new_len;
+}
+
+/// Hooks Discord Phoenix's voice gateway `Send::poll` for
+/// `phoenix.gateway.onVoiceSend` and `gateway-send.intercept-voice`.
+pub fn install_voice(image: &Image<'static>, ix: &LazyIndex<'_>) {
+   let layout = match crate::located::get("gateway::voice_send", || gateway::voice_send(ix)) {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("voice gateway send: {err}, phoenix.gateway.onVoiceSend inactive");
+         return;
+      },
+   };
+   if layout.msg_size > MAX_VOICE_MSG_SIZE {
+      log::warn!(
+         "voice gateway send: Option<Message> size {:#x} exceeds buffer limit, inactive",
+         layout.msg_size
+      );
+      return;
+   }
+   let bytes_from_vec_addr = match crate::sret_wrap(layout.bytes_from_vec) {
+      Ok(addr) => addr,
+      Err(err) => {
+         log::warn!("voice gateway send: {err}");
+         return;
+      },
+   };
+   // SAFETY: `layout.send_poll` is the verified voice `Send::poll` entry, and
+   // `voice_send_poll_detour` matches its x86-order sret ABI (`hook_sret` wraps
+   // arm64).
+   let Some(send_poll) = (unsafe {
+      crate::hook_sret::<VoiceSendPollFn>(
+         image,
+         layout.send_poll,
+         voice_send_poll_detour as *const () as usize,
+         "voice gateway send",
+      )
+   }) else {
+      return;
+   };
+   // SAFETY: verified `Bytes::from(Vec<u8>)` (behind `sret_wrap` on arm64) and
+   // `drop_in_place::<Message>` entries.
+   let (bytes_from_vec, drop_msg) = unsafe {
+      (
+         std::mem::transmute::<usize, BytesFromVecFn>(bytes_from_vec_addr),
+         std::mem::transmute::<usize, DropMsgFn>(layout.drop_msg),
+      )
+   };
+   let (host_alloc, _) = host_allocator();
+   let _ = VOICE.set(VoiceInstalled {
+      send_poll,
+      bytes_from_vec,
+      drop_msg,
+      host_alloc,
+      layout,
+   });
+   log::info!(
+      "voice gateway send: hooked Send::poll at {:#x} (msg {:#x}, ptr +{:#x}, len +{:#x})",
+      layout.send_poll,
+      layout.msg_size,
+      layout.ptr_offset,
+      layout.len_offset
+   );
+}
+
+unsafe extern "C" fn voice_send_poll_detour(
+   sret: *mut c_void,
+   this: *mut c_void,
+   cx: *mut c_void,
+) -> *mut c_void {
+   let voice = VOICE
+      .get()
+      .expect("voice_send_poll_detour only runs after VOICE is set");
+   if this.is_null() {
+      // SAFETY: forwards to the original voice `Send::poll`.
+      return unsafe { (voice.send_poll)(sret, this, cx) };
+   }
+
+   let layout = voice.layout;
+   let mut dropped = false;
+   let mut key = None;
+
+   let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+      // SAFETY: `this` is a live `Send` future starting with `Option<Message>`.
+      let tag = unsafe { this.cast::<u64>().read() };
+      if tag != layout.text_tag {
+         return;
+      }
+      // SAFETY: `layout.ptr_offset` and `layout.len_offset` are verified offsets
+      // inside `Message::Text(Utf8Bytes)` within `layout.msg_size`.
+      let (mut ptr, mut len) = unsafe {
+         (
+            this.byte_add(layout.ptr_offset).cast::<*const u8>().read(),
+            this.byte_add(layout.len_offset).cast::<usize>().read(),
+         )
+      };
+      if ptr.is_null() || len == 0 || len > MAX_FRAME_LEN {
+         return;
+      }
+      let initial_key = (this.addr(), ptr.addr(), len);
+      let seen = VOICE_IN_FLIGHT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()
+         .is_some_and(|set| set.contains(&initial_key));
+      if seen {
+         key = Some(initial_key);
+         return;
+      }
+      // SAFETY: `ptr` points to `len` valid bytes of the `Utf8Bytes` payload.
+      let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+      let Ok(text) = str::from_utf8(bytes) else {
+         return;
+      };
+      if !text.trim_start().starts_with('{') {
+         return;
+      }
+      match observe_voice_send(text) {
+         SendAction::Pass => {},
+         SendAction::Drop => {
+            // SAFETY: drops the live `Message::Text` and replaces it with `None`.
+            unsafe {
+               (voice.drop_msg)(this);
+               this.cast::<u64>().write(layout.none_tag);
+            }
+            dropped = true;
+            return;
+         },
+         SendAction::Replace(new_json) => {
+            // SAFETY: allocates a fresh host `Vec<u8>`, builds a replacement
+            // `Message::Text` via the host's `Bytes::from(Vec<u8>)`, drops the
+            // old message, and copies the new message bytes into `this`.
+            if unsafe { replace_voice_message(this, new_json.as_bytes(), voice) } {
+               unsafe {
+                  ptr = this.byte_add(layout.ptr_offset).cast::<*const u8>().read();
+                  len = this.byte_add(layout.len_offset).cast::<usize>().read();
+               }
+            }
+         },
+      }
+      key = Some((this.addr(), ptr.addr(), len));
+   }))
+   .map_err(|_| log::error!("voice gateway send: detour panicked"));
+
+   if dropped {
+      if !sret.is_null() {
+         // SAFETY: `sret` points to `Poll<Result<(), WsError>>`; writing
+         // `layout.ok_tag` produces `Ready(Ok(()))`.
+         unsafe { sret.cast::<u8>().write(layout.ok_tag) };
+      }
+      return sret;
+   }
+
+   // SAFETY: forwards to original voice `Send::poll`.
+   let res = unsafe { (voice.send_poll)(sret, this, cx) };
+   if let Some(frame_key) = key {
+      // SAFETY: `sret` holds the `Poll<Result<(), WsError>>` discriminant byte.
+      let pending = !sret.is_null() && unsafe { sret.cast::<u8>().read() } == layout.pending_tag;
+      let mut guard = VOICE_IN_FLIGHT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      if pending {
+         let in_flight = guard.get_or_insert_with(HashSet::new);
+         if in_flight.len() >= MAX_VOICE_IN_FLIGHT {
+            in_flight.clear();
+         }
+         in_flight.insert(frame_key);
+      } else if let Some(in_flight) = guard.as_mut() {
+         in_flight.remove(&frame_key);
+      }
+      drop(guard);
+   }
+   res
+}
+
+/// Replaces the live `Message::Text` at `this` with `new_bytes` allocated via
+/// the host allocator. Returns `true` when `this` was replaced.
+///
+/// # Safety
+///
+/// `this` points to a live `Message::Text` of size `voice.layout.msg_size`.
+unsafe fn replace_voice_message(
+   this: *mut c_void,
+   new_bytes: &[u8],
+   voice: &VoiceInstalled,
+) -> bool {
+   let Some(alloc) = voice.host_alloc else {
+      log::warn!("gateway.onVoiceSend: cannot replace payload without host allocator");
+      return false;
+   };
+   if new_bytes.is_empty() || new_bytes.len() > MAX_FRAME_LEN {
+      return false;
+   }
+   let new_len = new_bytes.len();
+   // SAFETY: host `__rust_alloc(new_len, 1)`.
+   let new_ptr = unsafe { alloc(new_len, 1) };
+   if new_ptr.is_null() {
+      return false;
+   }
+   // SAFETY: freshly allocated buffer of `new_len` bytes.
+   unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), new_ptr, new_len) };
+
+   let layout = voice.layout;
+   let mut raw = RawVec {
+      cap: new_len,
+      ptr: new_ptr,
+      len: new_len,
+   };
+   let mut buf = MsgBuf([0u8; MAX_VOICE_MSG_SIZE]);
+   buf.0[..8].copy_from_slice(&layout.text_tag.to_le_bytes());
+   // SAFETY: `buf` is 8-byte aligned and at least `layout.msg_size` bytes.
+   // `bytes_from_vec` consumes `raw` and initializes `Bytes` at `bytes_offset`.
+   unsafe {
+      let bytes_out = buf.0.as_mut_ptr().add(layout.bytes_offset).cast::<c_void>();
+      (voice.bytes_from_vec)(bytes_out, &raw mut raw);
+      (voice.drop_msg)(this);
+      ptr::copy_nonoverlapping(buf.0.as_ptr(), this.cast::<u8>(), layout.msg_size);
+   }
+   true
 }
 

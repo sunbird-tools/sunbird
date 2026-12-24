@@ -302,6 +302,33 @@ fn marked(data: &str) -> Option<u64> {
 
 // identify (2) and resume (6) carry session creds, never expose them to plugins
 pub const BLOCKED_SEND_OPS: [u32; 2] = [2, 6];
+// voice identify (0) and resume (7) carry voice session tokens, never expose them to plugins
+pub const BLOCKED_VOICE_SEND_OPS: [u32; 2] = [0, 7];
+
+/// Which outgoing WebSocket a send hook intercepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendTarget {
+   Gateway,
+   Voice,
+}
+
+impl SendTarget {
+   #[must_use]
+   pub(crate) const fn blocked_ops(self) -> &'static [u32] {
+      match self {
+         Self::Gateway => &BLOCKED_SEND_OPS,
+         Self::Voice => &BLOCKED_VOICE_SEND_OPS,
+      }
+   }
+
+   #[must_use]
+   pub(crate) const fn js_name(self) -> &'static str {
+      match self {
+         Self::Gateway => "gateway.onSend",
+         Self::Voice => "gateway.onVoiceSend",
+      }
+   }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendAction {
@@ -358,11 +385,11 @@ fn record_rewrite(name: &str, event: &GatewayEvent, action: ObserverAction) {
 
 /// Who runs a send hook.
 pub(crate) enum SendHandler {
-   /// A `phoenix.gateway.onSend` function, which the JS engine keeps by the
-   /// hook's id.
+   /// A `phoenix.gateway.onSend` or `onVoiceSend` function, which the JS engine
+   /// keeps by the hook's id.
    Js,
-   /// A wasm plugin's `gateway-send.intercept`, answered by its
-   /// `gateway-send-handler`.
+   /// A wasm plugin's `gateway-send.intercept` or `intercept-voice`, answered
+   /// by its `gateway-send-handler` or `voice-send-handler`.
    Wasm {
       session: Weak<Session>,
       tag:     u32,
@@ -371,6 +398,7 @@ pub(crate) enum SendHandler {
 
 struct SendHook {
    id:      u64,
+   target:  SendTarget,
    plugin:  String,
    op:      u32,
    handler: SendHandler,
@@ -393,22 +421,49 @@ pub(crate) struct MatchedSends {
 
 static SEND_HOOKS: LazyLock<Mutex<Vec<SendHook>>> = LazyLock::new(Mutex::default);
 static SEND_HOOK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static VOICE_SEND_HOOK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NEXT_SEND_HOOK_ID: AtomicU64 = AtomicU64::new(1);
 
-/// `None` for an opcode in [`BLOCKED_SEND_OPS`].
-pub(crate) fn register_send_hook(plugin: &str, op: u32, handler: SendHandler) -> Option<u64> {
-   if BLOCKED_SEND_OPS.contains(&op) {
+fn sync_send_counts(list: &[SendHook]) {
+   let mut gateway = 0usize;
+   let mut voice = 0usize;
+   for hook in list {
+      match hook.target {
+         SendTarget::Gateway => gateway += 1,
+         SendTarget::Voice => voice += 1,
+      }
+   }
+   SEND_HOOK_COUNT.store(gateway, Ordering::Release);
+   VOICE_SEND_HOOK_COUNT.store(voice, Ordering::Release);
+}
+
+const fn send_count(target: SendTarget) -> &'static AtomicUsize {
+   match target {
+      SendTarget::Gateway => &SEND_HOOK_COUNT,
+      SendTarget::Voice => &VOICE_SEND_HOOK_COUNT,
+   }
+}
+
+/// `None` for an opcode blocked on `target`.
+pub(crate) fn register_send_hook(
+   target: SendTarget,
+   plugin: &str,
+   op: u32,
+   handler: SendHandler,
+) -> Option<u64> {
+   if target.blocked_ops().contains(&op) {
       return None;
    }
    let id = NEXT_SEND_HOOK_ID.fetch_add(1, Ordering::Relaxed);
    let mut list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
    list.push(SendHook {
       id,
+      target,
       plugin: plugin.to_owned(),
       op,
       handler,
    });
-   SEND_HOOK_COUNT.store(list.len(), Ordering::Release);
+   sync_send_counts(&list);
    drop(list);
    Some(id)
 }
@@ -416,7 +471,8 @@ pub(crate) fn register_send_hook(plugin: &str, op: u32, handler: SendHandler) ->
 pub fn unregister_send_hook(id: u64) {
    let mut list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
    list.retain(|hook| hook.id != id);
-   SEND_HOOK_COUNT.store(list.len(), Ordering::Release);
+   sync_send_counts(&list);
+   drop(list);
 }
 
 /// Whether hook `id` is still registered, since a plugin can drop its hook
@@ -429,22 +485,26 @@ pub(crate) fn send_hook_registered(id: u64) -> bool {
       .any(|hook| hook.id == id)
 }
 
-/// Unhooks JS plugin `plugin`'s `onSend` hooks. A wasm plugin's go with its
-/// store.
+/// Unhooks JS plugin `plugin`'s `onSend` and `onVoiceSend` hooks. A wasm
+/// plugin's go with its store.
 pub fn forget_send_hooks(plugin: &str) {
    let mut list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
    list.retain(|hook| !(hook.plugin == plugin && matches!(hook.handler, SendHandler::Js)));
-   SEND_HOOK_COUNT.store(list.len(), Ordering::Release);
+   sync_send_counts(&list);
+   drop(list);
 }
 
 #[must_use]
-pub(crate) fn matching_send_hooks(op: u32) -> MatchedSends {
+pub(crate) fn matching_send_hooks(target: SendTarget, op: u32) -> MatchedSends {
    let mut matched = MatchedSends::default();
-   if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 {
+   if send_count(target).load(Ordering::Acquire) == 0 {
       return matched;
    }
    let list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
-   for hook in list.iter().filter(|hook| hook.op == op) {
+   for hook in list
+      .iter()
+      .filter(|hook| hook.target == target && hook.op == op)
+   {
       match &hook.handler {
          SendHandler::Js => matched.js.push(hook.id),
          SendHandler::Wasm { session, tag } => {
@@ -470,13 +530,24 @@ struct FrameOp {
 /// they left.
 #[must_use]
 pub fn observe_send(frame_json: &str) -> SendAction {
-   if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 || IN_JS.get() {
+   observe_send_for(SendTarget::Gateway, frame_json)
+}
+
+/// Runs the JS voice send hooks for the frame's opcode, then the wasm ones on
+/// what they left.
+#[must_use]
+pub fn observe_voice_send(frame_json: &str) -> SendAction {
+   observe_send_for(SendTarget::Voice, frame_json)
+}
+
+fn observe_send_for(target: SendTarget, frame_json: &str) -> SendAction {
+   if send_count(target).load(Ordering::Acquire) == 0 || IN_JS.get() {
       return SendAction::Pass;
    }
    let Ok(FrameOp { op }) = serde_json::from_str::<FrameOp>(frame_json) else {
       return SendAction::Pass;
    };
-   let MatchedSends { js, wasm } = matching_send_hooks(op);
+   let MatchedSends { js, wasm } = matching_send_hooks(target, op);
    let js = if js.is_empty() {
       SendAction::Pass
    } else {
@@ -484,7 +555,7 @@ pub fn observe_send(frame_json: &str) -> SendAction {
          .get()
          .and_then(|state| {
             run_js(state, |engine| {
-               Ok(engine.intercept_gateway_send(&js, op, frame_json))
+               Ok(engine.intercept_gateway_send(target, &js, op, frame_json))
             })
          })
          .unwrap_or(SendAction::Pass)
@@ -497,7 +568,7 @@ pub fn observe_send(frame_json: &str) -> SendAction {
       SendAction::Pass => frame_json,
       SendAction::Replace(frame) => frame,
    };
-   match guarded(|| crate::wasm::imports::intercept_gateway_send(&wasm, op, frame)) {
+   match guarded(|| crate::wasm::imports::intercept_gateway_send(target, &wasm, op, frame)) {
       Some(SendAction::Pass) | None => js,
       Some(action) => action,
    }

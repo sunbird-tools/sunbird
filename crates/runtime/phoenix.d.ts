@@ -913,6 +913,26 @@ declare namespace Phoenix {
     4: VoiceStateUpdate;
   }
 
+  /// Outgoing Voice Select Protocol payload (voice gateway op 1).
+  interface VoiceSelectProtocol {
+    protocol: string;
+    data: {
+      address?: string;
+      port?: number;
+      mode?: string;
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
+  }
+
+  /// Outgoing voice gateway `d` payload types by opcode, for `phoenix.gateway.onVoiceSend`.
+  interface VoiceGatewaySendPayloads {
+    1: VoiceSelectProtocol;
+    5: Record<string, unknown>;
+    12: Record<string, unknown>;
+    15: Record<string, unknown>;
+  }
+
   interface GatewaySendApi {
     /// Intercepts outgoing gateway frames for numeric opcode `op` (desktop only).
     /// Receives the frame's `d` payload; return a replacement payload, `false` to
@@ -924,6 +944,21 @@ declare namespace Phoenix {
       handler: (payload: GatewaySendPayloads[Op]) => GatewaySendPayloads[Op] | false | void
     ): Remover;
     onSend<P = unknown>(
+      op: number,
+      handler: (payload: P) => P | false | void
+    ): Remover;
+    /// Intercepts outgoing voice gateway JSON frames for numeric opcode `op` (desktop only).
+    /// Receives the frame's `d` payload; return a replacement payload, `false` to
+    /// drop the frame, or nothing to pass the (possibly mutated) payload on.
+    /// Voice Identify (0) and Resume (7) carry credentials and cannot be hooked. Other opcodes
+    /// need `gateway-send` (or `hooks`).
+    onVoiceSend<Op extends keyof VoiceGatewaySendPayloads>(
+      op: Op,
+      handler: (
+        payload: VoiceGatewaySendPayloads[Op]
+      ) => VoiceGatewaySendPayloads[Op] | false | void
+    ): Remover;
+    onVoiceSend<P = unknown>(
       op: number,
       handler: (payload: P) => P | false | void
     ): Remover;
@@ -1250,7 +1285,7 @@ declare namespace Phoenix {
   /// - `http` `fetch` to any host, and images and links Discord draws from any host.
   /// - `files` `phoenix.files`, which writes new files where the user says.
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
-  /// - `gateway-send` `gateway.onSend`, which changes or drops the frames the client sends.
+  /// - `gateway-send` `gateway.onSend` and `gateway.onVoiceSend`, which change or drop the frames the client sends.
   /// - `global-shortcuts` `ui.addGlobalShortcut` and `ui.recordShortcut`, keys pressed in any app.
   /// - `hooks` `bridge` and the raw view tree, plus everything above except `files` and
   ///   `global-shortcuts`.

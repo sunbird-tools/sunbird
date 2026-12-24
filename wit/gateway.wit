@@ -138,11 +138,12 @@ interface rewrite-handler {
    on-event: func(tag: u32, payload: borrow<payload>) -> verdict;
 }
 
-/// Needs the `gateway-send` grant. Only Desktop runs these hooks; on phones `intercept` succeeds
-/// and the handler is never called.
+/// Needs the `gateway-send` grant. Only Desktop runs these hooks; on phones `intercept` and
+/// `intercept-voice` succeed and their handlers are never called.
 interface gateway-send {
    enum send-error {
-      /// Identify (2) and Resume (6) carry the session's credentials and are never hooked.
+      /// Identify (2) and Resume (6), or Voice Identify (0) and Resume (7), carry the session's
+      /// credentials and are never hooked.
       refused,
    }
 
@@ -154,6 +155,12 @@ interface gateway-send {
    /// store stays busy for 20 ms, that runs past 100 ms of CPU, or that traps, lets the frame go
    /// out as the hooks before it left it.
    intercept: func(tag: u32, op: u32) -> result<send-hook, send-error>;
+
+   /// Hands each voice gateway JSON frame the client sends with opcode `op` to
+   /// `voice-send-handler.on-voice-send` before it goes out, after the
+   /// `phoenix.gateway.onVoiceSend` hooks of JS plugins. Same timeout and trap rules as
+   /// `intercept`.
+   intercept-voice: func(tag: u32, op: u32) -> result<send-hook, send-error>;
 }
 
 interface gateway-send-handler {
@@ -166,4 +173,11 @@ interface gateway-send-handler {
 
    /// `d` is the frame's `d` as JSON, as the hooks before this one left it.
    on-send: func(tag: u32, op: u32, d: string) -> verdict;
+}
+
+interface voice-send-handler {
+   use gateway-send-handler.{verdict};
+
+   /// `d` is the voice gateway frame's `d` as JSON, as the hooks before this one left it.
+   on-voice-send: func(tag: u32, op: u32, d: string) -> verdict;
 }

@@ -107,10 +107,12 @@ impl Engine {
    #[must_use]
    pub fn intercept_gateway_send(
       &self,
+      target: gateway::SendTarget,
       matched: &[u64],
       op: u32,
       frame_json: &str,
    ) -> gateway::SendAction {
+      let api_name = target.js_name();
       self.with(|ctx| {
          let Some(registry) = ctx.userdata::<Registry<'_>>() else {
             return gateway::SendAction::Pass;
@@ -155,7 +157,7 @@ impl Engine {
                   payload = result;
                   replaced = true;
                },
-               Err(err) => log::error!("[{plugin}] gateway.onSend({op}): {err}"),
+               Err(err) => log::error!("[{plugin}] {api_name}({op}): {err}"),
             }
          }
          let after_d = ctx
@@ -164,7 +166,7 @@ impl Engine {
             .flatten()
             .and_then(|s| s.to_string().ok());
          if replaced && after_d.is_none() {
-            log::error!("gateway.onSend({op}): hook returned no JSON value");
+            log::error!("{api_name}({op}): hook returned no JSON value");
             return gateway::SendAction::Pass;
          }
          if !replaced && before_d == after_d {
@@ -179,7 +181,7 @@ impl Engine {
             .and_then(|s| s.to_string().ok())
             .map_or_else(
                || {
-                  log::error!("gateway.onSend({op}): hook returned no JSON value");
+                  log::error!("{api_name}({op}): hook returned no JSON value");
                   gateway::SendAction::Pass
                },
                gateway::SendAction::Replace,
@@ -366,9 +368,33 @@ pub fn add_gateway_send_api<'js>(
    gateway_obj: &Object<'js>,
    permissions: &Arc<Permissions>,
 ) -> rquickjs::Result<()> {
+   define_send_method(ctx, plugin, gateway_obj, permissions, gateway::SendTarget::Gateway)?;
+   define_send_method(ctx, plugin, gateway_obj, permissions, gateway::SendTarget::Voice)?;
+   Ok(())
+}
+
+fn define_send_method<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   gateway_obj: &Object<'js>,
+   permissions: &Arc<Permissions>,
+   target: gateway::SendTarget,
+) -> rquickjs::Result<()> {
+   let (prop, bad_op_msg, blocked_msg) = match target {
+      gateway::SendTarget::Gateway => (
+         "onSend",
+         "gateway.onSend expects a non-negative integer opcode",
+         "Identify (2) and Resume (6) carry credentials and cannot be hooked",
+      ),
+      gateway::SendTarget::Voice => (
+         "onVoiceSend",
+         "gateway.onVoiceSend expects a non-negative integer opcode",
+         "Voice Identify (0) and Resume (7) carry credentials and cannot be hooked",
+      ),
+   };
    let name = plugin.to_owned();
    let granted = Arc::clone(permissions);
-   let on_send = Function::new(
+   let handler_fn = Function::new(
       ctx.clone(),
       move |ctx: Ctx<'js>, op: f64, handler: Function<'js>| {
          if !op.is_finite()
@@ -376,10 +402,7 @@ pub fn add_gateway_send_api<'js>(
             || op < 0.0
             || op > f64::from(u32::MAX)
          {
-            return Err(Exception::throw_type(
-               &ctx,
-               "gateway.onSend expects a non-negative integer opcode",
-            ));
+            return Err(Exception::throw_type(&ctx, bad_op_msg));
          }
          #[expect(
             clippy::cast_possible_truncation,
@@ -393,13 +416,8 @@ pub fn add_gateway_send_api<'js>(
                "add gateway-send to the plugin's // @permissions line",
             ));
          }
-         let id =
-            gateway::register_send_hook(&name, op, gateway::SendHandler::Js).ok_or_else(|| {
-               Exception::throw_type(
-                  &ctx,
-                  "Identify (2) and Resume (6) carry credentials and cannot be hooked",
-               )
-            })?;
+         let id = gateway::register_send_hook(target, &name, op, gateway::SendHandler::Js)
+            .ok_or_else(|| Exception::throw_type(&ctx, blocked_msg))?;
          ctx.userdata::<Registry<'js>>()
             .ok_or_else(|| Exception::throw_internal(&ctx, "no registry"))?
             .gateway_send_hooks
@@ -414,16 +432,16 @@ pub fn add_gateway_send_api<'js>(
          })
       },
    )?;
-   // keep onSend non-enumerable so Object.keys(phoenix.gateway) stays just event handles
+   // keep send helpers non-enumerable so Object.keys(phoenix.gateway) stays just event handles
    let desc = Object::new(ctx.clone())?;
-   desc.set("value", on_send)?;
+   desc.set("value", handler_fn)?;
    desc.set("enumerable", false)?;
    desc.set("writable", false)?;
    desc.set("configurable", false)?;
    ctx.globals()
       .get::<_, Object>("Object")?
       .get::<_, Function>("defineProperty")?
-      .call::<_, ()>((gateway_obj.clone(), "onSend", desc))?;
+      .call::<_, ()>((gateway_obj.clone(), prop, desc))?;
    Ok(())
 }
 
@@ -434,7 +452,10 @@ mod tests {
    use phoenix_sigs::registry::GatewayRegistry;
 
    use super::*;
-   use crate::gateway::SendAction;
+   use crate::gateway::{
+      SendAction,
+      SendTarget,
+   };
 
    // SEND_HOOKS is process-global, so serialize these tests
    static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -451,12 +472,12 @@ mod tests {
       })
    }
 
-   fn dispatch_send(engine: &Engine, op: u32, frame: &str) -> SendAction {
-      let matched = gateway::matching_send_hooks(op).js;
+   fn dispatch_send(engine: &Engine, target: SendTarget, op: u32, frame: &str) -> SendAction {
+      let matched = gateway::matching_send_hooks(target, op).js;
       if matched.is_empty() {
          return SendAction::Pass;
       }
-      engine.intercept_gateway_send(&matched, op, frame)
+      engine.intercept_gateway_send(target, &matched, op, frame)
    }
 
    #[test]
@@ -470,7 +491,7 @@ mod tests {
       assert!(run_plugin(&engine, "t", "gateway.onSend(-1, () => {});").is_err());
       assert!(run_plugin(&engine, "t", "gateway.onSend(4.5, () => {});").is_err());
 
-      // onSend is non-enumerable and gateway stays frozen
+      // onSend and onVoiceSend are non-enumerable and gateway stays frozen
       assert_eq!(run_plugin(&engine, "t", "return Object.isFrozen(gateway);"), Ok(true));
       assert_eq!(
          run_plugin(&engine, "t", "return Object.keys(gateway).includes('onSend');"),
@@ -482,7 +503,7 @@ mod tests {
       run_plugin(&engine, "b", "gateway.onSend(4, d => { d.self_mute = true; });").unwrap();
 
       let frame = r#"{"op":4,"d":{"guild_id":"1","channel_id":"2","self_mute":false,"self_deaf":false}}"#;
-      match dispatch_send(&engine, 4, frame) {
+      match dispatch_send(&engine, SendTarget::Gateway, 4, frame) {
          SendAction::Replace(out) => {
             let v: serde_json::Value = serde_json::from_str(&out).unwrap();
             assert_eq!(v["op"], 4);
@@ -494,29 +515,120 @@ mod tests {
       }
 
       // unmatched op never enters JS
-      assert_eq!(dispatch_send(&engine, 3, r#"{"op":3,"d":{}}"#), SendAction::Pass);
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Gateway, 3, r#"{"op":3,"d":{}}"#),
+         SendAction::Pass
+      );
 
       // pure observer returns Pass
       run_plugin(&engine, "obs", "gateway.onSend(3, () => {});").unwrap();
-      assert_eq!(dispatch_send(&engine, 3, r#"{"op":3,"d":{"status":"online"}}"#), SendAction::Pass);
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Gateway, 3, r#"{"op":3,"d":{"status":"online"}}"#),
+         SendAction::Pass
+      );
 
       // non-JSON return falls back to Pass instead of stripping d
       run_plugin(&engine, "bad", "gateway.onSend(3, () => () => {});").unwrap();
-      assert_eq!(dispatch_send(&engine, 3, r#"{"op":3,"d":{"status":"online"}}"#), SendAction::Pass);
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Gateway, 3, r#"{"op":3,"d":{"status":"online"}}"#),
+         SendAction::Pass
+      );
 
       // returning false drops the frame
       run_plugin(&engine, "dropper", "gateway.onSend(4, () => false);").unwrap();
-      assert_eq!(dispatch_send(&engine, 4, frame), SendAction::Drop);
+      assert_eq!(dispatch_send(&engine, SendTarget::Gateway, 4, frame), SendAction::Drop);
 
       // unload cleans up plugin hooks
       engine.unload("dropper");
-      assert!(matches!(dispatch_send(&engine, 4, frame), SendAction::Replace(_)));
+      assert!(matches!(
+         dispatch_send(&engine, SendTarget::Gateway, 4, frame),
+         SendAction::Replace(_)
+      ));
 
       // remover unregisters one hook
       run_plugin(&engine, "rem", "const off = gateway.onSend(4, () => false); off();").unwrap();
-      assert!(matches!(dispatch_send(&engine, 4, frame), SendAction::Replace(_)));
+      assert!(matches!(
+         dispatch_send(&engine, SendTarget::Gateway, 4, frame),
+         SendAction::Replace(_)
+      ));
 
       for plugin in ["a", "b", "obs", "bad", "dropper", "rem", "t"] {
+         gateway::forget_send_hooks(plugin);
+      }
+   }
+
+   #[test]
+   fn voice_rewrites_isolates_drops_and_cleans_up() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+      let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+
+      assert!(run_plugin(&engine, "t", "gateway.onVoiceSend(0, () => {});").is_err());
+      assert!(run_plugin(&engine, "t", "gateway.onVoiceSend(7, () => {});").is_err());
+      assert!(run_plugin(&engine, "t", "gateway.onVoiceSend(-1, () => {});").is_err());
+      assert!(run_plugin(&engine, "t", "gateway.onVoiceSend(1.5, () => {});").is_err());
+      assert_eq!(
+         run_plugin(&engine, "t", "return Object.keys(gateway).includes('onVoiceSend');"),
+         Ok(false)
+      );
+
+      let voice_frame =
+         r#"{"op":1,"d":{"protocol":"udp","data":{"address":"192.0.2.1","port":50000,"mode":"xsalsa20_poly1305"}}}"#;
+      run_plugin(
+         &engine,
+         "va",
+         "gateway.onVoiceSend(1, d => ({ ...d, data: { ...d.data, port: 40000 } }));",
+      )
+      .unwrap();
+      run_plugin(
+         &engine,
+         "vb",
+         "gateway.onVoiceSend(1, d => { d.data.address = '198.51.100.1'; });",
+      )
+      .unwrap();
+      match dispatch_send(&engine, SendTarget::Voice, 1, voice_frame) {
+         SendAction::Replace(out) => {
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["op"], 1);
+            assert_eq!(v["d"]["data"]["address"], "198.51.100.1");
+            assert_eq!(v["d"]["data"]["port"], 40000);
+         },
+         other => panic!("expected Replace, got {other:?}"),
+      }
+      // main gateway op 3 does not match voice op 3 and vice versa
+      run_plugin(&engine, "v3", "gateway.onVoiceSend(3, () => false);").unwrap();
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Gateway, 3, r#"{"op":3,"d":{"status":"online"}}"#),
+         SendAction::Pass
+      );
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Voice, 3, r#"{"op":3,"d":{"t":123}}"#),
+         SendAction::Drop
+      );
+      run_plugin(&engine, "g3", "gateway.onSend(3, () => false);").unwrap();
+      engine.unload("v3");
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Voice, 3, r#"{"op":3,"d":{"t":123}}"#),
+         SendAction::Pass
+      );
+
+      run_plugin(&engine, "vdrop", "gateway.onVoiceSend(1, () => false);").unwrap();
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Voice, 1, voice_frame),
+         SendAction::Drop
+      );
+      engine.unload("vdrop");
+      assert!(matches!(
+         dispatch_send(&engine, SendTarget::Voice, 1, voice_frame),
+         SendAction::Replace(_)
+      ));
+      run_plugin(&engine, "vrem", "const off = gateway.onVoiceSend(1, () => false); off();")
+         .unwrap();
+      assert!(matches!(
+         dispatch_send(&engine, SendTarget::Voice, 1, voice_frame),
+         SendAction::Replace(_)
+      ));
+
+      for plugin in ["t", "va", "vb", "v3", "g3", "vdrop", "vrem"] {
          gateway::forget_send_hooks(plugin);
       }
    }

@@ -1,6 +1,8 @@
 //! `libdiscord_gateway`'s `SocketSink`, whose `start_send` takes every frame
 //! the gateway sends, and the `WsMessage` streams split from the same socket.
 
+use std::collections::HashMap;
+
 use phoenix_hook::arm64::Insn;
 
 use crate::{
@@ -8,8 +10,10 @@ use crate::{
    index::{
       Func,
       Index,
+      Isa,
       Native,
       Op,
+      Reg,
       Step,
       Value,
       flow::{
@@ -27,6 +31,9 @@ use crate::{
 const ADOPT_ANCHOR: &[u8] = b"gateway connect adopted the early socket";
 const START_SEND_PANIC: &[u8] = b"assertion failed: this.state.is_none()";
 const DISPATCH_OBSERVER_PANIC: &[u8] = b"dispatch observer panicked";
+const VOICE_SEND_ARROW: &[u8] = b"voice gateway ->";
+const VOICE_SEND_FAILED: &[u8] = b"voice: gateway send failed";
+const FEED_AFTER_COMPLETION: &[u8] = b"polled Feed after completion";
 const START_SEND_SLOT: usize = 32;
 const POLL_NEXT_SLOT: usize = 24;
 /// `RwLock<Vec<_>>` puts the `Vec`'s capacity, pointer and length after its
@@ -407,4 +414,549 @@ fn poll_next(ix: &Index<'_>, vtable: usize) -> Option<usize> {
    let [drop_fn, _, _, poll, size_hint] = vtable_words::<5>(ix, vtable)?;
    (ix.image.is_function(drop_fn) && ix.image.is_function(poll) && ix.image.is_code(size_hint))
       .then_some(poll)
+}
+
+/// Outgoing voice gateway `Send::poll` and the `tungstenite::Message` /
+/// `bytes::Bytes` layout needed to rewrite or drop text frames in place.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct VoiceGatewaySend {
+   pub send_poll:      usize,
+   pub bytes_from_vec: usize,
+   pub drop_msg:       usize,
+   pub msg_size:       usize,
+   pub bytes_offset:   usize,
+   pub ptr_offset:     usize,
+   pub len_offset:     usize,
+   pub text_tag:       u64,
+   pub none_tag:       u64,
+   pub ok_tag:         u8,
+   pub pending_tag:    u8,
+}
+
+/// Locates Discord Phoenix's voice gateway `Send::poll` and its message layout.
+pub fn voice_send(ix: &Index<'_>) -> Found<VoiceGatewaySend> {
+   if ix.image.pointer_width != 8 {
+      return Err("not a 64-bit image".to_owned());
+   }
+   let send_loop = locate_voice_send_loop(ix)?;
+   let (send_poll, feed_poll) = locate_voice_feed_poll(ix, send_loop)?;
+   entry_hookable(ix, send_poll.start)?;
+
+   let (msg_size, none_tag, start_send_fn, ok_tag, pending_tag) =
+      decode_feed_poll(ix, feed_poll)?;
+   let (drop_msg, ptr_offset, len_offset) = decode_message_drop(ix, start_send_fn, msg_size)?;
+   let (bytes_from_vec, bytes_offset, text_tag) =
+      locate_bytes_from_vec(ix, send_loop, send_poll.start, msg_size, ptr_offset, len_offset)?;
+
+   Ok(VoiceGatewaySend {
+      send_poll: send_poll.start,
+      bytes_from_vec,
+      drop_msg,
+      msg_size,
+      bytes_offset,
+      ptr_offset,
+      len_offset,
+      text_tag,
+      none_tag,
+      ok_tag,
+      pending_tag,
+   })
+}
+
+fn locate_voice_send_loop<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
+   let exact = |needle: &[u8]| {
+      ix.text(needle)
+         .into_iter()
+         .flat_map(|hit| ix.flat_loaders(hit..hit + 1))
+         .map(|func| func.start)
+         .collect::<Vec<_>>()
+   };
+   let mut arrows = exact(VOICE_SEND_ARROW);
+   let mut failed = exact(VOICE_SEND_FAILED);
+   if arrows.is_empty() {
+      arrows = ix.literal(VOICE_SEND_ARROW).iter().map(|f| f.start).collect();
+   }
+   if failed.is_empty() {
+      failed = ix
+         .literal(VOICE_SEND_FAILED)
+         .iter()
+         .map(|f| f.start)
+         .collect();
+   }
+   let mut common = arrows
+      .into_iter()
+      .filter(|start| failed.contains(start))
+      .collect::<Vec<_>>();
+   common.sort_unstable();
+   common.dedup();
+   let start = one("voice gateway send loop", &common)?;
+   ix.func(start)
+}
+
+fn locate_voice_feed_poll<'ix>(
+   ix: &'ix Index<'ix>,
+   send_loop: Func<'ix>,
+) -> Found<(Func<'ix>, Func<'ix>)> {
+   let feed_panics = ix.text(FEED_AFTER_COMPLETION);
+   if feed_panics.is_empty() {
+      return Err("Feed::poll panic string not found".to_owned());
+   }
+   let loads_panic = |func: Func<'_>| {
+      func
+         .flat_steps()
+         .iter()
+         .any(|step| matches!(step.op, Op::Addr { target, .. } if feed_panics.contains(&target)))
+   };
+   let mut callees = send_loop.calls();
+   callees.sort_unstable();
+   callees.dedup();
+
+   let mut matches = Vec::new();
+   for callee_addr in callees {
+      let Ok(callee) = ix.func(callee_addr) else {
+         continue;
+      };
+      if loads_panic(callee) {
+         matches.push((callee, callee));
+         continue;
+      }
+      let mut inner = callee.calls();
+      inner.sort_unstable();
+      inner.dedup();
+      if let Some(feed) = inner
+         .into_iter()
+         .filter_map(|addr| ix.func(addr).ok())
+         .find(|&f| loads_panic(f))
+      {
+         matches.push((callee, feed));
+      }
+   }
+   match matches.as_slice() {
+      [only] => Ok(*only),
+      _ => Err(format!("voice Send::poll matched {} times", matches.len())),
+   }
+}
+
+fn decode_feed_poll(
+   ix: &Index<'_>,
+   feed_poll: Func<'_>,
+) -> Found<(usize, u64, usize, u8, u8)> {
+   let this_reg = ix
+      .isa
+      .slot_arg(0)
+      .ok_or_else(|| "target ISA has no slot_arg(0)".to_owned())?;
+   let steps = feed_poll.flat_steps();
+   let regs = regs_of(ix, &steps);
+
+   let mut msg_size = None;
+   let mut none_store = None;
+   let mut index = 0;
+   flow::follow(ix.isa, &steps, this_reg, |step, holds| {
+      let before = &regs[index];
+      index += 1;
+      match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if holds(base) && (32..=128).contains(&offset) => {
+            if let Ok(size) = usize::try_from(offset) {
+               msg_size.get_or_insert(size);
+            }
+         },
+         Op::Store {
+            value,
+            base,
+            offset: 0,
+            size: 8,
+         } if holds(base) => {
+            let val = match value {
+               Value::Imm(imm) => Some(imm),
+               Value::Reg(reg) => {
+                  if let Val::Imm(imm) = before[usize::from(reg)] {
+                     Some(imm)
+                  } else {
+                     None
+                  }
+               },
+            };
+            if let Some(tag @ (0xFFFF_FFFF_FFFF_FFFE | 0xFFFF_FFFF_FFFF_FFFF)) = val {
+               none_store.get_or_insert((index - 1, tag));
+            }
+         },
+         _ => {},
+      }
+   });
+
+   let msg_size = msg_size.ok_or_else(|| "could not determine Option<Message> size".to_owned())?;
+   let (clear_at, none_tag) =
+      none_store.ok_or_else(|| "could not locate Option<Message>::take store".to_owned())?;
+
+   let poll_ready_at = steps[..clear_at]
+      .iter()
+      .rposition(|step| matches!(step.op, Op::Call(_)))
+      .ok_or_else(|| "could not locate Sink::poll_ready call in Feed::poll".to_owned())?;
+   let (start_send_at, start_send_fn) = steps[clear_at + 1..]
+      .iter()
+      .enumerate()
+      .find_map(|(rel, step)| {
+         let Op::Call(target) = step.op else {
+            return None;
+         };
+         Some((clear_at + 1 + rel, target))
+      })
+      .ok_or_else(|| "could not locate Sink::start_send call in Feed::poll".to_owned())?;
+
+   let byte_cmp = |step: &Step| -> Option<u8> {
+      match step.op {
+         Op::Cmp { value, .. } | Op::CmpMem { size: 1, value, .. } => u8::try_from(value).ok(),
+         _ => None,
+      }
+   };
+   let ok_tag = steps[start_send_at + 1..]
+      .iter()
+      .find_map(byte_cmp)
+      .ok_or_else(|| "could not determine start_send Ok tag".to_owned())?;
+   let pending_tag = steps[poll_ready_at + 1..clear_at]
+      .iter()
+      .filter_map(byte_cmp)
+      .find(|&tag| tag != ok_tag)
+      .ok_or_else(|| "could not determine Poll::Pending tag".to_owned())?;
+
+   Ok((msg_size, none_tag, start_send_fn, ok_tag, pending_tag))
+}
+
+fn decode_message_drop(
+   ix: &Index<'_>,
+   start_send_fn: usize,
+   msg_size: usize,
+) -> Found<(usize, usize, usize)> {
+   let msg_arg = ix
+      .isa
+      .arg(0)
+      .ok_or_else(|| "target ISA has no arg(0)".to_owned())?;
+   let ptr_arg = ix
+      .isa
+      .arg(1)
+      .ok_or_else(|| "target ISA has no arg(1)".to_owned())?;
+   let len_arg = ix
+      .isa
+      .arg(2)
+      .ok_or_else(|| "target ISA has no arg(2)".to_owned())?;
+
+   let start_send = ix.func(start_send_fn)?;
+   let mut callees = start_send.calls();
+   callees.sort_unstable();
+   callees.dedup();
+
+   let mut found = Vec::new();
+   for callee_addr in callees {
+      let Ok(callee) = ix.func(callee_addr) else {
+         continue;
+      };
+      if callee.size() > 512 {
+         continue;
+      }
+      let steps = callee.flat_steps();
+      let has_indirect = steps.iter().any(|step| {
+         matches!(step.native, Native::Arm64(Insn::Br { .. } | Insn::Blr { .. }))
+            || matches!(
+               step.native,
+               Native::X86(iced_x86::Mnemonic::Jmp | iced_x86::Mnemonic::Call)
+            ) && step.op == Op::Other
+      });
+      let has_close_check = steps.iter().any(|step| {
+         matches!(
+            step.op,
+            Op::Cmp {
+               value: 4 | 0xFFFF | 0xFFFF_FFFF_FFFF_FFFF,
+               ..
+            } | Op::CmpMem {
+               value: 4 | 0xFFFF | 0xFFFF_FFFF_FFFF_FFFF,
+               ..
+            } | Op::Imm { value: 0xFFFF, .. }
+         )
+      });
+      if !has_indirect || !has_close_check {
+         continue;
+      }
+
+      let mut ptr_offset = None;
+      let mut len_offset = None;
+      follow_cfg(ix.isa, &steps, msg_arg, |step, holds| {
+         match step.op {
+            Op::Load {
+               reg,
+               base,
+               offset,
+               size: 8,
+            } if holds(base) => {
+               if reg == ptr_arg {
+                  ptr_offset = usize::try_from(offset).ok();
+               } else if reg == len_arg {
+                  len_offset = usize::try_from(offset).ok();
+               }
+            },
+            Op::LoadPair {
+               regs: [r0, r1],
+               base,
+               offset,
+               size: 8,
+            } if holds(base) => {
+               if r0 == ptr_arg {
+                  ptr_offset = usize::try_from(offset).ok();
+               } else if r0 == len_arg {
+                  len_offset = usize::try_from(offset).ok();
+               }
+               if r1 == ptr_arg {
+                  ptr_offset = usize::try_from(offset + 8).ok();
+               } else if r1 == len_arg {
+                  len_offset = usize::try_from(offset + 8).ok();
+               }
+            },
+            _ => {},
+         }
+      });
+
+      if let (Some(ptr), Some(len)) = (ptr_offset, len_offset)
+         && (8..msg_size).contains(&ptr)
+         && (8..msg_size).contains(&len)
+         && ptr != len
+         && ptr.is_multiple_of(8)
+         && len.is_multiple_of(8)
+      {
+         found.push((callee.start, ptr, len));
+      }
+   }
+
+   one("tungstenite::Message drop", &found)
+}
+
+fn locate_bytes_from_vec(
+   ix: &Index<'_>,
+   send_loop: Func<'_>,
+   send_poll: usize,
+   msg_size: usize,
+   ptr_offset: usize,
+   len_offset: usize,
+) -> Found<(usize, usize, u64)> {
+   let steps = send_loop.flat_steps();
+   let mut near_calls = Vec::new();
+   for (at, step) in steps.iter().enumerate() {
+      if step.op == Op::Call(send_poll) {
+         for prior in &steps[at.saturating_sub(32)..at] {
+            if let Op::Call(target) = prior.op
+               && target != send_poll
+            {
+               near_calls.push(target);
+            }
+         }
+      }
+   }
+   near_calls.sort_unstable();
+   near_calls.dedup();
+
+   let mut wrapper_info = None;
+   let mut candidates = Vec::new();
+   let mut visited = Vec::new();
+   for target in near_calls {
+      if wrapper_info.is_none()
+         && let Some(info) = inspect_msg_from_string(ix, target)
+      {
+         wrapper_info = Some(info);
+      }
+      collect_bytes_from_vec_candidates(ix, target, 2, &mut visited, &mut candidates);
+   }
+   candidates.sort_unstable();
+   candidates.dedup();
+   let bytes_from_vec = one("Bytes::from(Vec<u8>)", &candidates)?;
+
+   let (bytes_offset, text_tag) = wrapper_info.unwrap_or((8, 0));
+   if bytes_offset + 32 > msg_size || bytes_offset > ptr_offset.min(len_offset) {
+      return Err(format!(
+         "invalid Bytes offset {bytes_offset:#x} for msg_size {msg_size:#x} (ptr {ptr_offset:#x}, \
+          len {len_offset:#x})"
+      ));
+   }
+   Ok((bytes_from_vec, bytes_offset, text_tag))
+}
+
+/// Checks whether `target` wraps `Bytes::from(Vec<u8>)` into
+/// `Message::Text(Utf8Bytes)` by storing tag 0 at `[sret + 0]` and passing
+/// `sret + offset` to its callee.
+fn inspect_msg_from_string(ix: &Index<'_>, target: usize) -> Option<(usize, u64)> {
+   let func = ix.func(target).ok()?;
+   if func.size() > 96 {
+      return None;
+   }
+   let sret = ix.isa.sret();
+   let steps = func.flat_steps();
+   let mut bytes_offset = None;
+   let mut zero_tag = false;
+   flow::follow(ix.isa, &steps, sret, |step, holds| {
+      match step.op {
+         Op::Offset {
+            reg,
+            base,
+            offset,
+         } if reg == sret && holds(base) && (8..=32).contains(&offset) => {
+            bytes_offset = usize::try_from(offset).ok();
+         },
+         Op::Store {
+            value,
+            base,
+            offset: 0,
+            size: 8,
+         } if holds(base) && ix.isa.is_zero(value) => {
+            zero_tag = true;
+         },
+         _ => {},
+      }
+   });
+   if zero_tag
+      && let Some(off) = bytes_offset
+      && func.calls().len() == 1
+   {
+      return Some((off, 0));
+   }
+   None
+}
+
+fn collect_bytes_from_vec_candidates(
+   ix: &Index<'_>,
+   addr: usize,
+   depth: u8,
+   visited: &mut Vec<usize>,
+   out: &mut Vec<usize>,
+) {
+   if visited.contains(&addr) {
+      return;
+   }
+   visited.push(addr);
+   let Ok(func) = ix.func(addr) else {
+      return;
+   };
+   if is_bytes_from_vec(ix, func) {
+      out.push(func.start);
+      return;
+   }
+   if depth == 0 {
+      return;
+   }
+   for callee in func.calls() {
+      collect_bytes_from_vec_candidates(ix, callee, depth - 1, visited, out);
+   }
+}
+
+fn is_bytes_from_vec(ix: &Index<'_>, func: Func<'_>) -> bool {
+   if !(64..=512).contains(&func.size()) {
+      return false;
+   }
+   let Some(vec_arg) = ix.isa.slot_arg(0) else {
+      return false;
+   };
+   let steps = func.flat_steps();
+   let mut loads_0 = false;
+   let mut loads_16 = false;
+   follow_cfg(ix.isa, &steps, vec_arg, |step, holds| {
+      match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if holds(base) => {
+            match offset {
+               0 => loads_0 = true,
+               16 => loads_16 = true,
+               _ => {},
+            }
+         },
+         Op::VecLoad {
+            base,
+            offset,
+            size: 16,
+            ..
+         } if holds(base) => {
+            match offset {
+               0 => loads_0 = true,
+               8 => loads_16 = true,
+               _ => {},
+            }
+         },
+         _ => {},
+      }
+   });
+   if !loads_0 || !loads_16 {
+      return false;
+   }
+   let (Some(arg0), Some(arg1)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
+      return false;
+   };
+   let mut has_size_24 = false;
+   let mut has_align_8 = false;
+   for step in &steps {
+      match step.op {
+         Op::Imm { reg, value: 24 } if reg == arg0 => has_size_24 = true,
+         Op::Imm { reg, value: 8 } if reg == arg1 => has_align_8 = true,
+         Op::Call(_) if has_size_24 && has_align_8 => return true,
+         _ => {},
+      }
+   }
+   false
+}
+
+/// Like [`flow::follow`], but resets register state across early-return
+/// epilogues so a popped callee-saved register in a cold return branch does not
+/// poison subsequent basic blocks.
+fn follow_cfg(
+   isa: Isa,
+   steps: &[Step],
+   entry: Reg,
+   mut visit: impl FnMut(&Step, &dyn Fn(Reg) -> bool),
+) {
+   let mut copies = 1_u32 << entry;
+   let mut incoming = HashMap::<usize, u32>::new();
+   let mut ended = false;
+   for (index, step) in steps.iter().enumerate() {
+      if let Some(joined) = incoming.remove(&step.at) {
+         copies = if ended { joined } else { copies & joined };
+         ended = false;
+      }
+      if ended {
+         continue;
+      }
+      let holds = |reg: Reg| copies & (1_u32 << reg) != 0;
+      visit(step, &holds);
+      let alias = match step.op {
+         Op::Move { dst, src } if holds(src) => Some(dst),
+         _ => None,
+      };
+      copies &= !step.writes;
+      if flow::calls(step) && !flow::probes_stack(isa, steps, index) {
+         copies &= !isa.caller_saved();
+      }
+      if let Some(dst) = alias {
+         copies |= 1_u32 << dst;
+      }
+      match step.op {
+         Op::Branch(target) => {
+            incoming
+               .entry(target)
+               .and_modify(|mask| *mask &= copies)
+               .or_insert(copies);
+         },
+         Op::Jump(target) => {
+            incoming
+               .entry(target)
+               .and_modify(|mask| *mask &= copies)
+               .or_insert(copies);
+            ended = true;
+         },
+         Op::Ret => ended = true,
+         _ if flow::jumps_away(step) => ended = true,
+         _ => {},
+      }
+   }
 }
