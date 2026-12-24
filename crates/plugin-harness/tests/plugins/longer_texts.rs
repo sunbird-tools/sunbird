@@ -73,7 +73,7 @@ scenario!(retries_after_a_rate_limit_and_stops_after_max_retries, |app| {
          "Stopped at part 1 of 2: HTTP 429 (unsent text restored)",
       ]
    );
-   assert_eq!(app.composed(), [format!("{first}\n{second}")]);
+   assert_eq!(app.composed(), [format!("{first}{second}")]);
 });
 
 scenario!(refuses_messages_exceeding_max_parts, |app| {
@@ -146,7 +146,7 @@ scenario!(stops_at_non_retryable_error, |app| {
       app.toasts(),
       ["Stopped at part 1 of 2: HTTP 403 (unsent text restored)"]
    );
-   assert_eq!(app.composed(), [format!("{first}\n{second}")]);
+   assert_eq!(app.composed(), [format!("{first}{second}")]);
 });
 
 scenario!(restores_only_unsent_part_after_partial_failure, |app| {

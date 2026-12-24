@@ -90,16 +90,31 @@ pub fn char_count(text: &str) -> usize {
    text.chars().count()
 }
 
+/// A rendered message chunk paired with its starting byte offset in the source text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitPart {
+   pub text:  String,
+   pub start: usize,
+}
+
 /// Splits `text` into consecutive messages, each at most `max_chars` Unicode
-/// characters long.
+/// characters long, preserving each chunk's starting byte offset in `text`.
 #[must_use]
-pub fn split_message(text: &str, max_chars: usize, mode: Mode, number_parts: bool) -> Vec<String> {
+pub fn split_message_with_offsets(
+   text: &str,
+   max_chars: usize,
+   mode: Mode,
+   number_parts: bool,
+) -> Vec<SplitPart> {
    if text.is_empty() {
       return Vec::new();
    }
    let limit = max_chars.max(1);
    if char_count(text) <= limit {
-      return vec![text.to_owned()];
+      return vec![SplitPart {
+         text:  text.to_owned(),
+         start: 0,
+      }];
    }
    if !number_parts {
       return split_raw(text, limit, mode);
@@ -124,12 +139,15 @@ pub fn split_message(text: &str, max_chars: usize, mode: Mode, number_parts: boo
             .enumerate()
             .map(|(i, part)| {
                // Keep a closing code fence alone on its line so Discord still renders it.
-               let sep = if mode == Mode::Smart && ends_with_closing_fence(&part) {
+               let sep = if mode == Mode::Smart && ends_with_closing_fence(&part.text) {
                   '\n'
                } else {
                   ' '
                };
-               format!("{part}{sep}({}/{total})", i + 1)
+               SplitPart {
+                  text:  format!("{}{sep}({}/{total})", part.text, i + 1),
+                  start: part.start,
+               }
             })
             .collect();
       }
@@ -138,11 +156,22 @@ pub fn split_message(text: &str, max_chars: usize, mode: Mode, number_parts: boo
    split_raw(text, limit, mode)
 }
 
+/// Splits `text` into consecutive messages, each at most `max_chars` Unicode
+/// characters long.
+#[cfg(test)]
+#[must_use]
+pub fn split_message(text: &str, max_chars: usize, mode: Mode, number_parts: bool) -> Vec<String> {
+   split_message_with_offsets(text, max_chars, mode, number_parts)
+      .into_iter()
+      .map(|part| part.text)
+      .collect()
+}
+
 fn part_suffix(index: usize, total: usize) -> String {
    format!(" ({index}/{total})")
 }
 
-fn split_raw(text: &str, limit: usize, mode: Mode) -> Vec<String> {
+fn split_raw(text: &str, limit: usize, mode: Mode) -> Vec<SplitPart> {
    match mode {
       Mode::Exact => split_exact(text, limit),
       Mode::Line => split_boundaries(text, limit, false),
@@ -150,12 +179,16 @@ fn split_raw(text: &str, limit: usize, mode: Mode) -> Vec<String> {
    }
 }
 
-fn split_exact(text: &str, limit: usize) -> Vec<String> {
+fn split_exact(text: &str, limit: usize) -> Vec<SplitPart> {
    let mut parts = Vec::new();
    let mut rest = text;
    while !rest.is_empty() {
+      let start = text.len() - rest.len();
       let cut = byte_index_at_char(rest, limit);
-      parts.push(rest[..cut].to_owned());
+      parts.push(SplitPart {
+         text: rest[..cut].to_owned(),
+         start,
+      });
       rest = &rest[cut..];
    }
    parts
@@ -440,7 +473,7 @@ fn closing_for_cut(
       .map(|nf| close_fence_for(&rest[..state.cut], nf))
 }
 
-fn split_boundaries(text: &str, limit: usize, smart: bool) -> Vec<String> {
+fn split_boundaries(text: &str, limit: usize, smart: bool) -> Vec<SplitPart> {
    let mut parts = Vec::new();
    let mut rest = text;
    let mut fence: Option<Fence> = None;
@@ -455,6 +488,7 @@ fn split_boundaries(text: &str, limit: usize, smart: bool) -> Vec<String> {
          continue;
       }
 
+      let start = text.len() - rest.len();
       let reopen = if smart {
          fence.as_ref().map_or_default(Fence::reopen)
       } else {
@@ -473,11 +507,12 @@ fn split_boundaries(text: &str, limit: usize, smart: bool) -> Vec<String> {
       let prefix_chars = char_count(usable_prefix);
 
       if prefix_chars + char_count(rest) <= limit {
-         parts.push(if usable_prefix.is_empty() {
+         let chunk = if usable_prefix.is_empty() {
             rest.to_owned()
          } else {
             format!("{usable_prefix}{rest}")
-         });
+         };
+         parts.push(SplitPart { text: chunk, start });
          break;
       }
 
@@ -516,7 +551,10 @@ fn split_boundaries(text: &str, limit: usize, smart: bool) -> Vec<String> {
          );
          let exact_ends_line =
             rest[exact_cut..].is_empty() || rest[exact_cut..].starts_with(['\n', '\r']);
-         parts.push(rest[..exact_cut].to_owned());
+         parts.push(SplitPart {
+            text: rest[..exact_cut].to_owned(),
+            start,
+         });
          fence = smart.then(|| advance_fence(&rest[..exact_cut], fence, !exact_ends_line)).flatten();
          rest = &rest[exact_cut..];
          continue;
@@ -537,7 +575,7 @@ fn split_boundaries(text: &str, limit: usize, smart: bool) -> Vec<String> {
       }
       fence = after_fence;
       if !chunk.is_empty() {
-         parts.push(chunk);
+         parts.push(SplitPart { text: chunk, start });
       }
       rest = &rest[state.next..];
    }
@@ -1269,5 +1307,23 @@ mod tests {
                .all(|l| l.trim().is_empty());
          assert!(!empty_or_ws, "emitted whitespace-only code block: {part:?} in {parts:?}");
       }
+   }
+
+   #[test]
+   fn split_with_offsets_restores_exact_source_text() {
+      let code = "```rust\nfn one() {}\nfn two() {}\nfn three() {}\n```";
+      let parts = split_message_with_offsets(code, 30, Mode::Smart, true);
+      assert!(parts.len() >= 2);
+      assert_eq!(parts[0].start, 0);
+      for pair in parts.windows(2) {
+         assert!(pair[0].start <= pair[1].start);
+         assert!(pair[1].start < code.len());
+         assert!(code.is_char_boundary(pair[1].start));
+      }
+      assert_eq!(&code[parts[0].start..], code);
+      let rest = &code[parts[1].start..];
+      assert!(!rest.contains("(1/"), "unexpected numbering marker: {rest:?}");
+      assert!(!rest.contains("(2/"), "unexpected numbering marker: {rest:?}");
+      assert!(code.ends_with(rest));
    }
 }
