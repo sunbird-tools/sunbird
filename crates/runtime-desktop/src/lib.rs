@@ -124,6 +124,8 @@ mod server_icon;
 mod server_list;
 mod server_tooltip;
 mod settings;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod share_audio;
 mod shortcuts;
 mod sidebar;
 mod slider;
@@ -132,6 +134,8 @@ mod spotify;
 mod staff;
 mod sticker;
 mod stream;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod stream_audio;
 #[cfg(all(windows, x86_desktop))]
 mod stream_source;
 mod super_reactions;
@@ -540,6 +544,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   if config::read(home).is_some_and(|config| config.stream_audio) {
+      stream_audio::prepare(home);
+   }
    icon_packs::load(home);
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
@@ -604,6 +612,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("voice", || voice::install(&ix));
    #[cfg(all(windows, x86_desktop))]
    feature("go_live_controls", || stream_source::install(&ix));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   if config::read(home).is_some_and(|config| config.stream_audio) {
+      feature("share_audio", || share_audio::install(&image, &ix));
+   }
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("mark_read", || read_state::install(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]

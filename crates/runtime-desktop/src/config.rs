@@ -34,6 +34,8 @@ pub struct LauncherConfig {
    pub developer_mode:     bool,
    /// Sunbird's tray icon (menu bar icon on macOS) shows.
    pub tray_icon:          bool,
+   /// Linux x86-64 screen shares open the `PipeWire` audio isolation dialog.
+   pub stream_audio:       bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:            Channel,
@@ -49,6 +51,7 @@ impl Default for LauncherConfig {
          patch_build_expiry: true,
          developer_mode:     false,
          tray_icon:          true,
+         stream_audio:       false,
          channel:            Channel::Stable,
       }
    }
@@ -80,6 +83,7 @@ impl LauncherConfig {
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
             "tray_icon" => config.tray_icon = value,
+            "stream_audio" => config.stream_audio = value,
             _ => {},
          }
       }
@@ -89,14 +93,15 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\nstream_audio={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
          self.auto_update,
          self.patch_build_expiry,
          self.developer_mode,
-         self.tray_icon
+         self.tray_icon,
+         self.stream_audio
       );
       text.push_str("channel=");
       text.push_str(self.channel.name());
@@ -244,6 +249,7 @@ mod tests {
             && defaults.patch_build_expiry
             && !defaults.developer_mode
             && defaults.tray_icon
+            && !defaults.stream_audio
             && defaults.channel == Channel::Stable
       );
    }
@@ -258,6 +264,7 @@ mod tests {
          patch_build_expiry: false,
          developer_mode:     true,
          tray_icon:          false,
+         stream_audio:       true,
          channel:            Channel::Prerelease,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
