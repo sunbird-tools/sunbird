@@ -3790,6 +3790,7 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   crate::mutual_cards::install_api(ctx, &ui, plugin)?;
    let view_owner = plugin.to_owned();
    ui.set(
       "patchView",
