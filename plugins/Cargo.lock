@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "pin-dms"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "reverse-image-search"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "unsuppress-embeds"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "sunbird-sdk",
 ]

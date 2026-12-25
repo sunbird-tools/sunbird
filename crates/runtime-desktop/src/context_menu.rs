@@ -2712,6 +2712,12 @@ mod tests {
    }
 
    #[test]
+   fn rows_match_the_names_the_harness_takes() {
+      let names = ROWS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+      assert_eq!(names, phoenix_runtime::capabilities::DESKTOP_ROWS);
+   }
+
+   #[test]
    fn rebuilding_a_large_menu_keeps_its_parent_and_switching_servers_expires_it() {
       let mut ids = ItemIds::default();
       let target = Target::Guild(42);

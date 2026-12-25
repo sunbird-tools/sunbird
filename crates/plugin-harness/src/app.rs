@@ -24,6 +24,7 @@ use phoenix_runtime::{
    HeldKeys,
    ImageLens,
    Look,
+   MenuSide,
    MenuTarget,
    MountSlot,
    PageEvent,
@@ -2900,6 +2901,12 @@ impl Action<'_> {
       &self.label
    }
 
+   /// The side of Discord's own row this one asked to be on.
+   #[must_use]
+   pub fn place(&self) -> Option<(MenuSide, String)> {
+      RECORDER.place(self.id)
+   }
+
    /// Whether the row shows in the menu of `message`.
    ///
    /// # Panics
@@ -2963,6 +2970,12 @@ impl UserAction<'_> {
    #[must_use]
    pub fn label(&self) -> &str {
       &self.label
+   }
+
+   /// The side of Discord's own row this one asked to be on.
+   #[must_use]
+   pub fn place(&self) -> Option<(MenuSide, String)> {
+      RECORDER.place(self.id)
    }
 
    /// Whether the row shows in the menu on `user`.
@@ -3042,6 +3055,12 @@ impl ChannelAction<'_> {
    #[must_use]
    pub fn label(&self) -> &str {
       &self.label
+   }
+
+   /// The side of Discord's own row this one asked to be on.
+   #[must_use]
+   pub fn place(&self) -> Option<(MenuSide, String)> {
+      RECORDER.place(self.id)
    }
 
    /// Whether the row shows in the menu on `channel`.

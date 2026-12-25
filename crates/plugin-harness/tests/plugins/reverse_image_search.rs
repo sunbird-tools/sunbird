@@ -1,9 +1,17 @@
+use phoenix_runtime::MenuSide;
 use plugin_harness::{
+   Host,
    Message,
    scenario,
 };
 
 const TINEYE: u32 = 3;
+
+scenario!(sits_by_discords_own_rows, |app| {
+   let place = (!matches!(app.host(), Host::Android | Host::Ios))
+      .then(|| (MenuSide::With, "copy-link".to_owned()));
+   assert_eq!(app.action().place(), place);
+});
 
 scenario!(shows_only_on_a_message_with_an_image, |app| {
    let row = app.action();

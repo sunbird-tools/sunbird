@@ -1,5 +1,7 @@
+use phoenix_runtime::MenuSide;
 use plugin_harness::{
    Api,
+   Host,
    Message,
    scenario,
 };
@@ -11,6 +13,12 @@ const fn edit(suppressed: bool) -> Api {
       suppressed,
    }
 }
+
+scenario!(sits_by_discords_own_rows, |app| {
+   let place = (!matches!(app.host(), Host::Android | Host::Ios))
+      .then(|| (MenuSide::Before, "delete".to_owned()));
+   assert_eq!(app.action().place(), place);
+});
 
 scenario!(shows_only_where_embeds_can_change, |app| {
    let row = app.action();
