@@ -518,9 +518,33 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    Some((name, bytes))
 }
 
+/// Whether `url` names an app protocol the OS hands to a registered app, like
+/// `spotify://` or `tg://`, rather than a web, file, or script URL.
+fn app_protocol(url: &str) -> bool {
+   let Some((scheme, _)) = url.split_once(':') else {
+      return false;
+   };
+   // A scheme is ALPHA followed by ALPHA / DIGIT / "+" / "-" / "." (RFC 3986).
+   // Rejecting one-letter schemes also keeps Windows drive paths like
+   // `C:/Windows/notepad.exe` from passing as scheme `C`.
+   let mut chars = scheme.chars();
+   if !chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+      || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+      || scheme.len() == 1
+   {
+      return false;
+   }
+   !["http", "https", "file", "javascript", "data", "vbscript"]
+      .iter()
+      .any(|named| scheme.eq_ignore_ascii_case(named))
+}
+
 /// Opens `url` in the system's default browser / handler.
 pub fn open_url(url: &str) -> Result<(), Error> {
-   if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("discord://")
+   if !url.starts_with("https://")
+      && !url.starts_with("http://")
+      && !url.starts_with("discord://")
+      && !app_protocol(url)
    {
       return Err(Error::Platform {
          message: format!("refusing to open non-web URL: {url}"),

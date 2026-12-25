@@ -2246,8 +2246,9 @@ declare namespace Phoenix {
     /// Last measured window size in floating-panel points, or null if unavailable.
     /// On Linux the measurement updates on pointer movement. Desktop only.
     windowSize?(): { width: number; height: number } | null;
-    /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for
-    /// anything else. Links off Discord need `http`. Desktop only for now.
+    /// Opens an `https://`, `http://` or `discord://` link in the default browser, or an app
+    /// protocol like `spotify://` in its app. Throws for anything else. Links off Discord and app
+    /// protocols need `http`. Desktop only for now.
     openUrl?(url: string): void;
     /// Discord's own text for its intl key `key` (like `ROLE_PERMISSIONS_BAN_MEMBERS_DESCRIPTION`) in
     /// the language Discord shows, as it is stored, with any markdown and `{placeholders}`.

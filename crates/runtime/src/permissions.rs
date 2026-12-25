@@ -293,6 +293,27 @@ pub fn web_url(url: &str) -> bool {
    })
 }
 
+/// Whether `url` names an app protocol the OS hands to a registered app, like
+/// `spotify://` or `tg://`, rather than a web, file, or script URL.
+fn app_protocol(url: &str) -> bool {
+   let Some((scheme, _)) = url.split_once(':') else {
+      return false;
+   };
+   // A scheme is ALPHA followed by ALPHA / DIGIT / "+" / "-" / "." (RFC 3986).
+   // Rejecting one-letter schemes also keeps Windows drive paths like
+   // `C:/Windows/notepad.exe` from passing as scheme `C`.
+   let mut chars = scheme.chars();
+   if !chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+      || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+      || scheme.len() == 1
+   {
+      return false;
+   }
+   !["http", "https", "file", "javascript", "data", "vbscript"]
+      .iter()
+      .any(|named| scheme.eq_ignore_ascii_case(named))
+}
+
 /// The first host name `url` reaches, for messages.
 #[must_use]
 pub fn url_host(url: &str) -> Option<String> {
@@ -534,12 +555,13 @@ impl Permissions {
       !links.0.is_empty() && links.0.values().all(|found| self.refused(found).is_none())
    }
 
-   /// Whether the plugin may open `url` in the browser: Discord's own links,
-   /// or any web link with `http`.
+   /// Whether the plugin may open `url`: Discord's own links, or any web link
+   /// or app protocol with `http`.
    #[must_use]
    pub fn link(&self, url: &str) -> bool {
       url.starts_with("discord://")
          || url_hosts(url).is_some_and(|found| self.refused(&found).is_none())
+         || (self.allows(Permission::Http) && app_protocol(url))
    }
 
    /// The first host a URL in `after` reaches that the plugin may not point
@@ -604,6 +626,19 @@ mod tests {
       assert!(!none.link("file:///C:/Windows/notepad.exe"));
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.link("https://lens.google.com/uploadbyurl?url=x"));
+   }
+
+   #[test]
+   fn app_protocols_need_http() {
+      let none = Permissions::Declared(BTreeSet::new());
+      assert!(!none.link("spotify://open/123"));
+      let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
+      assert!(http.link("spotify://open/123"));
+      assert!(http.link("tg://resolve?domain=mr2fast"));
+      assert!(!http.link("file:///C:/Windows/notepad.exe"));
+      assert!(!http.link("C:/Windows/notepad.exe"));
+      assert!(!http.link("C:\\Windows\\notepad.exe"));
+      assert!(!http.link(":foo"));
    }
 
    #[test]
