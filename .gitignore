@@ -82,6 +82,10 @@
 !nix/live-macos/
 !nix/live-macos/*
 
+!packaging/
+!packaging/linux/
+!packaging/linux/*
+
 !plugins/
 !plugins/*/
 !plugins/.cargo/config.toml
