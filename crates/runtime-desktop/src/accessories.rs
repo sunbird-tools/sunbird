@@ -302,16 +302,27 @@ fn icon_of(glyph: &Glyph) -> Option<gpui::Icon> {
 enum CacheEntry {
    /// What the previous render drew, shown until this one settles so a
    /// re-render never draws the row bare for a frame.
-   Pending(Vec<RenderedAccessory>),
+   Pending {
+      shown:    Vec<RenderedAccessory>,
+      // A promise can finish before its own synchronous render returns.
+      resolved: Vec<RenderedAccessory>,
+   },
    /// What JS plugins drew, shown while the worker asks wasm decorators.
    Partial(Vec<RenderedAccessory>),
    Ready(Vec<RenderedAccessory>),
 }
 
 impl CacheEntry {
+   const fn pending(shown: Vec<RenderedAccessory>) -> Self {
+      Self::Pending {
+         shown,
+         resolved: Vec::new(),
+      }
+   }
+
    fn shown(&self) -> &[RenderedAccessory] {
       match self {
-         Self::Pending(items) | Self::Partial(items) | Self::Ready(items) => items,
+         Self::Pending { shown: items, .. } | Self::Partial(items) | Self::Ready(items) => items,
       }
    }
 }
@@ -388,7 +399,7 @@ pub fn redecorate(message_id: Option<u64>) {
       let Some(shown) = map.get(id).map(|entry| entry.shown().to_vec()) else {
          return false;
       };
-      map.insert(id, CacheEntry::Pending(shown));
+      map.insert(id, CacheEntry::pending(shown));
       true
    });
    if queued {
@@ -421,27 +432,43 @@ pub fn clear_cache() {
 pub fn begin_render(message_id: u64) -> Option<u64> {
    let mut map = CACHE.write().ok()?;
    let shown = map.get(message_id).map_or_else(Vec::new, |entry| entry.shown().to_vec());
-   map.insert(message_id, CacheEntry::Pending(shown));
+   map.insert(message_id, CacheEntry::pending(shown));
    map.revision(message_id)
 }
 
-/// Keep the synchronous result only if no promise already completed this
-/// render. JS results wait as `Partial` for the worker while wasm decorators
-/// are active, which adds the wasm results to them.
-fn publish(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
+/// Keep each synchronous result once, along with any promises that already
+/// resolved. A worker adds the wasm results to this partial entry later.
+/// Returns whether the published row needs another pass for text colors.
+fn publish(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> Option<bool> {
    let wasm_after = wasm_active();
-   let changed = CACHE.write().is_ok_and(|mut map| {
-      if !matches!(map.get(message_id), Some(CacheEntry::Pending(_))) {
-         return false;
-      }
-      let entry = settled(items, wasm_after);
-      let previous = map.replace_at(message_id, revision, entry);
-      previous.is_some_and(|old| Some(&old) != map.get(message_id))
-   });
-   if changed && wasm_after {
+   let recolors = {
+      let mut map = CACHE.write().ok()?;
+      publish_js(&mut map, message_id, items, revision, wasm_after)?
+   };
+   if wasm_after {
       let _ = ensure_worker().send(message_id);
    }
-   changed
+   Some(recolors)
+}
+
+fn publish_js(
+   map: &mut BoundedCache<CacheEntry>,
+   message_id: u64,
+   mut items: Vec<RenderedAccessory>,
+   revision: u64,
+   wasm_after: bool,
+) -> Option<bool> {
+   let CacheEntry::Pending { resolved, .. } = map.get(message_id)? else {
+      return None;
+   };
+   items.extend_from_slice(resolved);
+   let recolors = items.iter().any(|item| {
+      item.tint.is_some()
+         || item.text_color.is_some()
+         || !item.edits.is_empty()
+   });
+   map.replace_at(message_id, revision, settled(items, wasm_after))?;
+   Some(recolors)
 }
 
 fn settled(mut items: Vec<RenderedAccessory>, wasm_after: bool) -> CacheEntry {
@@ -450,7 +477,7 @@ fn settled(mut items: Vec<RenderedAccessory>, wasm_after: bool) -> CacheEntry {
 }
 
 pub fn set_rendered(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) {
-   if publish(message_id, items, revision) {
+   if publish(message_id, items, revision).is_some() {
       redraw();
    }
 }
@@ -461,52 +488,70 @@ pub fn is_current(message_id: u64, revision: u64) -> bool {
       .is_ok_and(|map| map.revision(message_id) == Some(revision))
 }
 
-/// Adds what a promise resolved to beside what this render already shows, so
-/// each async accessory keeps its result. `sync` runs only while the render's
-/// own results are still out, and outside the lock, since it calls plugins.
-/// Late promises cannot restore an evicted, cleared or superseded entry.
-pub fn add_resolved(
+/// Wait for the original synchronous results instead of calling plugins
+/// again. Once the row has been published, append late results immediately.
+pub fn add_resolved(message_id: u64, item: RenderedAccessory, revision: u64) {
+   if CACHE
+      .write()
+      .is_ok_and(|mut map| resolve(&mut map, message_id, item, revision))
+   {
+      redraw();
+   }
+}
+
+fn resolve(
+   map: &mut BoundedCache<CacheEntry>,
    message_id: u64,
    item: RenderedAccessory,
    revision: u64,
-   sync: impl FnOnce() -> Vec<RenderedAccessory>,
-) {
-   let pending = CACHE
-      .read()
-      .is_ok_and(|map| matches!(map.get(message_id), Some(CacheEntry::Pending(_))));
-   let sync = if pending { sync() } else { Vec::new() };
-   let wasm_after = pending && wasm_active();
-   let changed = CACHE.write().is_ok_and(|mut map| {
-      let (mut items, partial) = match map.get(message_id) {
-         Some(CacheEntry::Ready(items)) => (items.clone(), false),
-         Some(CacheEntry::Partial(items)) => (items.clone(), true),
-         Some(CacheEntry::Pending(_)) => (sync, wasm_after),
-         None => return false,
-      };
-      items.push(item);
-      map.replace_at(message_id, revision, settled(items, partial))
-         .is_some()
-   });
-   if changed && wasm_after {
-      let _ = ensure_worker().send(message_id);
-   }
-   if changed {
-      redraw();
-   }
+) -> bool {
+   let (mut items, partial) = match map.get(message_id) {
+      Some(CacheEntry::Ready(items)) => (items.clone(), false),
+      Some(CacheEntry::Partial(items)) => (items.clone(), true),
+      Some(CacheEntry::Pending { shown, resolved }) => {
+         let mut resolved = resolved.clone();
+         resolved.push(item);
+         map.replace_at(message_id, revision, CacheEntry::Pending {
+            shown: shown.clone(),
+            resolved,
+         });
+         return false;
+      },
+      None => return false,
+   };
+   items.push(item);
+   map.replace_at(message_id, revision, settled(items, partial))
+      .is_some()
 }
 
 /// Settles a `Pending` or `Partial` entry with what the worker drew, on top
 /// of the JS results a `Partial` holds by now. True when what the row shows
 /// changed.
-fn complete(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
-   CACHE.write().is_ok_and(|mut map| {
-      let items = match map.get(message_id) {
-         Some(CacheEntry::Pending(_)) => items,
-         Some(CacheEntry::Partial(js)) => js.iter().cloned().chain(items).collect(),
-         _ => return false,
-      };
-      let previous = map.replace_at(message_id, revision, settled(items, false));
-      previous.is_some_and(|old| map.get(message_id).is_some_and(|new| old.shown() != new.shown()))
+fn complete(
+   map: &mut BoundedCache<CacheEntry>,
+   message_id: u64,
+   mut items: Vec<RenderedAccessory>,
+   worker_js: usize,
+   revision: u64,
+) -> bool {
+   let items = match map.get(message_id) {
+      Some(CacheEntry::Pending { resolved, .. }) => {
+         // Keep early promises beside the original JS lines, before wasm.
+         items.splice(worker_js..worker_js, resolved.iter().cloned());
+         items
+      },
+      Some(CacheEntry::Partial(js)) => {
+         js.iter()
+            .cloned()
+            .chain(items.into_iter().skip(worker_js))
+            .collect()
+      },
+      _ => return false,
+   };
+   let previous = map.replace_at(message_id, revision, settled(items, false));
+   previous.is_some_and(|old| {
+      map.get(message_id)
+         .is_some_and(|new| old.shown() != new.shown())
    })
 }
 
@@ -524,7 +569,7 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                   }
                   let Some((revision, partial)) = CACHE.read().ok().and_then(|map| {
                      let partial = match map.get(mid)? {
-                        CacheEntry::Pending(_) => false,
+                        CacheEntry::Pending { .. } => false,
                         CacheEntry::Partial(_) => true,
                         CacheEntry::Ready(_) => return None,
                      };
@@ -539,6 +584,7 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                         crate::js::ui::render_accessories(&engine, mid, revision)
                      })
                   };
+                  let worker_js = items.len();
                   for decoration in MESSAGE_PLACES {
                      items.extend(
                         phoenix_runtime::wasm_decorate(decoration, mid)
@@ -546,7 +592,9 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                            .map(|rendered| RenderedAccessory::of_message(decoration, rendered, mid)),
                      );
                   }
-                  any_visible |= complete(mid, items, revision);
+                  any_visible |= CACHE.write().is_ok_and(|mut map| {
+                     complete(&mut map, mid, items, worker_js, revision)
+                  });
                }
                if any_visible {
                   redraw();
@@ -578,7 +626,7 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
       if map.contains_key(message_id) {
          return None;
       }
-      map.insert(message_id, CacheEntry::Pending(Vec::new()));
+      map.insert(message_id, CacheEntry::pending(Vec::new()));
       map.revision(message_id)
    })?;
    let Some(items) = render_now(&SLOW, |engine| {
@@ -587,14 +635,9 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
       let _ = ensure_worker().send(message_id);
       return None;
    };
-   // The body and the names were built earlier in this render, so new colors,
-   // versions need another.
-   let recolors = items.iter().any(|item| {
-      item.tint.is_some()
-         || item.text_color.is_some()
-         || !item.edits.is_empty()
-   });
-   if publish(message_id, items, revision) && recolors {
+   // The body and names were built before the accessories, including any
+   // promises that resolved during the render.
+   if publish(message_id, items, revision) == Some(true) {
       render.redraw_tint();
    }
    cached()
@@ -1322,6 +1365,47 @@ unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn early_promise_keeps_each_message_accessory_once() {
+      let line = |text: &str| {
+         RenderedAccessory {
+            text: text.to_owned(),
+            ..RenderedAccessory::default()
+         }
+      };
+      let mut map = BoundedCache::new(1);
+      map.insert(7, CacheEntry::pending(vec![line("old")]));
+      let revision = map.revision(7).unwrap();
+      assert!(!resolve(&mut map, 7, line("early"), revision));
+      assert_eq!(map.get(7).unwrap().shown(), [line("old")]);
+      // Two JS plugins and a wasm decorator intentionally draw the same text.
+      let worker = vec![line("sync"), line("sync"), line("sync")];
+      assert!(complete(&mut map, 7, worker, 2, revision));
+      assert!(resolve(&mut map, 7, line("late"), revision));
+      assert_eq!(map.get(7).unwrap().shown(), [
+         line("sync"),
+         line("sync"),
+         line("early"),
+         line("sync"),
+         line("late")
+      ]);
+      map.insert(7, CacheEntry::pending(Vec::new()));
+      assert!(!resolve(&mut map, 7, line("stale"), revision));
+      let next = map.revision(7).unwrap();
+      assert!(!complete(&mut map, 7, Vec::new(), 0, next));
+      assert_eq!(map.get(7).unwrap().shown(), []);
+
+      // An early color change is part of the inline redraw decision too.
+      map.insert(7, CacheEntry::pending(Vec::new()));
+      let inline = map.revision(7).unwrap();
+      let mut color = line("color");
+      color.tint = Some(0xFF00_FF00);
+      assert!(!resolve(&mut map, 7, color, inline));
+      assert_eq!(publish_js(&mut map, 7, Vec::new(), inline, true), Some(true));
+      assert!(complete(&mut map, 7, vec![line("wasm")], 0, inline));
+      assert_eq!(map.get(7).unwrap().shown().len(), 2);
+   }
 
    #[test]
    fn argb_to_rgba_preserves_channels_and_alpha() {

@@ -408,13 +408,11 @@ fn evaluate_accessories_in_ctx<'js>(
                let mid = message_id;
                let prio = acc.priority;
                if let Ok(on_resolve) =
-                  Function::new(ctx.clone(), move |ctx: Ctx<'js>, resolved: Value<'js>| {
+                  Function::new(ctx.clone(), move |resolved: Value<'js>| {
                      if accessories::is_current(mid, revision)
                         && let Some(item) = parse_rendered(&resolved, prio, NO_IMAGES, Some(mid))
                      {
-                        accessories::add_resolved(mid, item, revision, || {
-                           evaluate_sync_only(&ctx, mid)
-                        });
+                        accessories::add_resolved(mid, item, revision);
                      }
                   })
                {
@@ -432,34 +430,6 @@ fn evaluate_accessories_in_ctx<'js>(
          Err(err) => {
             log::error!("[{}] addMessageAccessory render: {err}", acc.plugin);
          },
-      }
-   }
-   out
-}
-
-fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAccessory> {
-   let mut out = Vec::new();
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return out;
-   };
-   let snapshot: Vec<DesktopAccessory<'js>> = registry.accessories.borrow().clone();
-   drop(registry);
-
-   let id_str = message_id.to_string();
-   let Ok(arg) = Object::new(ctx.clone()) else {
-      return out;
-   };
-   let _ = arg.set("messageId", id_str.as_str());
-   let _ = arg.set("channelId", Value::new_null(ctx.clone()));
-   let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
-
-   for acc in snapshot {
-      if let Ok(val) = acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx)
-         && !val.is_promise()
-         && let Some(rendered) = parse_rendered(&val, acc.priority, NO_IMAGES, Some(message_id))
-         && !out.contains(&rendered)
-      {
-         out.push(rendered);
       }
    }
    out
