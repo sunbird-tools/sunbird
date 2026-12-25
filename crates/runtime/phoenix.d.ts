@@ -1504,6 +1504,14 @@ declare namespace Phoenix {
     readonly id: number;
     /// Phoenix `ViewKind` when Remote Debug Shell is enabled, else `null`.
     readonly kind: string | null;
+    /// The URI an `image` node was last given in Discord's UI batches, like a
+    /// `picked://` media handle, or `null`. Values written by `phoenix.ui.update`,
+    /// `patchProps` or `holdProps` are not reflected.
+    readonly uri: string | null;
+    /// The text a `text` node was last given in Discord's UI batches, or `null`.
+    /// Values written by `phoenix.ui.update`, `patchProps` or `holdProps` are not
+    /// reflected.
+    readonly text: string | null;
     readonly accessibilityId: string | null;
     readonly parent: number | null;
     readonly children: number[];

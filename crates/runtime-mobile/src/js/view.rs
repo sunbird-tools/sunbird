@@ -12,6 +12,7 @@ use rquickjs::{
    Ctx,
    Exception,
    Function,
+   IntoJs,
    Object,
    Value,
    function::Opt,
@@ -427,10 +428,19 @@ fn parse_node_match<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result
    ))
 }
 
+fn optional_string<'js>(ctx: &Ctx<'js>, value: Option<&str>) -> rquickjs::Result<Value<'js>> {
+   match value {
+      Some(text) => text.into_js(ctx),
+      None => Ok(Value::new_null(ctx.clone())),
+   }
+}
+
 pub fn node_info_object<'js>(ctx: &Ctx<'js>, info: &NodeInfo) -> rquickjs::Result<Object<'js>> {
    let obj = Object::new(ctx.clone())?;
    obj.set("id", info.id)?;
    obj.set("kind", info.kind.clone())?;
+   obj.set("uri", optional_string(ctx, info.uri.as_deref())?)?;
+   obj.set("text", optional_string(ctx, info.text.as_deref())?)?;
    obj.set("accessibilityId", info.accessibility_id.clone())?;
    obj.set("parent", info.parent)?;
    obj.set("children", info.children.clone())?;

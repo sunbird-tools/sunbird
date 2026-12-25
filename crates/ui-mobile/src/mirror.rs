@@ -40,8 +40,10 @@ pub struct Mirror {
    parent:       HashMap<i32, i32>,
    ids:          HashMap<i32, String>,
    kinds:        HashMap<i32, ViewKind>,
-   /// Each image's URI, which tells whose avatar it shows.
+   /// Each image's URI from Discord's UI batches, which tells whose avatar it shows.
    uris:         HashMap<i32, String>,
+   /// Each text node's text from Discord's UI batches.
+   texts:        HashMap<i32, String>,
    /// Every prop of each node, kept only when `capture` is on (the debug
    /// shell, or tests).
    props:        HashMap<i32, Props>,
@@ -109,6 +111,11 @@ impl Mirror {
       {
          self.uris.insert(id, uri.clone());
       }
+      if *kind == ViewKind::Text
+         && let Some(Value::Str(text)) = get_prop(props, Prop::TEXT)
+      {
+         self.texts.insert(id, text.clone());
+      }
       if capture {
          self.props.insert(id, props.clone());
       }
@@ -162,6 +169,17 @@ impl Mirror {
             None => {},
          }
       }
+      if self.kinds.get(&id) == Some(&ViewKind::Text) {
+         match get_prop(props, Prop::TEXT) {
+            Some(Value::Str(text)) => {
+               self.texts.insert(id, text.clone());
+            },
+            Some(_) => {
+               self.texts.remove(&id);
+            },
+            None => {},
+         }
+      }
       match get_prop(props, Prop::ACCESSIBILITY_ID) {
          Some(Value::Str(aid)) => self.name(id, aid),
          Some(Value::Null) => {
@@ -196,6 +214,7 @@ impl Mirror {
       self.ids.remove(&id);
       self.kinds.remove(&id);
       self.uris.remove(&id);
+      self.texts.remove(&id);
       self.props.remove(&id);
       self.sheets.remove(&id);
       self.navigators.retain(|nav| *nav != id);
@@ -271,10 +290,16 @@ impl Mirror {
       self.kinds.get(&id)
    }
 
-   /// The URI image `id` shows.
+   /// The URI image `id` was last given in Discord's UI batches.
    #[must_use]
    pub fn uri(&self, id: i32) -> Option<&str> {
       self.uris.get(&id).map(String::as_str)
+   }
+
+   /// The text text node `id` was last given in Discord's UI batches.
+   #[must_use]
+   pub fn text(&self, id: i32) -> Option<&str> {
+      self.texts.get(&id).map(String::as_str)
    }
 
    #[must_use]
@@ -574,6 +599,32 @@ mod tests {
       );
       mirror.apply(&[Op::Delete { ids: vec![2] }], false);
       assert_eq!(mirror.uri(2), None);
+   }
+
+   #[test]
+   fn keeps_text_without_capture() {
+      let mut mirror = Mirror::default();
+      let text = |text: &str| vec![(Prop::TEXT, Value::Str(text.to_owned()))];
+      mirror.apply(
+         &[Op::Create {
+            id:    1,
+            kind:  ViewKind::Text,
+            props: text("0:09"),
+         }],
+         false,
+      );
+      assert_eq!(mirror.text(1), Some("0:09"));
+      assert_eq!(mirror.props(1), None);
+      mirror.apply(
+         &[Op::Update {
+            id:    1,
+            props: text("0:10"),
+         }],
+         false,
+      );
+      assert_eq!(mirror.text(1), Some("0:10"));
+      mirror.apply(&[Op::Delete { ids: vec![1] }], false);
+      assert_eq!(mirror.text(1), None);
    }
 
    #[test]
