@@ -85,6 +85,7 @@ macro_rules! hook {
    }};
 }
 
+mod blur;
 pub mod gradient;
 mod layout;
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
@@ -93,6 +94,7 @@ pub mod lens;
 mod gray;
 mod paint;
 mod path;
+pub(crate) mod wallpaper;
 #[cfg(all(windows, x86_desktop))]
 pub mod sharp;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -139,6 +141,7 @@ use phoenix_sigs::{
          ElementStyles,
          NodeLayout,
       },
+      effects::Effects,
       elements_target,
       gpui_layout::GpuiLayout,
       paint::Paints,
@@ -172,8 +175,9 @@ struct Found {
    layout: ElementLayout,
    styles: ElementStyles,
    gpui:   &'static GpuiLayout,
-   paints: Paints,
-   nodes:  NodeLayout,
+   paints:  Paints,
+   effects: Option<Effects>,
+   nodes:   NodeLayout,
    svg:    SvgLayout,
    names:  path::Names,
 }
@@ -442,6 +446,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          styles: crate::located::ELEMENT_STYLES.get(ix)?,
          gpui:   crate::gpui::layout().ok_or("GPUI layouts did not decode")?,
          paints: crate::located::ELEMENT_PAINTS.get(ix)?,
+         effects: crate::located::EFFECT_LAYERS.get(ix).ok(),
          nodes: crate::located::ELEMENT_NODES.get(ix)?,
          svg: crate::located::ELEMENT_SVG.get(ix)?,
          names: path::Names::new(layout.names, image),
@@ -464,7 +469,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          if found.paints.clips.is_none() {
             log::warn!("server row: no window content masks, its markers stay upright");
          }
+         if found.effects.is_none() {
+            log::warn!("element rules: no effect layers, backdrop blur stays off");
+         }
          let _ = FOUND.set(found);
+         wallpaper::install(ix);
       },
       Err(err) => off(err),
    }
@@ -508,14 +517,25 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
             || sheet.is_some_and(|sheet| paints_px(sheet) || (row && lays_out(sheet))),
       ),
       (&layout::SVG, ending(Target::Svg)),
-      (glyph, ending(Target::Text) || gradient::wanted()),
-      (picture, ending(Target::Image) || graying() || lens),
-      (svg, ending(Target::Icon)),
+      (
+         glyph,
+         ending(Target::Text) || gradient::wanted() || wallpaper::wanted(),
+      ),
+      (
+         picture,
+         ending(Target::Image) || graying() || lens || wallpaper::wanted(),
+      ),
+      (svg, ending(Target::Icon) || wallpaper::wanted()),
       // The server row turns its markers there.
       // Painting tells where the icons in message headers are.
       (
          quad,
-         ending(Target::Box) || lens || row || header_clicks(),
+         ending(Target::Box)
+            || lens
+            || row
+            || header_clicks()
+            || sheet.is_some_and(blur::wanted)
+            || wallpaper::wanted(),
       ),
    ]
 }
@@ -763,11 +783,13 @@ impl Flushed {
       let generation = self.generation;
       let repaint = fonts || self.showing.is_some() || showing.is_some();
       self.showing = showing.clone().map(|elements| (elements, mode));
+      let blur = showing.as_ref().is_some_and(|elements| blur::wanted(elements.get(mode)));
       IN_EFFECT.set(showing.map(|elements| {
          Rc::new(InEffect {
             elements,
             mode,
             generation,
+            blur,
          })
       }));
       // Cloned, since a hook that does not go in takes it.
@@ -984,6 +1006,8 @@ struct InEffect {
    mode:       ThemeMode,
    /// Counts what the flush put in effect, for what is kept per sheet.
    generation: u64,
+   /// Whether `sheet` has a rule with a nonzero `backdrop-filter: blur`.
+   blur:       bool,
 }
 
 impl Deref for InEffect {
@@ -1018,6 +1042,11 @@ fn sheet(wanted: impl FnOnce(&Sheet) -> bool) -> Option<Rc<InEffect>> {
       .try_with(|now| now.borrow().as_ref().filter(|sheet| wanted(sheet)).cloned())
       .ok()
       .flatten()
+}
+
+/// The rules in effect, if any.
+fn in_effect() -> Option<Rc<InEffect>> {
+   IN_EFFECT.try_with(|now| now.borrow().clone()).ok().flatten()
 }
 
 #[cfg(test)]

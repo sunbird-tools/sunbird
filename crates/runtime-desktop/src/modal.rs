@@ -4066,7 +4066,7 @@ unsafe extern "C" fn settings_layer_detour(
       IN_SETTINGS.store(true, Ordering::Release);
    }
    let _ = std::panic::catch_unwind(|| {
-      let (scrim, notices) = gpui::with_app(app, || {
+      let (scrim, notices, probe) = gpui::with_app(app, || {
          start_frame();
          let scrim = if modal {
             build_overlay(window, app)
@@ -4079,9 +4079,10 @@ unsafe extern "C" fn settings_layer_detour(
          // Settings draws over the workspace's overlays, so banners go on it too.
          // SAFETY: Discord's live window and app during the Settings render.
          let notices = unsafe { crate::notices::build(window, app) };
-         (scrim, notices)
+         let probe = crate::elements::wallpaper::probe();
+         (scrim, notices, probe)
       });
-      if scrim.is_none() && notices.is_none() {
+      if scrim.is_none() && notices.is_none() && probe.is_none() {
          return;
       }
       if scrim.is_some() {
@@ -4095,6 +4096,11 @@ unsafe extern "C" fn settings_layer_detour(
          s.lengths(&s.at.inset, gpui_px(0.0));
          s.lengths(&s.at.size, W_FULL);
       });
+      // The probe goes first so any part of it outside its clip stays under
+      // the Settings layer and cannot cover its translucent panel.
+      if let Some(mut probe) = probe {
+         let _ = gpui::push_any(&mut over, &mut probe);
+      }
       // SAFETY: takes the rendered Settings `AnyElement` out of `sret`; a
       // replacement is written back below either way.
       let mut settings = unsafe { ptr::read(sret) };

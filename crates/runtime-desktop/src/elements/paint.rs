@@ -117,7 +117,7 @@ unsafe fn painted_svg(call: Call, ninth: *const usize) -> usize {
 /// `call` belongs to the painter of `KIND`, and `pass` forwards the call to it.
 unsafe fn paint_with<const KIND: usize>(
    mut call: Call,
-   pass: impl FnOnce(&Call) -> usize,
+   pass: impl Fn(&Call) -> usize,
 ) -> usize {
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    {
@@ -132,6 +132,8 @@ unsafe fn paint_with<const KIND: usize>(
    }
    let mut clip = None;
    guard("painting", || {
+      // SAFETY: the live window of this paint call.
+      unsafe { super::wallpaper::before_paint(call.x[0]) };
       if KIND == QUAD {
          // SAFETY: `paint_quad`'s own arguments, decoded by `paints`.
          clip = unsafe { turn_marker(&mut call.x) };
@@ -156,8 +158,31 @@ unsafe fn paint_with<const KIND: usize>(
       }
       // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
       unsafe { repaint(KIND, &mut call.x) };
+      if KIND == QUAD {
+         // SAFETY: the live quad call, whose bounds can give the window size.
+         unsafe { super::wallpaper::note_quad(&call) };
+      }
+      if KIND == IMAGE {
+         // SAFETY: the live image call, whose probe paints the theme image.
+         unsafe { super::wallpaper::observe(&call) };
+      }
    });
-   let out = pass(&call);
+   let blurred = if KIND == QUAD {
+      // SAFETY: `paint_quad`'s own arguments, and the quad is about to be painted.
+      unsafe { super::blur::open(&call.x) }
+   } else {
+      false
+   };
+   let out = if blurred {
+      // SAFETY: `open` prepared the layer for this quad.
+      unsafe { super::blur::begin() };
+      let out = pass(&call);
+      // SAFETY: right after painting the quad inside this pass's layer.
+      unsafe { super::blur::end() };
+      out
+   } else {
+      pass(&call)
+   };
    if let Some((at, clip)) = clip {
       // SAFETY: the window's own clip, which painting a quad neither moves nor
       // drops.
@@ -355,7 +380,7 @@ unsafe fn tell_header_icons(x: &[usize; 8]) {
 
 /// A copy of a `PaintQuad`, its parts where `shape` has them.
 #[derive(Clone, Copy)]
-struct Quad {
+pub(super) struct Quad {
    bytes: [u8; layout::PAINT_QUAD_CAP],
    shape: &'static QuadShape,
 }
@@ -370,7 +395,7 @@ impl Quad {
 
    /// # Safety
    /// `at` points to a `PaintQuad` of `shape`.
-   const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
+   pub(super) const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
       let mut quad = Self::empty(shape);
       // SAFETY: the caller's quad, `shape.bytes` long, which the locator
       // checked fits the copy.
@@ -378,7 +403,7 @@ impl Quad {
       quad
    }
 
-   fn get(&self, at: usize) -> Floats {
+   pub(super) fn get(&self, at: usize) -> Floats {
       std::array::from_fn(|index| {
          let word = self.bytes[at + index * 4..at + index * 4 + 4].try_into().unwrap_or_default();
          f32::from_ne_bytes(word)
@@ -391,7 +416,7 @@ impl Quad {
       }
    }
 
-   fn filled(&self) -> bool {
+   pub(super) fn filled(&self) -> bool {
       let background = self.shape.background;
       self.bytes[background..background + 4] != [0; 4] || self.get(self.shape.solid())[3] > 0.0
    }
