@@ -212,12 +212,15 @@ impl Sink for PatchSink {
       if debug {
          crate::debug::record_ops(&ops);
       }
+      // Unwrap badge markers before tracking too, so NodeInfo.uri reads the
+      // same decoded target with and without active patches.
+      let badge = has_badge_uri && unwrap_badge_uris(&mut ops);
       let root = ROOT_ID.load(Ordering::Acquire);
       if !active && (debug || root == 0 || memmem::find(batch, &root.to_le_bytes()).is_some()) {
          track(&ops, debug);
       }
       let restored = restore_originals(&mut ops)
-         | (has_badge_uri && unwrap_badge_uris(&mut ops))
+         | badge
          | (no_haptics && phoenix_ui_mobile::strip_haptic_props(&mut ops))
          | colors::apply(&mut ops);
       let rewritten = if active {
