@@ -81,8 +81,10 @@ fn self_update(
    slot: &Slot,
    loader: impl FnOnce() -> Result<patcher::Library, String>,
 ) -> Result<(), String> {
-   if !sunbird_signed() {
-      return Err(format!("Signed with another key, {REPATCH}"));
+   match signer() {
+      Signer::Sunbird => {},
+      Signer::Other => return Err(format!("Signed with another key, {REPATCH}")),
+      Signer::Unknown => return Err(format!("Could not verify the APK's signer, {REPATCH}")),
    }
    slot.step("Downloading loader...");
    let _ = crate::picker::toast("Downloading Sunbird update...");
@@ -120,22 +122,34 @@ pub fn download() -> Result<patcher::Library, String> {
    library(bytes)
 }
 
-/// Whether the installed APK is signed with Sunbird's key. Android refuses an
-/// update signed with another key than the installed one, and Morphe Manager
-/// signs with the user's own.
-pub fn sunbird_signed() -> bool {
-   static SIGNED: OnceLock<bool> = OnceLock::new();
-   *SIGNED.get_or_init(|| {
+/// Who signed the installed APK. Android refuses an update signed with another
+/// key than the installed one, and Morphe Manager signs with the user's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signer {
+   Sunbird,
+   Other,
+   Unknown,
+}
+
+/// Inspects the installed APK's signing block once for the process lifetime,
+/// failing closed to [`Signer::Unknown`] on read errors.
+pub fn signer() -> Signer {
+   static SIGNER: OnceLock<Signer> = OnceLock::new();
+   *SIGNER.get_or_init(|| {
       let signed = crate::host::base_apk()
          .map_err(|err| err.to_string())
          .and_then(|base| {
             let map = crate::host::Map::open(&base).map_err(|err| format!("{base}: {err}"))?;
             patcher::signed_by_sunbird(map.bytes()).map_err(|err| err.to_string())
          });
-      signed.unwrap_or_else(|err| {
-         log::warn!("reading the APK's signer: {err}");
-         true
-      })
+      match signed {
+         Ok(true) => Signer::Sunbird,
+         Ok(false) => Signer::Other,
+         Err(err) => {
+            log::warn!("reading the APK's signer: {err}");
+            Signer::Unknown
+         },
+      }
    })
 }
 

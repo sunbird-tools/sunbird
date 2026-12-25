@@ -430,10 +430,15 @@ impl Platform for Mobile {
    fn notify(&self, notice: Notice<'_>) {
       match notice {
          Notice::UpdateAvailable(update) => {
+            let in_app = self.loader_updates().in_app();
             // The IPA is signed, so iOS takes a new loader only from a
-            // reinstall, and applying one in-app can only say so.
-            let action = if cfg!(target_os = "ios") && update.loader.is_some() {
-               BannerAction::OpenSite
+            // reinstall, and non-in-app Android installs cannot self-repatch.
+            let action = if update.loader.is_some() && !in_app {
+               if cfg!(target_os = "ios") {
+                  BannerAction::OpenSite
+               } else {
+                  BannerAction::None
+               }
             } else {
                BannerAction::ApplyUpdate
             };
@@ -445,7 +450,7 @@ impl Platform for Mobile {
                   )
                },
                |version| {
-                  if self.loader_updates().in_app() {
+                  if in_app {
                      format!("Build {version}, tap to update in-app")
                   } else if cfg!(target_os = "ios") {
                      format!("Build {version}, patch a new IPA on the site")
@@ -478,7 +483,7 @@ impl Platform for Mobile {
 
    #[cfg(target_os = "android")]
    fn loader_updates(&self) -> LoaderUpdates {
-      if loader::sunbird_signed() {
+      if loader::signer() == loader::Signer::Sunbird {
          LoaderUpdates::InApp
       } else {
          LoaderUpdates::ByHand
@@ -536,7 +541,12 @@ impl Platform for Mobile {
             ),
             (
                "Signed",
-               if loader::sunbird_signed() { "Sunbird" } else { "another key" }.to_owned(),
+               match loader::signer() {
+                  loader::Signer::Sunbird => "Sunbird",
+                  loader::Signer::Other => "another key",
+                  loader::Signer::Unknown => "unknown",
+               }
+               .to_owned(),
             ),
          ]
       }

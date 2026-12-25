@@ -167,10 +167,15 @@ static CHANNEL: Mutex<Option<Channel>> = Mutex::new(None);
 const CONF: &str = "launcher.conf";
 
 /// The channel this run's update checks, plugin downloads and catalog use.
-/// Desktop keeps the one it started with until Discord restarts, since the
+///
+/// Installs that update their loader by hand stay on their build's own channel;
+/// desktop keeps the one it started with until Discord restarts, since the
 /// launcher fetched the running loader from it.
 #[must_use]
 pub fn channel() -> Channel {
+   if let Some(channel) = pinned_channel(&loader_updates()) {
+      return channel;
+   }
    let mut current = CHANNEL.lock().unwrap_or_else(PoisonError::into_inner);
    if let Some(channel) = *current {
       return channel;
@@ -190,6 +195,12 @@ pub fn channel() -> Channel {
    };
    *current = Some(channel);
    channel
+}
+
+/// The channel forced by `updates`, when the install cannot switch loaders
+/// in-app or through a launcher.
+fn pinned_channel(updates: &LoaderUpdates) -> Option<Channel> {
+   matches!(updates, LoaderUpdates::ByHand).then(Channel::of_build)
 }
 
 /// The running install's base URL, ending in `/`.
@@ -233,6 +244,9 @@ fn discord_builds_with(
 /// moves the loader over; desktop saves through its launcher config and
 /// switches on the next start.
 pub fn select_channel(channel: Channel) -> Result<(), String> {
+   if !loader_updates().in_app() {
+      return Err("this install cannot switch update channels in-app".to_owned());
+   }
    let state = crate::state().ok_or("the runtime has not started")?;
    let path = state.home.join(CONF);
    let text = match fs::read_to_string(&path) {
@@ -1810,6 +1824,18 @@ mod tests {
          Channel::Prerelease.assets(),
          "https://assets.sunbird.tools/prerelease/"
       );
+   }
+
+   #[test]
+   fn by_hand_installs_follow_the_running_builds_channel() {
+      assert_eq!(
+         pinned_channel(&LoaderUpdates::ByHand),
+         Some(Channel::of_build())
+      );
+      assert_eq!(pinned_channel(&LoaderUpdates::InApp), None);
+      assert_eq!(pinned_channel(&LoaderUpdates::Development(None)), None);
+      let err = select_channel(Channel::Prerelease).unwrap_err();
+      assert!(err.contains("cannot switch"), "{err}");
    }
 
    #[test]

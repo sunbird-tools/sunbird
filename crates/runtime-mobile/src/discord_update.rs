@@ -292,8 +292,16 @@ fn newer() -> Result<Option<Build>, String> {
    if cfg!(target_arch = "x86_64") {
       return Ok(None);
    }
-   if !crate::loader::sunbird_signed() {
-      return Err("signed with another key, so an update signed here cannot replace it".to_owned());
+   match crate::loader::signer() {
+      crate::loader::Signer::Sunbird => {},
+      crate::loader::Signer::Other => {
+         return Err(
+            "signed with another key, so an update signed here cannot replace it".to_owned(),
+         );
+      },
+      crate::loader::Signer::Unknown => {
+         return Err("could not verify the APK's signer".to_owned());
+      },
    }
    let url = phoenix_runtime::update::channel().android_builds();
    let body = fetch::get(&url).map_err(|err| err.to_string())?;
