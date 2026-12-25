@@ -93,6 +93,7 @@ pub mod lens;
 mod gray;
 mod paint;
 mod path;
+pub mod profile_cards;
 mod region;
 #[cfg(all(windows, x86_desktop))]
 pub mod sharp;
@@ -500,7 +501,12 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    [
       (
          &layout::DIV,
-         sheet.is_some_and(lays_out) || inspecting() || crate::edits::clicking() || lens || row,
+         sheet.is_some_and(lays_out)
+            || inspecting()
+            || crate::edits::clicking()
+            || lens
+            || row
+            || profile_cards::active(),
       ),
       // The request also reads the rem size, which painted `px` follow.
       (
@@ -746,7 +752,7 @@ impl Flushed {
          (None, None) => true,
          _ => false,
       };
-      let recording = inspecting() || crate::edits::clicking();
+      let recording = inspecting() || crate::edits::clicking() || profile_cards::active();
       let paints = (graying(), lensing(), gradient::wanted(), header_clicks());
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();

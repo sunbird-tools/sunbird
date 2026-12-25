@@ -1471,6 +1471,110 @@ fn register_sections<'js>(
    }
 }
 
+/// A list and independently scrollable details using the same native
+/// components as the WASM Permissions Viewer. Buttons use the page registry.
+fn detail_panes<'js>(
+   ctx: &Ctx<'js>,
+   sec: &Object<'js>,
+   buttons: &mut Vec<(u64, Function<'js>)>,
+) -> rquickjs::Result<ModalSection> {
+   let items = sec.get::<_, Array<'js>>("items")?;
+   let lines = sec.get::<_, Array<'js>>("lines")?;
+   if items.len() > 256 || lines.len() > 512 {
+      return Err(Exception::throw_range(ctx, "too many list or detail rows"));
+   }
+   let mut actions = Vec::new();
+   let mut list = PageNode {
+      key:      1,
+      kind:     PageKind::Column {
+         gap:   Space::None,
+         align: Align::Stretch,
+      },
+      children: Vec::new(),
+   };
+   for item in items.iter::<Object<'js>>() {
+      let item = item?;
+      let button = NEXT_BTN.fetch_add(1, Ordering::Relaxed);
+      buttons.push((button, item.get("onPress")?));
+      actions.push(button);
+      list.children.push(PageNode {
+         key:      u32::try_from(actions.len()).unwrap_or_default() + 1,
+         kind:     PageKind::Button {
+            label:    item.get("label")?,
+            icon:     None,
+            style:    ButtonStyle::Ghost,
+            active:   item.get::<_, Option<bool>>("selected")?.unwrap_or(false),
+            disabled: false,
+         },
+         children: Vec::new(),
+      });
+   }
+   let mut children = vec![list];
+   for (i, line) in lines.iter::<Object<'js>>().enumerate() {
+      let line = line?;
+      let style = match line.get::<_, Option<String>>("style")?.as_deref() {
+         Some("heading") => TextStyle::Heading,
+         Some("muted") => TextStyle::Muted,
+         Some("label") => TextStyle::Label,
+         _ => TextStyle::Body,
+      };
+      let key = 1024 + u32::try_from(i).unwrap_or_default() * 3;
+      let label = PageNode {
+         key,
+         kind: PageKind::Text {
+            text: line.get("text")?,
+            style,
+            color: None,
+         },
+         children: Vec::new(),
+      };
+      if let Some(rgb) = line
+         .get::<_, Option<u32>>("dot")?
+         .filter(|v| *v <= 0x00FF_FFFF)
+      {
+         let dot = PageNode {
+            key:      key + 1,
+            kind:     PageKind::Text {
+               text:  "●".to_owned(),
+               style: TextStyle::Body,
+               color: Some(rgb),
+            },
+            children: Vec::new(),
+         };
+         children.push(PageNode {
+            key:      key + 2,
+            kind:     PageKind::Row {
+               gap:   Space::Sm,
+               align: Align::Center,
+               wrap:  false,
+            },
+            children: vec![dot, label],
+         });
+      } else {
+         children.push(label);
+      }
+   }
+   Ok(ModalSection::Tree {
+      page:     NEXT_PAGE.fetch_add(1, Ordering::Relaxed),
+      root:     PageNode {
+         key: 0,
+         kind: PageKind::Panes {
+            width:  205,
+            height: 340,
+         },
+         children,
+      },
+      on_event: Arc::new(move |event| {
+         if let PageEvent::Pressed(key) = event
+            && let Some(index) = key.checked_sub(2)
+            && let Some(&button) = actions.get(index as usize)
+         {
+            invoke_page_button(button, None);
+         }
+      }),
+   })
+}
+
 /// Parses the `sections` of a page or a floating panel, collecting the
 /// handlers everything in it carries so the caller can register them: a
 /// button's by its own id, everything else's by its place in the page.
@@ -1512,6 +1616,7 @@ fn page_sections<'js>(
             max_width: sec.get::<_, Option<f32>>("maxWidth")?.filter(|px| size(*px)),
          };
          match kind.as_str() {
+            "panes" => sections.push(detail_panes(ctx, &sec, new_buttons)?),
             "buttons" => {
                let mut buttons = Vec::new();
                if let Some(btns) = sec.get::<_, Option<Array<'js>>>("buttons")? {
@@ -2221,6 +2326,43 @@ fn open_page<'js>(
          if modal::close_page(modal_id) {
             modal::recycle_page_later(Some(page_id), &[]);
          }
+      })?,
+   )?;
+   let owner = plugin.to_owned();
+   obj.set(
+      "replaceSections",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         let title = options.get::<_, String>("title")?;
+         let mut buttons = Vec::new();
+         let mut controls = Vec::new();
+         let mut frames = Vec::new();
+         let mut sections = page_sections(
+            &ctx,
+            &owner,
+            &options,
+            page_id,
+            &mut buttons,
+            &mut controls,
+            &mut frames,
+         )?;
+         modal::name_sections(page_id, &mut sections);
+         if granted(&ctx, &owner).is_none() {
+            return Ok(false);
+         }
+         let kept = modal::kept_fields(&sections);
+         modal::keep_selects(page_id, &sections);
+         modal::follow_page_fields(&sections);
+         let replaced = modal::replace_page(modal_id, PageModalSpec {
+            title,
+            sections,
+            frames,
+         });
+         modal::keep_page_fields(page_id, if replaced { &kept } else { &[] });
+         if !replaced {
+            return Ok(false);
+         }
+         register_sections(&ctx, page_id, &owner, buttons, controls);
+         Ok::<_, rquickjs::Error>(true)
       })?,
    )?;
    Ok(obj)
@@ -3789,6 +3931,8 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          add_user_panel(&ctx, &panel_owner, &panel)
       })?,
    )?;
+
+   crate::elements::profile_cards::install_api(ctx, &ui, plugin)?;
 
    let view_owner = plugin.to_owned();
    ui.set(

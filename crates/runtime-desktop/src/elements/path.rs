@@ -112,6 +112,22 @@ impl<'a> Stack<'a> {
       (fits && (1..=LONGEST).contains(&len)).then(|| unsafe { slice::from_raw_parts(ptr, len) })
    }
 
+   /// The integer beside the name in a GPUI `NamedInteger` ID. Accept
+   /// only the two known placements of its 24-byte `SharedString`.
+   pub fn named_integer(&self, index: usize) -> Option<u64> {
+      let entry = self.bytes.chunks_exact(self.entry).nth(index)?;
+      let (tag, name) = self.names.variants[1];
+      if entry.first() != Some(&tag) || entry.len() != 40 {
+         return None;
+      }
+      let bytes = match name {
+         8 => &entry[32..40],
+         16 => &entry[8..16],
+         _ => return None,
+      };
+      Some(u64::from_ne_bytes(bytes.try_into().ok()?))
+   }
+
    /// Every aligned word of the entries, for a number an ID carries.
    #[cfg(x86_desktop)]
    pub fn words(&self) -> impl Iterator<Item = u64> + 'a {

@@ -1733,6 +1733,9 @@ declare namespace Phoenix {
     ({ type: "code"; title?: string; text: string; monospace?: boolean; highlight?: boolean }
     | { type: "text"; title?: string; text: string }
     | { type: "buttons"; title?: string; buttons: PageButton[] }
+    /// Desktop list and details with independent scrolling. Dot is an RGB role color.
+    | { type: "panes"; items: {label: string; selected?: boolean; onPress(): void}[];
+        lines: {text: string; style?: "heading" | "body" | "label" | "muted"; dot?: number}[] }
     /// A boxed note, red with `variant: "danger"`. Desktop only, like every kind below:
     /// mobile leaves out a kind it does not know.
     | { type: "notice"; title: string; text: string; variant?: "danger" }
@@ -1779,6 +1782,8 @@ declare namespace Phoenix {
       }));
 
   interface PageHandle {
+    /// Replace a live desktop page without opening a new dialog. False after dismissal.
+    replaceSections?(options: { title: string; sections: PageSection[] }): boolean;
     close(): void;
     /// Redraws a page opened with `view`.
     update?(view: MountNode): void;
@@ -2019,6 +2024,8 @@ declare namespace Phoenix {
       /// one entry per `children` row; anything else leaves them as registered.
       relabel?(ctx: MenuContext): (string | { label: string; icon?: Icon; danger?: boolean })[];
     }): Remover;
+    /// Windows x64 full-profile layout options for this plugin. Pass {} to reset.
+    setProfileCardLayout?(options: { inlineDates?: boolean }): boolean;
     /// A section at the end of a profile's main tab.
     addProfileSection(options: {
       title: string;

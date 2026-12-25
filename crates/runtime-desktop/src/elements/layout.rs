@@ -265,13 +265,15 @@ unsafe fn lay_out_div(call: Call) -> usize {
 /// elements being laid out.
 #[derive(Default)]
 struct Leave {
-   depth:  Option<usize>,
-   adding: bool,
+   profile: Option<super::profile_cards::Scope>,
+   depth:   Option<usize>,
+   adding:  bool,
 }
 
 impl Drop for Leave {
    fn drop(&mut self) {
-      let Self { depth, adding } = *self;
+      let Self { depth, adding, .. } = *self;
+      drop(self.profile.take());
       if depth.is_none() && !adding {
          return;
       }
@@ -303,7 +305,8 @@ unsafe fn enter(call: &Call) -> Leave {
    let lensing = super::lensing();
    let room = crate::rail_row::placement();
    let marking = crate::edits::clicking();
-   if adding() || !(inspecting || styling || marking || lensing || room.is_some()) {
+   let cards = super::profile_cards::active();
+   if adding() || !(inspecting || styling || marking || lensing || cards || room.is_some()) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
@@ -316,6 +319,13 @@ unsafe fn enter(call: &Call) -> Leave {
    {
       // SAFETY: as above, with what the `Div` boxes.
       unsafe { super::lens::lay_out(window, div, interactivity, name) };
+   }
+   if cards
+      // SAFETY: this layout call owns the live Div and its Interactivity.
+      && let Some((interaction, name, stack)) = unsafe { own_name(window, div) }
+   {
+      // SAFETY: before laying out any children of the same Div.
+      leave.profile = unsafe { super::profile_cards::enter(div, interaction, name, stack) };
    }
    if marking {
       // SAFETY: the window and Div belong to this layout call.
