@@ -29,7 +29,10 @@ fn needs_message() -> bool {
    if crate::role_colors::reads_rows() {
       return true;
    }
-   crate::double_click::active() || crate::accessories::active() || crate::members::HEADERS.active()
+   crate::double_click::active()
+      || crate::accessories::active()
+      || crate::members::HEADERS.active()
+      || phoenix_runtime::wasm_decorates(phoenix_runtime::Decoration::MessageReactions)
 }
 
 /// Notes the message a row is about to render. It is serialized once per
@@ -57,7 +60,8 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
    }
    // SAFETY: the caller's guarantee.
    let json: Option<Arc<str>> = unsafe { crate::message::json(message, id) }.map(Into::into);
-   LIVE.write()
+   LIVE
+      .write()
       .unwrap_or_else(PoisonError::into_inner)
       .insert(id, (at, json.clone()));
    crate::headers::rendered(id, json.as_deref());

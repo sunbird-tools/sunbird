@@ -450,6 +450,9 @@ pub enum Decoration {
    MessageMedia,
    /// The character count under the message box, by `limit << 32 | length`.
    ComposerCount,
+   /// Inside a message's reaction pills, each drawing the piece at its
+   /// reaction's index, by message id.
+   MessageReactions,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show

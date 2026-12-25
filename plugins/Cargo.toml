@@ -91,6 +91,7 @@ members  = [
   "view-raw",
   "voice-indicator",
   "voice-message-button",
+  "who-reacted",
 ]
 resolver = "3"
 
