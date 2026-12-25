@@ -59,6 +59,7 @@ use super::{
    Builder,
    RawDiv,
    gpui_px,
+   page::header,
    plugins::{
       GEAR_SVG,
       card_text,
@@ -885,7 +886,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       root,
       grid(
          b,
-         "Themes",
+         "Installed",
          cards,
          "Import a .theme.css file or link, or put one in the themes folder.",
          None,
@@ -911,15 +912,6 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
 /// What the switches do, the import and folder buttons, and the last
 /// action's result.
 fn toolbar(b: &Builder, supported: bool) -> RawDiv {
-   let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
-   let mut row = b.h_row(10.0, true);
-   if let Some(about) = b.text_line(
-      "One theme shows at a time. Turning it off brings back Discord's colors.",
-      b.theme.muted,
-      13.0,
-   ) {
-      row = b.push_div(row, about);
-   }
    // Icons with tooltips, like the plugins page's.
    let mut actions = b.h_row(2.0, false);
    for (id, icon, label, action) in [
@@ -946,8 +938,9 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
          b.push_any(&mut actions, &mut tool);
       }
    }
-   row = b.push_div(row, actions);
-   bar = b.push_div(bar, row);
+   let about = "One theme shows at a time. Turning it off brings back Discord's colors.";
+   let mut bar = b.v_stack(16.0);
+   bar = b.push_div(bar, header(b, "Themes", about, Some(actions)));
 
    let notice = NOTICE
       .lock()
@@ -966,9 +959,7 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       )
    });
    for (text, color) in unsupported.into_iter().chain(notice) {
-      if let Some(line) = b.text_line(&text, color, 13.0) {
-         bar = b.push_div(bar, line);
-      }
+      bar = b.push_div(bar, b.notice(&text, color));
    }
    bar
 }

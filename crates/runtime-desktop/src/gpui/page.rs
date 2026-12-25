@@ -1,5 +1,5 @@
-//! The Sunbird page shell: the content column, the hero card, the tab bar,
-//! and the toolbar shared by the plugins and catalog tabs.
+//! The Sunbird page shell: the content column, its sections and notices, the
+//! tab bar, and the toolbar shared by the plugins and catalog tabs.
 
 use std::{
    collections::HashSet,
@@ -49,17 +49,17 @@ pub(super) fn render(
       s.length(s.at.size[0], W_FULL);
       s.set(s.at.align_items, ALIGN_CENTER);
    });
-   let mut column = b.v_stack(14.0);
+   let mut column = b.v_stack(16.0);
    b.style_div(&mut column, |s| {
       s.length(s.at.size[0], W_FULL);
       s.length(s.at.max_size[0], gpui_px(chrome::CONTENT_WIDTH));
    });
 
-   column = b.push_div(column, hero(b, all));
    if !crate::settings::has_sidebar_pages() {
       column = b.push_div(column, tabs(b, ui));
       column = b.push_div(column, b.divider());
    }
+   column = notices(b, column, ui.tab);
 
    column = match ui.tab {
       Tab::Plugins => {
@@ -72,17 +72,48 @@ pub(super) fn render(
          catalog::render_tab(b, column, &installed, ui, search)
       },
       Tab::Themes => themes::render_tab(b, column),
-      Tab::General => general::render_tab(b, column),
-      Tab::Updater => b.push_div(column, general::updater_card(b)),
+      Tab::General => b.push_div(column, general::general_tab(b, overview(b, all))),
+      Tab::Updater => b.push_div(column, general::updater_tab(b)),
    };
 
    page = b.push_div(page, column);
    b.write_any(page, sret);
 }
 
-/// The one card above every tab: which Sunbird this is, what state it is in,
-/// and the two actions that matter everywhere.
-fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
+pub(super) fn section(b: &Builder, title: &str, rows: Vec<RawDiv>) -> RawDiv {
+   let mut section = b.v_stack(chrome::TITLE_GAP);
+   if let Some(heading) = section_title(b, title) {
+      section = b.push_div(section, heading);
+   }
+   // Discord's rows bring their own padding.
+   let mut body = b.v_stack(0.0);
+   for row in rows {
+      body = b.push_div(body, row);
+   }
+   b.push_div(section, body)
+}
+
+fn section_title(b: &Builder, title: &str) -> Option<RawDiv> {
+   b.text_line_weighted(
+      title,
+      b.theme.text,
+      chrome::TITLE_PX,
+      Some(chrome::TITLE_WEIGHT),
+   )
+}
+
+pub(super) fn sections(b: &Builder, all: Vec<RawDiv>) -> RawDiv {
+   let mut stack = b.v_stack(chrome::SECTION_GAP);
+   for (at, section) in all.into_iter().enumerate() {
+      if at > 0 {
+         stack = b.push_div(stack, b.divider());
+      }
+      stack = b.push_div(stack, section);
+   }
+   stack
+}
+
+fn overview(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let total = all.len();
    let enabled = all.iter().filter(|plugin| plugin.state.is_on()).count();
    let counts = if total == 0 {
@@ -91,79 +122,76 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
       format!("v{RELEASE} · {enabled} of {total} plugins on")
    };
 
-   let mut hero = b.card(10.0, 18.0, 12.0, 0.24);
-   let mut top = b.h_row(16.0, true);
-   let mut names = b.v_stack(4.0);
-   // The styled lines need optional symbols; a build without them still names
-   // Sunbird and its version through the required text block.
-   match (
-      b.text_line_weighted("Sunbird", b.theme.text, 24.0, Some(600.0)),
-      b.text_line(&counts, b.theme.muted, 14.0),
-   ) {
-      (Some(title), Some(sub)) => {
-         names = b.push_div(names, title);
-         names = b.push_div(names, sub);
-      },
-      _ => names = b.push_div(names, b.text_block("Sunbird", &counts)),
-   }
-   top = b.push_div(top, names);
-
-   let mut actions = b.h_row(8.0, false);
-   actions = b.push_button(
-      actions,
+   let reload = b.push_button(
+      b.h_row(0.0, false),
       "sunbird-header-reload",
       "Reload All",
       BtnVariant::Secondary,
       BtnSize::Medium,
       Action::ReloadAll,
    );
-   actions = b.push_button(
-      actions,
-      "sunbird-header-devtools",
-      "DevTools",
-      BtnVariant::Secondary,
-      BtnSize::Medium,
-      Action::OpenDevTools,
-   );
-   top = b.push_div(top, actions);
-   hero = b.push_div(hero, top);
+   header(b, "Sunbird", &counts, Some(reload))
+}
 
-   // What is wrong or waiting. A healthy, current build shows no chips.
-   let mut chips = b.h_row(8.0, false);
-   let mut shown = false;
-   let failed = crate::health::snapshot().feature_failures().len();
-   if failed > 0 {
-      let plural = if failed == 1 { "patch" } else { "patches" };
-      let label = format!("{failed} {plural} off on this Discord build");
-      if let Some(chip) = b.chip(&label, b.theme.danger, 0.16) {
-         chips = b.push_div(chips, chip);
-         shown = true;
-      }
+pub(super) fn header(b: &Builder, title: &str, about: &str, actions: Option<RawDiv>) -> RawDiv {
+   let mut names = b.v_stack(4.0);
+   // The styled lines need optional symbols; a build without them still names
+   // the tab through the required text block.
+   match (
+      section_title(b, title),
+      b.text_line(about, b.theme.muted, 14.0),
+   ) {
+      (Some(heading), Some(line)) => {
+         names = b.push_div(names, heading);
+         names = b.push_div(names, line);
+      },
+      _ => names = b.push_div(names, b.text_block(title, about)),
    }
-   if crate::safe_mode::reason().is_some()
-      && let Some(chip) = b.chip("Safe mode: plugins off", b.theme.danger, 0.16)
+   b.style_div(&mut names, |s| {
+      s.length(s.at.min_size[0], gpui_px(0.0));
+      s.float(s.at.flex_shrink, 1.0);
+   });
+   let row = b.push_div(b.h_row(16.0, true), names);
+   let Some(mut actions) = actions else {
+      return row;
+   };
+   b.style_div(&mut actions, |s| s.float(s.at.flex_shrink, 0.0));
+   b.push_div(row, actions)
+}
+
+/// What is wrong or waiting: a healthy, current build shows none.
+fn notices(b: &Builder, mut column: RawDiv, tab: Tab) -> RawDiv {
+   let failed = crate::health::snapshot().feature_failures();
+   if !failed.is_empty() {
+      let names = failed.iter().map(|patch| patch.name).collect::<Vec<_>>();
+      let text = if tab == Tab::General {
+         format!(
+            "Some features did not hook on this Discord build and are off: {}. The rest of \
+             Sunbird works.",
+            names.join(", ")
+         )
+      } else {
+         let plural = if names.len() == 1 { "patch" } else { "patches" };
+         format!("{} {plural} off on this Discord build", names.len())
+      };
+      column = b.push_div(column, b.notice(&text, b.theme.danger));
+   }
+   if crate::safe_mode::reason().is_some() {
+      let notice = b.notice("Safe mode: plugins off", b.theme.danger);
+      column = b.push_div(column, notice);
+   }
+   // The Updater's own row says so.
+   if tab != Tab::Updater
+      && let Some(found) = update::found()
    {
-      chips = b.push_div(chips, chip);
-      shown = true;
+      let text = if crate::update_is_staged(&found) {
+         "Restart to apply the update"
+      } else {
+         "Update available"
+      };
+      column = b.push_div(column, b.notice(text, b.theme.positive));
    }
-   if let Some(found) = update::found()
-      && let Some(chip) = b.chip(
-         if crate::update_is_staged(&found) {
-            "Restart to apply"
-         } else {
-            "Update available"
-         },
-         b.theme.positive,
-         0.16,
-      )
-   {
-      chips = b.push_div(chips, chip);
-      shown = true;
-   }
-   if !shown {
-      return hero;
-   }
-   b.push_div(hero, chips)
+   column
 }
 
 /// The tab row shown when the native sidebar cannot host Sunbird's pages.
@@ -205,7 +233,7 @@ pub(super) fn toolbar(
    dropdown: &Dropdown,
    actions: RawDiv,
 ) -> (RawDiv, String) {
-   let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
+   let mut bar = b.v_stack(10.0);
    let mut query = String::new();
    if let Some(mut field) = search {
       let mut wrap = b.raw_div();

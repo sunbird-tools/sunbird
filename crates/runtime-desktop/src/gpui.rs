@@ -1469,15 +1469,12 @@ impl Builder {
       d
    }
 
-   /// Rounded bordered card container matching Discord's native Settings cards.
-   fn card(&self, gap_px: f32, pad_px: f32, radius_px: f32, border_alpha: f32) -> RawDiv {
-      let border = chrome::Theme::alpha(self.theme.border, border_alpha);
+   fn card(&self, gap_px: f32) -> RawDiv {
       let mut d = self.v_stack(gap_px);
       self.style_div(&mut d, |s| {
-         s.lengths(&s.at.border_widths, gpui_px(1.0));
-         s.lengths(&s.at.corner_radii, gpui_px(radius_px));
-         s.lengths(&s.at.padding, gpui_px(pad_px));
-         s.hsla(s.at.border_color, border);
+         s.lengths(&s.at.corner_radii, gpui_px(chrome::CARD_RADIUS));
+         s.lengths(&s.at.padding, gpui_px(chrome::CARD_PAD));
+         s.solid_background(self.theme.surface());
       });
       d
    }
@@ -1506,6 +1503,21 @@ impl Builder {
          s.pad_xy(9.0, 3.0);
       });
       Some(pill)
+   }
+
+   /// Like the notices on Discord's settings pages.
+   fn notice(&self, text: &str, tint: [f32; 4]) -> RawDiv {
+      let mut notice = self
+         .text_line(text, self.theme.text, 14.0)
+         .unwrap_or_else(|| self.text_block("Sunbird", text));
+      self.style_div(&mut notice, |s| {
+         s.lengths(&s.at.border_widths, gpui_px(1.0));
+         s.hsla(s.at.border_color, chrome::Theme::alpha(tint, 0.6));
+         s.solid_background(chrome::Theme::alpha(tint, 0.08));
+         s.lengths(&s.at.corner_radii, gpui_px(chrome::CARD_RADIUS));
+         s.pad_xy(12.0, 12.0);
+      });
+      notice
    }
 
    /// A full-width bar in the border color, filled to `done` in the
@@ -1801,6 +1813,12 @@ impl Builder {
       } else {
          cell = self.push_div(cell, self.text_line(label, color, 13.0)?);
       }
+      #[cfg(x86_desktop)]
+      hover_background(
+         &mut cell,
+         &format!("{id}-hover"),
+         chrome::Theme::alpha(color, 0.16),
+      );
       crate::composer::buttons::with_tooltip(self.clickable(cell, action), id, label)
    }
 
@@ -1826,6 +1844,12 @@ impl Builder {
       } else {
          button = self.push_div(button, self.text_line(fallback, color, 16.0)?);
       }
+      #[cfg(x86_desktop)]
+      hover_background(
+         &mut button,
+         &format!("{id}-hover"),
+         chrome::Theme::alpha(color, 0.16),
+      );
       crate::composer::buttons::with_tooltip(self.clickable(button, action), id, label)
    }
 
@@ -1916,7 +1940,7 @@ pub unsafe fn restyle(div: *mut u8, f: impl FnOnce(&Style)) {
 
 /// Sets a fresh `Div`'s native hover background and gives GPUI a stable ID
 /// to store hover state against. Without the ID, pointer motion won't redraw it.
-#[cfg(all(windows, x86_desktop))]
+#[cfg(x86_desktop)]
 pub fn hover_background(div: &mut RawDiv, id: &str, color: [f32; 4]) {
    hover_style(div, id, |s| s.solid_background(color));
 }
