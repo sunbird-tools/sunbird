@@ -2924,6 +2924,15 @@ pub fn page_open(id: u64) -> bool {
    VISIBLE_PAGE.load(Ordering::Acquire) == id
 }
 
+/// Whether page `id` is the page modal showing now.
+#[cfg(all(target_os = "linux", x86_desktop))]
+pub fn page_is_active(id: u64) -> bool {
+   matches!(
+      active_modal().active.as_ref(),
+      Some(ActiveModal::Page { id: active, .. }) if *active == id
+   )
+}
+
 /// Closes page `id`, on screen or under a dialog, and says whether it was
 /// there to close, so a caller frees its boxes only when it was.
 pub fn close_page(id: u64) -> bool {

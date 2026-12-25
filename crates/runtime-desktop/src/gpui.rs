@@ -677,6 +677,8 @@ enum Action {
    ToggleStaff,
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   SetStreamAudio,
    SetTrayIcon,
    /// The Prerelease Channel switch, which `channel_gate` may hold back.
    SetPrerelease,
@@ -803,6 +805,12 @@ unsafe fn switch_callback(
             crate::config::update(|config| config.tray_icon = on);
             std::thread::spawn(crate::config::save_switch_or_report);
             phoenix_ui_desktop::set_tray_icon(on);
+            crate::settings::refresh();
+         },
+         #[cfg(all(target_os = "linux", x86_desktop))]
+         Action::SetStreamAudio => {
+            crate::config::update(|config| config.stream_audio = on);
+            std::thread::spawn(crate::config::save_switch_or_report);
             crate::settings::refresh();
          },
          Action::SetPrerelease => {

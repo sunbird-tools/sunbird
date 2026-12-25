@@ -914,9 +914,9 @@ pub const LOCATORS: &[Locator] = &[
       name:     "stream source",
       families: DESKTOP,
       run:      |ix| {
-         // Only the Windows shim exists so far.
-         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
-            return Ok("Windows x86-64 only".to_owned());
+         // The shim is x86-64 only, on Windows and Linux.
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
          }
          stream_source::op(ix)
             .and_then(|op| hookable(ix, op))

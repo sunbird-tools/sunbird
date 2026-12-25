@@ -38,7 +38,32 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   {
+      root = heading(b, root, "Audio");
+      root = b.push_div(root, audio_card(b));
+   }
    root
+}
+
+/// Linux screen-share audio isolation, which installs a share-start hook.
+#[cfg(all(target_os = "linux", x86_desktop))]
+fn audio_card(b: &Builder) -> RawDiv {
+   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "sunbird-stream-audio",
+         "Isolate screen share audio",
+         Some(
+            "Choose which applications' audio goes into each screen share with PipeWire. Applies \
+             after Discord restarts.",
+         ),
+         crate::config::load().stream_audio,
+         Action::SetStreamAudio,
+      ),
+   );
+   card
 }
 
 /// A muted heading above a card, so a long tab reads as groups.
