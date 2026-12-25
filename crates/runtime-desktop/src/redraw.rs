@@ -65,11 +65,13 @@ enum Enqueue {
 
 impl Queue {
    fn register(&mut self, key: Target, entity: EntityId) {
-      if self
+      // Each render refreshes the view so old tooltips are evicted first.
+      if let Some(at) = self
          .registrations
          .iter()
-         .any(|&(target, id)| id == entity && target == key)
+         .rposition(|&entry| entry == (key, entity))
       {
+         self.registrations[at..].rotate_left(1);
          return;
       }
       if self.registrations.len() == MAX_REGISTRATIONS {
@@ -975,6 +977,25 @@ mod tests {
       assert_eq!(mem::take(&mut queue.pending), HashSet::from([entity(1)]));
       assert!(matches!(queue.enqueue(&[other]), Enqueue::Coalesced));
       assert_eq!(queue.pending, HashSet::from([entity(2)]));
+   }
+
+   #[test]
+   fn a_recently_drawn_view_stays_registered_when_the_queue_fills() {
+      let mut queue = Queue::default();
+      queue.register(KEY, entity(1));
+      for guild in 0..u64::try_from(MAX_REGISTRATIONS - 2).unwrap() {
+         queue.register(Target::ServerTooltip(guild), entity(2));
+      }
+      queue.register(KEY, entity(3));
+      queue.register(KEY, entity(1));
+      queue.register(OTHER, entity(4));
+
+      assert!(matches!(queue.enqueue(&[KEY]), Enqueue::Post));
+      assert_eq!(queue.pending, HashSet::from([entity(1), entity(3)]));
+      assert!(matches!(
+         queue.enqueue(&[Target::ServerTooltip(0)]),
+         Enqueue::Unavailable
+      ));
    }
 
    #[test]
