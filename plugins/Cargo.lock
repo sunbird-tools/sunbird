@@ -703,6 +703,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "show-pronouns"
+version = "0.3.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "show-timeout-duration"
 version = "0.3.0"
 dependencies = [
