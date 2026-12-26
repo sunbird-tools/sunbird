@@ -648,6 +648,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
    feature("timestamps", || timestamps::install(&image, &ix));
    #[cfg(x86_desktop)]
+   feature("zoom", || headers::locate_zoom(&ix));
+   #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
    feature("composer", || composer::install(&image, &ix));

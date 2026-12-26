@@ -236,7 +236,7 @@ pub(super) fn toolbar(
       && let Some(mut select) = native_select(id, &names, chosen, &raw const SELECT_FN_VTBL, choose)
    {
       let mut wrap = b.raw_div();
-      b.style_div(&mut wrap, |s| s.length(s.at.size[0], gpui_px(190.0)));
+      b.style_div(&mut wrap, |s| s.length(s.at.size[0], (b.size)(190.0)));
       if b.push_any(&mut wrap, &mut select) {
          row = b.push_div(row, wrap);
          native = true;
@@ -258,7 +258,7 @@ pub(super) fn toolbar(
             );
             b.clickable(div, action)
          });
-      b.style_div(&mut picker, |s| s.length(s.at.size[0], gpui_px(190.0)));
+      b.style_div(&mut picker, |s| s.length(s.at.size[0], (b.size)(190.0)));
       row = b.push_div(row, picker);
       picker_menu
    };
@@ -266,7 +266,7 @@ pub(super) fn toolbar(
    bar = b.push_div(bar, row);
 
    if let Some(mut menu) = menu {
-      b.style_div(&mut menu, |s| s.length(s.at.size[0], gpui_px(190.0)));
+      b.style_div(&mut menu, |s| s.length(s.at.size[0], (b.size)(190.0)));
       bar = b.push_div(bar, menu);
    }
    (b.push_div(root, bar), query)
