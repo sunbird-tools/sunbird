@@ -130,6 +130,7 @@ mod sidebar;
 mod slider;
 mod sound_volume;
 mod spotify;
+mod sprites;
 mod staff;
 mod sticker;
 mod stream;
@@ -1280,6 +1281,28 @@ impl Platform for Desktop {
    #[cfg(target_os = "windows")]
    fn cancel_shortcut_recording(&self, owner: &str) {
       shortcuts::global::cancel(owner);
+   }
+
+   fn pointer(&self) -> Option<phoenix_runtime::PointerPlace> {
+      let window = floating_panels::plugin_window_size();
+      let (x, y) = phoenix_ui_desktop::pointer_in_window()?;
+      Some(phoenix_runtime::PointerPlace { x, y, window })
+   }
+
+   fn add_sprite(&self, id: u64, sheet: &phoenix_runtime::SpriteSheet) -> Result<(), UiRefusal> {
+      if !floating_panels::supported() || !gpui::images_ready() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      sprites::add(id, sheet.clone());
+      Ok(())
+   }
+
+   fn place_sprite(&self, id: u64, at: (f32, f32), cell: (u32, u32)) {
+      sprites::place(id, at, cell);
+   }
+
+   fn remove_sprite(&self, id: u64) {
+      sprites::remove(id);
    }
 
    fn user_panels(&self) -> Result<(), UiRefusal> {

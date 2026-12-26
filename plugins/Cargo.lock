@@ -536,6 +536,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneko"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "pin-dms"
 version = "0.1.1"
 dependencies = [

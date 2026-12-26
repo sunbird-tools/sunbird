@@ -3025,6 +3025,32 @@ impl ui::HostVoiceStatus for Guest {
    }
 }
 
+/// A picture over Discord's window, by the platform's id for it.
+pub struct Sprite(u64);
+
+impl Drop for Sprite {
+   fn drop(&mut self) {
+      if let Some(platform) = crate::platform() {
+         platform.remove_sprite(self.0);
+      }
+   }
+}
+
+impl ui::HostSprite for Guest {
+   fn place(&mut self, held: Resource<Sprite>, x: f32, y: f32, column: u32, row: u32) {
+      if let Ok(Sprite(id)) = self.table.get(&held)
+         && let Some(platform) = crate::platform()
+      {
+         platform.place_sprite(*id, (x, y), (column, row));
+      }
+   }
+
+   fn drop(&mut self, held: Resource<Sprite>) -> wasmtime::Result<()> {
+      self.table.delete(held)?;
+      Ok(())
+   }
+}
+
 /// A wasm user panel, and the platform ids its buttons hold until it is drawn
 /// anew.
 pub struct UserPanel {
@@ -3751,6 +3777,31 @@ impl ui::Host for Guest {
          .table
          .push(Mounted::Button(id))
          .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn pointer(&mut self) -> Option<ui::PointerPlace> {
+      let pointer = crate::platform()?.pointer()?;
+      Some(ui::PointerPlace {
+         x:      pointer.x,
+         y:      pointer.y,
+         window: pointer.window,
+      })
+   }
+
+   fn add_sprite(&mut self, sheet: ui::SpriteSheet) -> Result<Resource<Sprite>, ui::UiError> {
+      if !sheet.url.starts_with("https://") || !self.plugin.permissions.image(&sheet.url) {
+         return Err(ui::UiError::Refused);
+      }
+      let id = next_id();
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .add_sprite(id, &crate::SpriteSheet {
+            url:  sheet.url,
+            size: (sheet.width, sheet.height),
+            cell: (sheet.cell_width, sheet.cell_height),
+         })
+         .map_err(refusal)?;
+      self.table.push(Sprite(id)).map_err(|_| ui::UiError::Failed)
    }
 
    fn add_voice_status(&mut self) -> Result<Resource<VoiceStatus>, ui::UiError> {
