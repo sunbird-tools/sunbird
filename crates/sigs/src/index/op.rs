@@ -546,7 +546,7 @@ pub(crate) fn decode_into(
 }
 
 #[cfg(desktop_locators)]
-fn x86_reg(register: Register) -> Option<Reg> {
+pub(crate) fn x86_reg(register: Register) -> Option<Reg> {
    if matches!(register, Register::AH | Register::BH | Register::CH | Register::DH) {
       return None;
    }

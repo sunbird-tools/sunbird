@@ -112,6 +112,8 @@ pub mod ready;
 #[cfg(desktop_locators)]
 pub mod reply_line;
 #[cfg(desktop_locators)]
+pub mod reveal;
+#[cfg(desktop_locators)]
 pub mod role_colors;
 #[cfg(desktop_locators)]
 pub mod rows;
@@ -1500,6 +1502,18 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message row",
       families: DESKTOP,
       run:      |ix| message::message_row(ix).map(|row| format!("{row:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message reveal",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            reveal::message_reveal(ix, &message::message_row(ix)?).map(|found| format!("{found:x?}"))
+         }
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
