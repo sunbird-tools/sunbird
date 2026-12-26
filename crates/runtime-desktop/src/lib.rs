@@ -1545,42 +1545,47 @@ impl Platform for Desktop {
    }
 
    fn here(&self) -> Here {
-      #[derive(serde::Deserialize)]
-      struct Me {
-         id: String,
-      }
-
-      #[derive(serde::Deserialize)]
+      #[derive(Default, serde::Deserialize)]
+      #[serde(default)]
       struct Selected {
-         channel_id: String,
+         channel_id: Option<String>,
+         favorites:  bool,
       }
 
-      let Some(database) = phoenix_runtime::state()
-         .and_then(|state| store::database(&state.files_dir()).ok())
-      else {
+      let Some(files) = phoenix_runtime::state().map(|state| state.files_dir()) else {
+         return Here::default();
+      };
+      let Ok(database) = store::database(&files) else {
          return Here::default();
       };
       #[cfg(any(x86_desktop, arm64_desktop))]
       let drawn = composer::input::drawn_channel();
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       let drawn = None::<u64>;
-      let meta = |key| store::meta(&database, key).ok().flatten();
-      let channel = drawn.map(|channel| channel.to_string()).or_else(|| {
-         meta("selected")
+      let selected = std::cell::LazyCell::new(|| {
+         store::meta(&database, "selected")
+            .ok()
+            .flatten()
             .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
-            .map(|selected| selected.channel_id)
+            .unwrap_or_default()
       });
-      let guild = channel
-         .as_deref()
-         .and_then(|channel| channel.parse::<u64>().ok())
-         .and_then(|channel| here_guild::guild(&database, channel))
-         .map(|guild| guild.to_string());
+      let saved = || selected.channel_id.as_deref()?.parse::<u64>().ok();
+      let holder = |channel| here_guild::guild(&database, channel);
+      let mut channel = drawn.or_else(saved);
+      let mut guild = channel.and_then(holder);
+      // A place without a message box leaves the last drawn one's channel, and
+      // the server list knows better. Favorites is no server to it.
+      if let Some(server) = folder_toggle::selected_server()
+         && server != guild
+         && (server.is_some() || !selected.favorites)
+      {
+         channel = saved().filter(|&channel| holder(channel) == server);
+         guild = server;
+      }
       Here {
-         channel,
-         guild,
-         me:      meta("me")
-            .and_then(|raw| serde_json::from_str::<Me>(&raw).ok())
-            .map(|me| me.id),
+         channel: channel.map(|channel| channel.to_string()),
+         guild:   guild.map(|guild| guild.to_string()),
+         me:      store::user_of(database.clone()).map(|me| me.to_string()),
       }
    }
 
@@ -2796,7 +2801,74 @@ fn install_update(
    })
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+const DIRECT_MESSAGES: &str = "discord://-/channels/@me";
+
+/// Goes from a server to Direct Messages with Discord's own shortcut, since the
+/// system may hand the link to another client or a browser. False outside
+/// servers, where the shortcut goes back to one, and when the last try went
+/// nowhere.
+#[cfg(any(windows, target_os = "linux"))]
+fn leave_server() -> bool {
+   #[cfg(x86_desktop)]
+   {
+      use std::{
+         sync::atomic::{
+            AtomicBool,
+            Ordering,
+         },
+         time::{
+            Duration,
+            Instant,
+         },
+      };
+
+      /// Longer than Discord takes to draw the other page.
+      const LEAVING: Duration = Duration::from_secs(1);
+      static TRIED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+      /// A press waits for the window to take it, and a second one would come
+      /// back.
+      static PRESSING: AtomicBool = AtomicBool::new(false);
+
+      if PRESSING.load(Ordering::Acquire) {
+         return true;
+      }
+      let mut tried = TRIED.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(Some(server)) = folder_toggle::selected_server() else {
+         *tried = None;
+         return false;
+      };
+      if let Some((last, at)) = *tried
+         && last == server
+         && at.elapsed() < LEAVING * 4
+      {
+         // Within the first second it may still be drawing the other page.
+         return at.elapsed() < LEAVING;
+      }
+      drop(tried);
+      // Off this thread, which may be the one the window draws on.
+      PRESSING.store(true, Ordering::Release);
+      std::thread::spawn(move || {
+         let pressed = gpui_actions::dispatch("nav::TogglePreviousGuild");
+         *TRIED.lock().unwrap_or_else(PoisonError::into_inner) = Some((server, Instant::now()));
+         PRESSING.store(false, Ordering::Release);
+         if pressed.is_err()
+            && let Err(err) = phoenix_ui_desktop::open_url(DIRECT_MESSAGES)
+         {
+            log::warn!("can't go to direct messages: {err}");
+         }
+      });
+      true
+   }
+   #[cfg(not(x86_desktop))]
+   false
+}
+
 fn open_url(url: &str) -> Result<(), UiRefusal> {
+   #[cfg(any(windows, target_os = "linux"))]
+   if url == DIRECT_MESSAGES && leave_server() {
+      return Ok(());
+   }
    // Windows may route discord:// to another client. Phoenix forwards a link
    // passed on its command line to the running window.
    #[cfg(windows)]

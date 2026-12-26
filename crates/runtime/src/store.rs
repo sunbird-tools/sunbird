@@ -284,13 +284,18 @@ pub fn meta(database: &Path, key: &str) -> Result<Option<String>, StoreError> {
 /// account database, since a query from a plugin costs 20 to 30 ms on a phone.
 #[must_use]
 pub fn current_user(files: &Path) -> Option<u64> {
+   user_of(database(files).ok()?)
+}
+
+/// [`current_user`] of the account `database` belongs to.
+#[must_use]
+pub fn user_of(database: PathBuf) -> Option<u64> {
    #[derive(serde::Deserialize)]
    struct Me {
       id: serde_json::Value,
    }
 
    static KNOWN: Mutex<Option<(PathBuf, u64)>> = Mutex::new(None);
-   let database = database(files).ok()?;
    let known = KNOWN
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
