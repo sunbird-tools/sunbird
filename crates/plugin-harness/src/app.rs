@@ -2014,6 +2014,16 @@ impl App {
       RECORDER.pick(option);
    }
 
+   /// How many pickers and other dialogs with options the plugin has shown.
+   #[must_use]
+   pub fn pickers(&self) -> usize {
+      let calls = self.session.trace();
+      calls
+         .iter()
+         .filter(|call| call.starts_with("choose "))
+         .count()
+   }
+
    /// Has the user press `keys` at the next shortcut recording the plugin
    /// starts. A recording with no keys waiting runs out.
    pub fn press_when_recording(&self, keys: &Keys) {
