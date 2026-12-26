@@ -1297,7 +1297,7 @@ impl Platform for Recorder {
       Ok(Vec::new())
    }
 
-   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, id: u64, look: &Look, _launching: bool) -> Result<(), LookError> {
       self.asked(format!("set_look {id:?} {look:?}"), Host::desktop_look)?;
       self.keep(format!("look {id}"));
       self.with(|state| state.looks.push((id, look.clone())));

@@ -197,6 +197,7 @@ const GRANTED: [(&str, Option<Permission>); 27] = [
 ];
 
 /// What a guest's store holds: the host side of every resource it created.
+#[expect(clippy::struct_excessive_bools, reason = "each flag is independent")]
 pub struct Guest {
    plugin:   Arc<Shared>,
    /// The session that owns this store, which registrations hold.
@@ -209,6 +210,8 @@ pub struct Guest {
    gif_handler:   bool,
    voice_handler: bool,
    blocking: bool,
+   /// Whether this is the `init` of a plugin that was on when Discord started.
+   launching: bool,
    /// Time the guest has run since its tasks last all waited on the host,
    /// for the async budget. Time queued behind other plugins doesn't count.
    burst:    Duration,
@@ -449,6 +452,8 @@ pub struct Host {
    bundled: Mutex<BTreeMap<String, Source>>,
    clock:   Clock,
    cache:   PathBuf,
+   /// Whether every plugin that was on when Discord started has been loaded.
+   launched: AtomicBool,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -551,6 +556,7 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
          bundled: Mutex::new(BTreeMap::new()),
          clock,
          cache,
+         launched: AtomicBool::new(false),
       }
    }))
 }
@@ -908,6 +914,7 @@ impl Host {
          gif_handler:   false,
          voice_handler: false,
          blocking: false,
+         launching: !self.launched.load(Ordering::Acquire),
          burst:    Duration::ZERO,
          cpu_at:   Duration::ZERO,
          allowed:  Duration::ZERO,
@@ -948,6 +955,7 @@ impl Host {
       session.run(Box::new(move |accessor, instance| {
          Box::pin(async move {
             let started = instance.lifecycle.call_init(accessor).await?;
+            accessor.with(|mut access| access.get().launching = false);
             if let Err(message) = started {
                accessor.with(|mut access| access.get().refused = Some(message));
             }
@@ -1161,6 +1169,7 @@ impl Host {
             Err(err) => log::error!("{err}, loading the other plugins"),
          }
       }
+      self.launched.store(true, Ordering::Release);
       names
    }
 

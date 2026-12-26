@@ -376,7 +376,7 @@ impl Platform for Mobile {
          .collect())
    }
 
-   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, id: u64, look: &Look, _launching: bool) -> Result<(), LookError> {
       let owner = themes::looks::Owner::Wasm(id);
       match look {
          Look::ThemeFile(file) => themes::looks::apply_file(owner, file).map_err(LookError::Failed),

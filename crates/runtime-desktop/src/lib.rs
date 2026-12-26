@@ -1659,7 +1659,7 @@ impl Platform for Desktop {
          .collect())
    }
 
-   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, id: u64, look: &Look, launching: bool) -> Result<(), LookError> {
       let owner = looks::Owner::Wasm(id);
       match look {
          Look::ThemeFile(file) => looks::apply_file(owner, file).map_err(LookError::Failed),
@@ -1667,7 +1667,7 @@ impl Platform for Desktop {
             if !gpui_theme::is_supported() {
                return Err(LookError::NotOnThisPlatform);
             }
-            looks::set_css(owner, css)
+            looks::set_css(owner, css, launching)
                .then_some(())
                .ok_or_else(|| LookError::Failed("the CSS sets no supported tokens".to_owned()))
          },

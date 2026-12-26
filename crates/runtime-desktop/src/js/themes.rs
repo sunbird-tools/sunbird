@@ -62,7 +62,7 @@ pub fn object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>
    themes.set(
       "setCss",
       Function::new(ctx.clone(), move |css: String| {
-         looks::set_css(Owner::Js(owner.clone()), &css)
+         looks::set_css(Owner::Js(owner.clone()), &css, false)
       })?,
    )?;
    themes.set(

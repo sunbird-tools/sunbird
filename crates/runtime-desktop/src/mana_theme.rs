@@ -533,6 +533,16 @@ struct ThemeFile {
 }
 
 impl ThemeFile {
+   /// The theme `themes.json` has active, not read yet.
+   fn saved() -> Option<Self> {
+      let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      state
+         .home
+         .as_ref()
+         .zip(state.config.active.clone())
+         .map(|(home, file)| Self::new(home.join("themes"), file))
+   }
+
    const fn new(themes_dir: PathBuf, file: String) -> Self {
       Self {
          themes_dir,
@@ -556,15 +566,7 @@ impl Showing {
    /// Reads the active theme's file again and shows it. One that can't be
    /// read, as during a save, stays as it last read.
    fn show(&mut self) -> Result<bool, String> {
-      let active = {
-         let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-         state
-            .home
-            .as_ref()
-            .zip(state.config.active.clone())
-            .map(|(home, file)| ThemeFile::new(home.join("themes"), file))
-      };
-      let Some(mut theme) = active else {
+      let Some(mut theme) = ThemeFile::saved() else {
          return Ok(self.set(None));
       };
       theme.spec = self
@@ -708,6 +710,12 @@ pub fn load_persisted(home: &Path) {
    showing.restore();
 }
 
+/// Whether `.theme.css` text themes anything.
+#[must_use]
+pub fn is_theme(css: &str) -> bool {
+   CachedSpec::from_spec(&ThemeSpec::parse_css(css)).is_some()
+}
+
 /// Applies raw `.theme.css` text live without changing persisted `themes.json`
 /// (used by `phoenix.themes.setCss`).
 #[must_use]
@@ -756,13 +764,22 @@ pub fn apply_file(file: &str) -> Result<(), String> {
 /// Drops the saved active theme from `themes.json`, keeping quick CSS, so a
 /// theme a plugin replaced or cleared stays off at the next startup.
 pub fn forget_saved() {
+   forget_where(|_| true);
+}
+
+/// [`forget_saved`], unless another theme than `file` was turned on since.
+pub fn forget_file(file: &str) {
+   forget_where(|active| active == file);
+}
+
+fn forget_where(is: impl FnOnce(&str) -> bool) {
    let showing = showing();
    let had = STATE
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .config
       .active
-      .take()
+      .take_if(|active| is(active))
       .is_some();
    if had && let Err(err) = persist(&showing) {
       log::warn!("mana theme: {err}");
@@ -773,6 +790,31 @@ pub fn forget_saved() {
 /// active (or Discord's unmodified palette if none, or while it can't show).
 pub fn restore_persisted() {
    showing().restore();
+}
+
+/// Shows the theme `themes.json` has active in place of a plugin's CSS, which
+/// stays when none is or its file can't be read. Returns whether it shows.
+#[must_use]
+pub fn cover_css() -> bool {
+   let mut showing = showing();
+   let Some(mut theme) = ThemeFile::saved() else {
+      return false;
+   };
+   if let Err(err) = theme.read() {
+      log::warn!("mana theme: {err}");
+      return false;
+   }
+   showing.set(Some(theme));
+   true
+}
+
+/// Whether a theme file shows, which one that was never read doesn't.
+#[must_use]
+pub fn shows_file() -> bool {
+   showing()
+      .theme
+      .as_ref()
+      .is_some_and(|theme| theme.spec.is_some())
 }
 
 /// Updates persisted `quick_css` in `themes.json` and re-applies it layered on
