@@ -46,15 +46,40 @@ pub enum Reason {
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 static REASON: OnceLock<Reason> = OnceLock::new();
 
+fn read_streak(home: &Path) -> u32 {
+   std::fs::read_to_string(home.join(STREAK_FILE))
+      .ok()
+      .and_then(|text| text.trim().parse::<u32>().ok())
+      .unwrap_or(0)
+}
+
+/// Check before prepare, without consuming the request that begin will report.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn pending(home: &Path) -> bool {
+   home.join(ASKED_FILE).exists() || read_streak(home) >= LIMIT
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn pending_does_not_consume_a_safe_start() {
+   let home = std::env::temp_dir().join(format!("sunbird-safe-{}", std::process::id()));
+   std::fs::create_dir(&home).unwrap();
+   assert!(!pending(&home));
+   std::fs::write(home.join(ASKED_FILE), "").unwrap();
+   assert!(pending(&home));
+   std::fs::remove_file(home.join(ASKED_FILE)).unwrap();
+   std::fs::write(home.join(STREAK_FILE), LIMIT.to_string()).unwrap();
+   assert!(pending(&home));
+   std::fs::remove_file(home.join(STREAK_FILE)).unwrap();
+   std::fs::remove_dir(home).unwrap();
+}
+
 /// Counts this start as a bad session until it proves healthy, and turns safe
 /// mode on for the runtime when it should be. Runs before plugins load.
 pub fn begin(home: &Path) {
    let _ = HOME.set(home.to_path_buf());
    let asked = std::fs::remove_file(home.join(ASKED_FILE)).is_ok();
-   let streak = std::fs::read_to_string(home.join(STREAK_FILE))
-      .ok()
-      .and_then(|text| text.trim().parse::<u32>().ok())
-      .unwrap_or(0);
+   let streak = read_streak(home);
    let reason = if asked {
       Some(Reason::Asked)
    } else if streak >= LIMIT {

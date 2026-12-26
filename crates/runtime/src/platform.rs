@@ -241,6 +241,10 @@ pub enum Tweak {
    StreamCodecs(crate::codecs::Preferences),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
+   /// Keep extended voice and stream levels local during synchronization.
+   PreserveVoiceVolume,
+   /// Voice and stream ceiling in half steps (2 through 10, default 4).
+   NativeVoiceVolume(crate::native_scale::VolumeLimit),
 }
 
 /// What a [`Tweak::Folders`] does to server folders.
@@ -323,6 +327,30 @@ const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
 const IDLE_TIMEOUT: &str = "idle-timeout-";
 
+#[test]
+fn volume_tweak_accepts_legacy_and_sdk_names() {
+   use crate::native_scale::VolumeLimit;
+
+   assert_eq!(
+      "native-voice-volume".parse(),
+      Ok(Tweak::NativeVoiceVolume(VolumeLimit::DEFAULT))
+   );
+   for steps in 2..=10 {
+      let limit = steps.to_string().parse::<VolumeLimit>().unwrap();
+      assert_eq!(
+         limit.tweak_name().parse(),
+         Ok(Tweak::NativeVoiceVolume(limit))
+      );
+   }
+   for suffix in ["", "1", "11", "2.5"] {
+      assert!(
+         format!("native-voice-volume-{suffix}")
+            .parse::<Tweak>()
+            .is_err()
+      );
+   }
+}
+
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
    type Err = ();
@@ -366,12 +394,19 @@ impl FromStr for Tweak {
          "folder-close-others" => Self::Folders(FolderAct::CloseOthers),
          "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
          "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
+         "preserve-voice-volume" => Self::PreserveVoiceVolume,
+         "native-voice-volume" => {
+            Self::NativeVoiceVolume(crate::native_scale::VolumeLimit::DEFAULT)
+         },
          _ => {
             if let Some(look) = name.strip_prefix(HORIZONTAL_SERVERS) {
                return look.parse().map(Self::HorizontalServers);
             }
             if let Some(options) = name.strip_prefix("stream-codecs:") {
                return options.parse().map(Self::StreamCodecs);
+            }
+            if let Some(steps) = name.strip_prefix("native-voice-volume-") {
+               return steps.parse().map(Self::NativeVoiceVolume);
             }
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
@@ -1396,6 +1431,19 @@ pub trait Platform: Sync {
    /// Runs first in every gateway handler call, with the store it received.
    fn gateway(&self, store: *mut c_void);
 
+   /// The sole session eligible for an unscoped settings response.
+   fn voice_settings_owner(&self) -> Option<u64> {
+      None
+   }
+
+   fn merge_voice_response(&self, _owner: u64, _snapshot: bool, _body: &[u8]) -> Option<Vec<u8>> {
+      None
+   }
+
+   fn merge_voice_update(&self, _data: &str) -> Option<String> {
+      None
+   }
+
    /// Hands a queued gateway event to every open gateway until `expires`, where
    /// the platform can, instead of waiting for the next dispatch.
    fn deliver(&self, _event: &str, _data: &str, _expires: Instant) {}
@@ -1412,6 +1460,12 @@ pub trait Platform: Sync {
 
    /// A plugin was turned on or off, installed, or removed after the start.
    fn plugins_changed(&self) {}
+
+   /// Optional hold spanning replacement of the previous WASM session through
+   /// completion (or cancellation) of the new component's asynchronous init.
+   fn initializing(&self, _plugin: &str) -> Option<Holding> {
+      None
+   }
 
    /// Redraws the settings pages, after what they show changed.
    fn refresh(&self);

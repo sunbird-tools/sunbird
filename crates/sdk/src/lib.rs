@@ -223,6 +223,14 @@ names! {
       /// Selecting a server in a closed folder, as switching channels does, opens that folder.
       /// Desktop.
       FolderForceOpen = "folder-force-open",
+      /// Keep extended voice and stream levels local during settings sync.
+      /// May be acquired after login. Releasing the last hold stops incoming
+      /// merges. Uploads stay capped until exit. Windows x86-64, no playback changes.
+      PreserveVoiceVolume = "preserve-voice-volume",
+      /// Reserved for `VolumeBooster`, which owns the voice and stream ceiling.
+      /// Extend the participant menu's voice and stream sliders to 400% by default.
+      /// The desktop runtime accepts a suffix in half steps, e.g. `-5` for 2.5×.
+      NativeVoiceVolume = "native-voice-volume",
    }
 }
 
@@ -473,6 +481,9 @@ names! {
    }
 }
 
+pub mod native_scale;
+mod voice_settings;
+
 /// The query that reads the account's settings out of the cache, for
 /// [`UserSettings`].
 pub const USER_SETTINGS: &str = "SELECT v FROM user_settings_proto WHERE k = 'settings.preloaded'";
@@ -485,6 +496,48 @@ impl<'a> UserSettings<'a> {
    #[must_use]
    pub const fn new(proto: &'a [u8]) -> Self {
       Self(proto)
+   }
+
+   /// Cached voice amplitude in raw units (100 is unity), independent of
+   /// stream volume. This snapshot does not report live mixer gain.
+   #[must_use]
+   pub fn voice_volume_raw(&self, user: u64) -> Option<f32> {
+      self.volume_raw(voice_settings::Context::Voice, user)
+   }
+
+   /// The stream map in the native account snapshot, without a voice fallback.
+   #[must_use]
+   pub fn stream_volume_raw(&self, user: u64) -> Option<f32> {
+      self.volume_raw(voice_settings::Context::Stream, user)
+   }
+
+   fn volume_raw(&self, context: voice_settings::Context, user: u64) -> Option<f32> {
+      let mut volume = None;
+      let target = voice_settings::VolumeKey { context, user };
+      voice_settings::visit(self.0, |entry| {
+         if entry.key == target {
+            volume = Some(entry.raw);
+         }
+      })?;
+      volume
+   }
+
+   /// Reads the extended slider step from the native snapshot. Returns None
+   /// for stock volume, missing data or a value outside the supported scale.
+   #[must_use]
+   pub fn extended_voice_percent(&self, user: u64) -> Option<f32> {
+      Self::extended_percent(self.voice_volume_raw(user)?)
+   }
+
+   /// Reads the stream's extended level using the same scale as voice.
+   #[must_use]
+   pub fn extended_stream_percent(&self, user: u64) -> Option<f32> {
+      Self::extended_percent(self.stream_volume_raw(user)?)
+   }
+
+   fn extended_percent(raw: f32) -> Option<f32> {
+      let step = native_scale::VolumeLimit::MAX.decode_extended(raw)?.round();
+      (step > native_scale::STOCK_PERCENT).then_some(step)
    }
 
    /// `localization.locale`, like `en-US`.
@@ -570,4 +623,42 @@ fn varint(proto: &mut &[u8]) -> Option<u64> {
       }
    }
    None
+}
+
+#[cfg(test)]
+mod voice_tests {
+   use super::UserSettings;
+
+   #[test]
+   fn cached_voice_is_scoped_and_distinguishes_omitted_zero_from_absence() {
+      let mut blob = vec![0x82, 1, 49];
+      for (tag, id, raw) in [(18, 1_u64, 80.0_f32), (10, 1, 399.052_46)] {
+         blob.extend([tag, 16, 9]);
+         blob.extend(id.to_le_bytes());
+         blob.extend([18, 5, 21]);
+         blob.extend(raw.to_le_bytes());
+      }
+      blob.extend([10, 11, 9]);
+      blob.extend(2_u64.to_le_bytes());
+      blob.extend([18, 0]);
+      let settings = UserSettings::new(&blob);
+      assert_eq!(settings.voice_volume_raw(1), Some(399.052_46));
+      assert_eq!(settings.stream_volume_raw(1), Some(80.0));
+      assert_eq!(settings.stream_volume_raw(2), None);
+      assert_eq!(settings.extended_stream_percent(1), None);
+      assert_eq!(settings.extended_voice_percent(1), Some(400.0));
+      assert_eq!(settings.extended_voice_percent(2), None);
+      assert_eq!(settings.extended_voice_percent(3), None);
+      assert_eq!(settings.voice_volume_raw(2), Some(0.0));
+      assert_eq!(settings.voice_volume_raw(3), None);
+      let mut swapped_blob = blob.clone();
+      swapped_blob[3] = 10;
+      swapped_blob[21] = 18;
+      let swapped_settings = UserSettings::new(&swapped_blob);
+      assert_eq!(swapped_settings.extended_stream_percent(1), Some(400.0));
+      assert_eq!(swapped_settings.extended_voice_percent(1), None);
+      for end in 0..blob.len() {
+         assert_eq!(UserSettings::new(&blob[..end]).voice_volume_raw(1), None);
+      }
+   }
 }

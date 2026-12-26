@@ -109,6 +109,11 @@ pub fn for_front() -> Option<usize> {
    (kept.len() == 1).then(|| kept[0])
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn single_client() -> bool {
+   kept() && KEPT.lock().unwrap_or_else(PoisonError::into_inner).len() == 1
+}
+
 /// How far into a client's `ArcInner` its session is looked for. 2.0.100825
 /// keeps it at 0x338 on Linux.
 const SESSION_SPAN: usize = 0x800;

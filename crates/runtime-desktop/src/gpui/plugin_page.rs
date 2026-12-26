@@ -13,10 +13,17 @@ use std::{
 };
 
 use phoenix_runtime::{
+   Align,
    Chosen,
    Control,
+   PageControl,
    PageEvent,
+   PageKind,
    PageNode,
+   Platform as _,
+   SliderMark,
+   Space,
+   TextStyle,
 };
 
 use super::{
@@ -78,6 +85,13 @@ pub(super) fn open(name: &str, window: *mut c_void, app: *mut c_void) {
    }
    let tree = themes::next_tree();
    if let Some(spec) = page(name, tree) {
+      // Reuse a bounded set of interned node IDs. Reset the entity before
+      // its first read even if the previous plugin had the same range.
+      for section in &spec.sections {
+         if let ModalSection::Tree { page, .. } = section {
+            crate::modal::recycle_sliders(*page);
+         }
+      }
       crate::modal::prime_page(&spec, app, window);
       let free = Arc::new(move || crate::modal::recycle_page_later(None, &[tree]));
       let id = crate::modal::open_page_freeing(spec, free);
@@ -166,11 +180,18 @@ fn page(name: &str, tree: u64) -> Option<PageModalSpec> {
    if plugin.state.is_on() {
       sections.push(ModalSection::Settings);
       for (index, setting) in (1..).zip(&plugin.settings) {
+         let slider = plugin
+            .header
+            .sliders
+            .iter()
+            .position(|key| key == &setting.key)
+            .and_then(|index| u16::try_from(index).ok());
          sections.push(setting_section(
             &plugin.name,
             setting,
             tree,
             index * themes::KEYS,
+            slider,
          ));
       }
    } else {
@@ -286,12 +307,161 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    actions
 }
 
+fn slider_values(options: &[phoenix_runtime::Choice]) -> Option<(Vec<f32>, f32)> {
+   let values = options
+      .iter()
+      .map(|o| o.label.parse::<f32>().ok())
+      .collect::<Option<Vec<_>>>()?;
+   let &[min, second, ..] = values.as_slice() else {
+      return None;
+   };
+   let step = second - min;
+   if !(*values.last()? - min).is_finite()
+      || !step.is_finite()
+      || step / 2.0 <= 0.0
+      || values.windows(2).any(|pair| {
+         let delta = pair[1] - pair[0];
+         !delta.is_finite() || (delta - step).abs() > step * 0.0001
+      })
+   {
+      return None;
+   }
+   Some((values, step))
+}
+
+#[test]
+fn slider_requires_uniform_finite_choices() {
+   let parse = |labels: &[&str]| {
+      let options = labels
+         .iter()
+         .enumerate()
+         .map(|(i, label)| {
+            phoenix_runtime::Choice {
+               value: i.to_string(),
+               label: (*label).to_owned(),
+            }
+         })
+         .collect::<Vec<_>>();
+      slider_values(&options)
+   };
+   assert_eq!(parse(&["1", "1.5", "2"]), Some((vec![1.0, 1.5, 2.0], 0.5)));
+   assert_eq!(parse(&["0", "1e-45"]), None);
+   assert_eq!(parse(&["-3e38", "0", "3e38"]), None);
+   for labels in [&["1"][..], &["2", "1"], &["1", "2", "4"], &["1", "NaN"], &[
+      "1", "x",
+   ]] {
+      assert_eq!(parse(labels), None);
+   }
+}
+
+/// Render only opted-in selects. Keep the saved choice keys independent of the
+/// labels.
+fn choice_slider(
+   index: u16,
+   plugin: &str,
+   setting: &phoenix_runtime::Setting,
+   options: &[phoenix_runtime::Choice],
+   chosen: &str,
+) -> Option<ModalSection> {
+   if crate::Desktop.page_control(PageControl::Slider).is_err() {
+      return None;
+   }
+   let (values, step) = slider_values(options)?;
+   let min = *values.first()?;
+   let max = *values.last()?;
+   let value = values[options.iter().position(|o| o.value == chosen)?];
+   let marks = values
+      .iter()
+      .zip(options)
+      .map(|(&value, option)| {
+         SliderMark {
+            value,
+            label: Some(option.label.clone()),
+         }
+      })
+      .collect();
+   let keys = options.iter().map(|option| option.value.clone()).collect::<Vec<_>>();
+   let text = |key, text, style| {
+      PageNode {
+         key,
+         kind: PageKind::Text {
+            text,
+            style,
+            color: None,
+         },
+         children: Vec::new(),
+      }
+   };
+   let root = PageNode {
+      key:      0,
+      kind:     PageKind::Column {
+         gap:   Space::Sm,
+         align: Align::Stretch,
+      },
+      children: vec![
+         text(1, setting.title.clone(), TextStyle::Label),
+         text(
+            2,
+            setting.description.clone().unwrap_or_default(),
+            TextStyle::Muted,
+         ),
+         PageNode {
+            key:      3,
+            kind:     PageKind::Slider {
+               min,
+               max,
+               step,
+               value,
+               marks,
+            },
+            children: Vec::new(),
+         },
+      ],
+   };
+   let owner = plugin.to_owned();
+   let key = setting.key.clone();
+   let opened = OPEN_SELECT
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .opened;
+   Some(ModalSection::Tree {
+      page: (1 << 61) | u64::from(index),
+      root,
+      on_event: Arc::new(move |event| {
+         let PageEvent::Typed(3, input) = event else {
+            return;
+         };
+         let Some((id, _)) = page_id(&owner) else {
+            return;
+         };
+         if OPEN_SELECT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .opened
+            != opened
+            || !crate::modal::page_is_active(id)
+         {
+            return;
+         }
+         if let Ok(number) = input.parse::<f32>()
+            && let Some(i) = values.iter().position(|v| (number - v).abs() < step / 2.0)
+         {
+            if let Some(next @ Chosen::Text(_)) = pick_option(&owner, &key, &keys[i]) {
+               phoenix_runtime::set_setting(&owner, &key, next);
+            }
+            refresh(&owner);
+         }
+      }),
+   })
+}
+
 /// One setting on a plugin's modal. Each change shows the page again.
 fn setting_section(
    plugin: &str,
    setting: &phoenix_runtime::Setting,
    tree: u64,
    node: u32,
+   slider: Option<u16>,
 ) -> ModalSection {
    let (plugin, key) = (plugin.to_owned(), setting.key.clone());
    let labelled =
@@ -310,7 +480,9 @@ fn setting_section(
          }
       },
       Control::Select { options, chosen } => {
-         select_section(&plugin, &key, setting, options, Picked::One(chosen))
+         slider
+            .and_then(|i| choice_slider(i, &plugin, setting, options, chosen))
+            .unwrap_or_else(|| select_section(&plugin, &key, setting, options, Picked::One(chosen)))
       },
       Control::Multi { options, chosen } => {
          select_section(&plugin, &key, setting, options, Picked::Many(chosen))
@@ -561,6 +733,21 @@ impl Picked<'_> {
    }
 }
 
+fn pick_option(plugin: &str, key: &str, value: &str) -> Option<Chosen> {
+   phoenix_runtime::plugins()
+      .into_iter()
+      .find(|info| info.name == plugin)
+      .and_then(|info| info.settings.into_iter().find(|setting| setting.key == key))
+      .and_then(|setting| {
+         let (Control::Select { options, .. } | Control::Multi { options, .. }) = &setting.control
+         else {
+            return None;
+         };
+         let at = options.iter().position(|choice| choice.value == value)?;
+         setting.control.pick(at)
+      })
+}
+
 /// A select or multiselect setting as a dropdown, open while [`OPEN_SELECT`]
 /// names it. A multiselect's menu stays open while options are ticked.
 fn select_section(
@@ -606,20 +793,7 @@ fn select_section(
                }
                drop(open);
             }
-            if let Some(next) = phoenix_runtime::plugins()
-               .into_iter()
-               .find(|info| info.name == plugin)
-               .and_then(|info| info.settings.into_iter().find(|setting| setting.key == key))
-               .and_then(|setting| {
-                  let (Control::Select { options, .. } | Control::Multi { options, .. }) =
-                     &setting.control
-                  else {
-                     return None;
-                  };
-                  let at = options.iter().position(|choice| choice.value == value)?;
-                  setting.control.pick(at)
-               })
-            {
+            if let Some(next) = pick_option(&plugin, &key, &value) {
                phoenix_runtime::set_setting(&plugin, &key, next);
             }
             refresh(&plugin);
@@ -697,7 +871,7 @@ mod tests {
          control:     phoenix_runtime::Control::Color("#123abc".into()),
          multiline:   false,
       };
-      let super::ModalSection::Tree { root, page, .. } = setting_section("test", &setting, 7, 8)
+      let super::ModalSection::Tree { root, page, .. } = setting_section("test", &setting, 7, 8, None)
       else {
          panic!("color needs a tree");
       };
@@ -720,7 +894,7 @@ mod tests {
             control:     phoenix_runtime::Control::Secret(value.into()),
             multiline:   false,
          };
-         assert!(matches!(setting_section("test", &setting, 0, 0),
+         assert!(matches!(setting_section("test", &setting, 0, 0, None),
             super::ModalSection::Secret { set, editor: None, .. } if set != value.is_empty()));
       }
    }

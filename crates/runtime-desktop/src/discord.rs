@@ -359,6 +359,14 @@ struct Installed {
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+static RESPONSES: OnceLock<()> = OnceLock::new();
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn responses_available() -> bool {
+   RESPONSES.get().is_some()
+}
+
 // ---------------------------------------------------------------------------
 // Allocator-isolated `bytes::Bytes` vtable for replaced request bodies.
 // ---------------------------------------------------------------------------
@@ -582,6 +590,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // `poll_fn`, and the detour matches its Rust ABI and result.
    match unsafe { image.swap_words(&polls) } {
       Ok(_) => {
+         #[cfg(all(windows, target_arch = "x86_64"))]
+         if !polls.is_empty() {
+            let _ = RESPONSES.set(());
+         }
          log::info!(
             "discord desktop: hooked HTTP send and {} poll vtable slots",
             found.poll_slots.len(),
@@ -758,6 +770,53 @@ unsafe fn send_detour(self_ptr: *const c_void, req: *mut c_void) -> RawPinnedFut
    unsafe { finish(self_ptr, req, action) }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn voice_settings_patch(method: &str, path: Option<&str>) -> bool {
+   method.eq_ignore_ascii_case("PATCH")
+      && path.is_some_and(phoenix_runtime::discord::is_voice_settings_path)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn bound_voice_upload<'a>(
+   method: &str,
+   url: Option<&str>,
+   mut action: RequestAction,
+   original: impl FnOnce() -> Option<&'a [u8]>,
+) -> RequestAction {
+   use crate::voice_sync::{
+      self,
+      Upload,
+   };
+   let path = match &action {
+      RequestAction::Rewrite { path, .. } => Some(path.as_str()),
+      _ => url.and_then(api_path),
+   };
+   if !voice_settings_patch(method, path) {
+      return action;
+   }
+   // Only empty and buffered host bodies can be replaced by replace_body.
+   let Some(current) = original() else {
+      return RequestAction::Drop;
+   };
+   let body = match &action {
+      RequestAction::Pass => current,
+      RequestAction::Replace(bytes) | RequestAction::Rewrite { body: bytes, .. } => bytes,
+      _ => return action,
+   };
+   match voice_sync::bound(body) {
+      Some(Upload::Keep) => action,
+      Some(Upload::Replace(bytes)) => {
+         if let RequestAction::Rewrite { body: rewrite_body, .. } = &mut action {
+            *rewrite_body = bytes;
+            action
+         } else {
+            RequestAction::Replace(bytes)
+         }
+      },
+      None => RequestAction::Drop,
+   }
+}
+
 /// Applies the hooks' `action` to `req` and hands it to Discord's `send`.
 ///
 /// # Safety
@@ -776,7 +835,40 @@ unsafe fn finish(
       && panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: forwarded from the caller.
          let mut req_ref = unsafe { HostRequest::at(req, installed.request) };
-         match action {
+         #[cfg(all(windows, target_arch = "x86_64"))]
+         let checked_action = if crate::voice_sync::guard_uploads()
+            && !matches!(action, RequestAction::Drop | RequestAction::Respond { .. })
+         {
+            let checked = panic::catch_unwind(AssertUnwindSafe(|| {
+               // SAFETY: finish owns the live request until send takes it.
+               let (method, url) = unsafe { (read_method(req_ref.method), read_str(req_ref.url)) };
+               bound_voice_upload(&method, url, action, || {
+                  if req_ref.body.tag == req_ref.empty_tag {
+                     Some(&[])
+                  } else if req_ref.body.tag == req_ref.bytes_tag
+                     && !req_ref.body.bytes.vtable.is_null()
+                  {
+                     // SAFETY: the matching tag identifies live buffered bytes.
+                     Some(unsafe { read_bytes(&req_ref.body.bytes) })
+                  } else {
+                     None
+                  }
+               })
+            }))
+            .unwrap_or(RequestAction::Drop);
+            if matches!(checked, RequestAction::Drop) {
+               static WARN: std::sync::Once = std::sync::Once::new();
+               WARN.call_once(|| {
+                  log::warn!("voice sync: refused an unverifiable settings upload in full");
+               });
+            }
+            checked
+         } else {
+            action
+         };
+         #[cfg(not(all(windows, target_arch = "x86_64")))]
+         let checked_action = action;
+         match checked_action {
             RequestAction::Pass => {},
             RequestAction::Drop => {
                if !fail_message(&mut req_ref) {
@@ -1755,7 +1847,23 @@ pub fn send(
    body: Vec<u8>,
 ) -> Result<Response, DiscordError> {
    let (url, merged) = front_session(path, headers)?;
-   outgoing::send(method, &url, merged, body)
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   let bounded_body =
+      if crate::voice_sync::guard_uploads() && voice_settings_patch(method, api_path(&url)) {
+         use crate::voice_sync::{
+            self,
+            Upload,
+         };
+         match voice_sync::bound(&body).ok_or(DiscordError::Declined)? {
+            Upload::Keep => body,
+            Upload::Replace(bytes) => bytes,
+         }
+      } else {
+         body
+      };
+   #[cfg(not(all(windows, target_arch = "x86_64")))]
+   let bounded_body = body;
+   outgoing::send(method, &url, merged, bounded_body)
 }
 
 /// The app an authorize GET describes.
@@ -1839,6 +1947,73 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   #[test]
+   fn voice_upload_matches_only_the_settings_patch() {
+      for path in [
+         "/users/@me/settings-proto/1",
+         "/users/@me/settings-proto/1?x=1#fragment",
+         "/users/@me/settings-proto/%31",
+         "/users/%40me/settings-proto/1",
+         "/USERS/@ME/SETTINGS-PROTO/1",
+         "/users/@me/settings-proto/1/",
+         "/users/@me/./settings-proto/1",
+         "/x/../users/@me/settings-proto/1",
+         "/users/@me//settings-proto/1",
+         "/../v10/users/@me/settings-proto/1",
+         "/../../api/v9/users/@me/settings-proto/1",
+      ] {
+         assert!(voice_settings_patch("patch", Some(path)), "missed {path}");
+      }
+      assert!(!voice_settings_patch("GET", Some("/users/@me/settings-proto/1")));
+      for path in [
+         "/users/@me/settings-proto/10",
+         "/users/@me/settings-proto/2",
+         "/users/@me/settings-proto/1/extra",
+         "/other",
+      ] {
+         assert!(!voice_settings_patch("PATCH", Some(path)), "matched {path}");
+      }
+   }
+
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   #[test]
+   fn voice_upload_checks_the_final_path_and_body() {
+      use RequestAction::{Drop, Replace, Rewrite};
+
+      let settings = Some("https://example.invalid/api/v10/users/@me/settings-proto/1");
+      let other = Some("https://example.invalid/api/v10/other");
+      let path = "/users/@me/settings-proto/1?x=1";
+      let escaped = "/users/%40me/settings-proto/%31?x=1";
+      let body = |raw| crate::voice_sync::tests::envelope(raw, 80.0);
+      let empty = || Some(&[][..]);
+      let rewrite = |target: &str, bytes| Rewrite {
+         path: target.to_owned(),
+         body: bytes,
+      };
+
+      assert!(matches!(
+         bound_voice_upload("PATCH", settings, Replace(body(80.0)), empty),
+         Replace(bytes) if bytes == body(80.0)
+      ));
+      assert!(matches!(
+         bound_voice_upload("PATCH", other, rewrite(path, body(350.0)), empty),
+         Rewrite { path: target, body: bytes } if target == path && bytes == body(200.0)
+      ));
+      assert!(matches!(
+         bound_voice_upload("PATCH", other, rewrite(escaped, body(350.0)), empty),
+         Rewrite { path: target, body: bytes } if target == escaped && bytes == body(200.0)
+      ));
+      assert!(matches!(
+         bound_voice_upload("PATCH", other, rewrite(path, vec![]), empty),
+         Drop
+      ));
+      assert!(matches!(
+         bound_voice_upload("PATCH", settings, rewrite("/other", vec![]), empty),
+         Rewrite { path: target, .. } if target == "/other"
+      ));
+   }
 
    #[test]
    fn extracts_send_channel_id() {
