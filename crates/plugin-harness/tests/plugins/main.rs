@@ -28,6 +28,7 @@ mod custom_timestamps;
 mod dearrow;
 mod desktop_themes;
 mod disable_call_idle;
+mod discord_quests;
 mod double_click_voice_channel;
 mod edit_users;
 mod emoji_spam;

@@ -153,6 +153,8 @@ struct State {
    fetched:  Vec<String>,
    /// Every request the plugins made, there and to Discord, oldest first.
    raw:      Vec<RawRequest>,
+   /// The accounts the plugins named for a Discord request, oldest first.
+   asked_as: Vec<u64>,
    /// The panel drawn above the account's own, when one is.
    panel:    Option<PanelSpec>,
    /// The custom Home DM list layout when a plugin holds it.
@@ -329,6 +331,7 @@ impl Recorder {
             parallel: false,
             fetched:  Vec::new(),
             raw:      Vec::new(),
+            asked_as: Vec::new(),
             panel:    None,
             dm_list:  None,
             lens:     None,
@@ -452,6 +455,13 @@ impl Recorder {
       self.with(|state| state.page.clone())
    }
 
+   /// Forgets page `id` when the user closes it. The client has closed it by
+   /// then, so the runtime never asks for that itself.
+   pub fn page_dismissed(&self, id: u64) {
+      self.free(&format!("page {id}"));
+      self.with(|state| state.page.take_if(|(open, _)| *open == id));
+   }
+
    pub fn voice_status(&self) -> Option<String> {
       self.with(|state| state.voice_status.values().next().cloned())
    }
@@ -497,6 +507,10 @@ impl Recorder {
 
    pub fn raw_requests(&self) -> Vec<RawRequest> {
       self.with(|state| state.raw.clone())
+   }
+
+   pub fn asked_as(&self) -> Vec<u64> {
+      self.with(|state| state.asked_as.clone())
    }
 
    pub fn pick_sound(&self, result: Result<bool, UiRefusal>) {
@@ -850,6 +864,24 @@ impl Platform for Recorder {
    fn share_sources(&self) -> Result<ShareSources, DiscordError> {
       self.asked("share_sources".to_owned(), Host::windows_share)?;
       Ok(self.with(|state| state.discord.go_live().sources.clone()))
+   }
+
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      let front = self.with(|state| {
+         state.asked_as.push(user);
+         state.front
+      });
+      if front != user {
+         return Err(DiscordError::NoSession);
+      }
+      Platform::discord(self, method, path, headers, body)
    }
 
    fn voice(&self, action: VoiceAction) -> Result<(), DiscordError> {

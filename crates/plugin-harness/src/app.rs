@@ -1357,6 +1357,30 @@ impl App {
       RECORDER.before_answer(self.session.delivery(frame(Event::MessageUpdate, json)));
    }
 
+   /// Runs the slash command `name` with `typed` after it to its end while
+   /// Discord answers the next request.
+   pub fn command_before_reply(&self, name: &'static str, typed: &'static str) {
+      RECORDER.before_answer(Box::new(move || {
+         let open = RECORDER.discord(|discord| discord.open());
+         drop(commands::run(name, Input::Typed(typed), open));
+      }));
+   }
+
+   /// Brings the account `user` to the front while Discord answers the next
+   /// request.
+   pub fn switch_before_reply(&self, user: u64) {
+      RECORDER.before_answer(Box::new(move || RECORDER.accounts(user, true)));
+   }
+
+   /// Brings the account `user` to the front. The plugin is told once it
+   /// stayed there for a second.
+   pub fn switch_to(&self, user: u64) {
+      // The runtime tells a switch from the account it last read in front.
+      let _ = phoenix_runtime::account::current_user();
+      RECORDER.accounts(user, true);
+      phoenix_runtime::account::nudge_now();
+   }
+
    /// The row the plugin added to the message menu.
    ///
    /// # Panics
@@ -2504,6 +2528,13 @@ impl App {
       RECORDER.requests()
    }
 
+   /// The accounts the plugin named for its requests to Discord's API, in
+   /// order.
+   #[must_use]
+   pub fn asked_as(&self) -> Vec<u64> {
+      RECORDER.asked_as()
+   }
+
    /// Every request the plugin sent, to Discord's API and other sites, in
    /// order, for tests of what one carries.
    #[must_use]
@@ -2852,6 +2883,18 @@ impl Page<'_> {
    pub fn press(&self, button: usize) {
       let (key, _) = self.buttons_with_keys()[button];
       phoenix_runtime::wasm_page_event(self.id, PageEvent::Pressed(key));
+      self.app.settle();
+   }
+
+   /// Closes the page as the user would, which tells the plugin it was
+   /// dismissed.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn dismiss(&self) {
+      RECORDER.page_dismissed(self.id);
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Dismissed);
       self.app.settle();
    }
 }

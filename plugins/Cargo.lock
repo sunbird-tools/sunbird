@@ -188,6 +188,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "discord-quests"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "double-click-voice-channel"
 version = "0.1.0"
 dependencies = [
