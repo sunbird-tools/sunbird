@@ -131,6 +131,8 @@ mod slider;
 mod sound_volume;
 mod spotify;
 mod staff;
+#[cfg(windows)]
+mod start_minimized;
 mod sticker;
 mod stream;
 #[cfg(all(windows, x86_desktop))]
@@ -691,6 +693,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("custom_sounds", || custom_sounds::install(&image, &ix));
    #[cfg(windows)]
    feature("idle_timeout", idle_timeout::windows::install);
+   #[cfg(windows)]
+   feature("start_minimized", start_minimized::install);
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
