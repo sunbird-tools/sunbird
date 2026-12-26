@@ -1325,6 +1325,12 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       repos::record(name, None);
       let Some(prepared) = prepared else {
          host.unload(name);
+         // Or it would come back with its old switch and settings once
+         // installed anew.
+         if let Some(engine) = engine() {
+            engine.forget_settings(name);
+            engine.save_choices();
+         }
          return Ok(Uninstalled::Removed);
       };
       host.activate_bundled(name, prepared, state.storage_path(name));

@@ -880,15 +880,20 @@ impl Engine {
          crate::Uninstalled::RestoredBundled
       } else {
          self.plugins.remove(name);
-         self.with(|ctx| {
-            if let Some(registry) = ctx.userdata::<Registry<'_>>() {
-               registry.chosen.borrow_mut().remove(name);
-            }
-         });
+         self.forget_settings(name);
          crate::Uninstalled::Removed
       };
       self.save_choices();
       outcome
+   }
+
+   /// Drops what the user set in `name`, also when it is a wasm plugin.
+   pub fn forget_settings(&self, name: &str) {
+      self.with(|ctx| {
+         if let Some(registry) = ctx.userdata::<Registry<'_>>() {
+            registry.chosen.borrow_mut().remove(name);
+         }
+      });
    }
 
    /// Unloads `name` for its wasm build, which keeps its settings and replaces
