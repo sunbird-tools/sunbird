@@ -4029,6 +4029,14 @@ impl ui::Host for Guest {
       self.add_status_row(tag, action)
    }
 
+   fn add_attach_action(
+      &mut self,
+      tag: u32,
+      action: ui::MenuAction,
+   ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
+      self.add_attach_row(tag, action)
+   }
+
    fn add_gif_action(
       &mut self,
       tag: u32,
