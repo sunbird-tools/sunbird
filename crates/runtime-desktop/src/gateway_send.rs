@@ -5,6 +5,11 @@
 use std::{
    collections::VecDeque,
    ffi::c_void,
+   hash::{
+      DefaultHasher,
+      Hash as _,
+      Hasher as _,
+   },
    panic::{
       self,
       AssertUnwindSafe,
@@ -126,16 +131,14 @@ const MAX_VOICE_MSG_SIZE: usize = 128;
 const MAX_VOICE_QUEUED: usize = 64;
 
 /// The frames the hooks already ran on that still wait in their `Send` future,
-/// by the future's address. The text tells a retry from a new frame, since a
-/// canceled future leaves its entry behind and its address is reused.
-struct QueuedFrames(VecDeque<(usize, String)>);
+/// by the future's address. The text's hash tells a retry from a new frame,
+/// since a canceled future leaves its entry behind and its address is reused.
+/// The text itself can hold the voice session's token, so it is never kept.
+struct QueuedFrames(VecDeque<(usize, u64)>);
 
 impl QueuedFrames {
    fn holds(&self, future: usize, text: &str) -> bool {
-      self
-         .0
-         .iter()
-         .any(|(at, queued)| *at == future && queued == text)
+      self.0.contains(&(future, hash(text)))
    }
 
    /// Records what `future` holds after a poll, `None` once it sent its frame.
@@ -145,9 +148,15 @@ impl QueuedFrames {
          if self.0.len() == MAX_VOICE_QUEUED {
             self.0.pop_front();
          }
-         self.0.push_back((future, text.to_owned()));
+         self.0.push_back((future, hash(text)));
       }
    }
+}
+
+fn hash(text: &str) -> u64 {
+   let mut hasher = DefaultHasher::new();
+   text.hash(&mut hasher);
+   hasher.finish()
 }
 
 #[repr(C, align(8))]
