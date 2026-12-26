@@ -960,11 +960,13 @@ fn locate_sync_theme(ix: &Index<'_>, set_global: usize, readers: &[usize]) -> Fo
    if found.is_empty() {
       // On 2.0.101989 the helper no longer loads the shadow names. It still
       // opens by fetching the theme through a getter that falls back to
-      // `App::global`.
+      // `App::global`, which arm64 macOS inlines into the getter.
       let first_call = |at: usize| ix.func(at).ok()?.calls().first().copied();
       let reads_global = |at: usize| {
-         ix.func(at)
-            .is_ok_and(|f| f.calls().iter().any(|c| readers.contains(c)))
+         readers.contains(&at)
+            || ix
+               .func(at)
+               .is_ok_and(|f| f.calls().iter().any(|c| readers.contains(c)))
       };
       found = next_callees
          .into_iter()
@@ -1715,7 +1717,8 @@ pub(super) fn picture_layout_confirmed(ix: &Index<'_>) -> bool {
 
 /// Whether some copy of a shader struct the binary carries lists `wgsl`
 /// (Linux source), `metal` (macOS source before 2498) or `reflected` (Windows
-/// DXBC or macOS AIR `(name, offset)` members) field for field.
+/// DXBC or macOS AIR `(name, offset)` members) field for field, or its SPIR-V
+/// (Linux from 2.0.102204) lays out both structs this is asked about.
 fn layout_confirmed(
    ix: &Index<'_>,
    header: &[u8],
@@ -1746,7 +1749,10 @@ fn layout_confirmed(
          .collect::<Vec<_>>();
       fields == wgsl || fields == metal
    });
-   source || reflects_layout(ix, reflected) || super::metallib::reflects(ix.image, reflected)
+   source
+      || reflects_layout(ix, reflected)
+      || super::metallib::reflects(ix.image, reflected)
+      || super::spirv::confirms(ix.image)
 }
 
 /// Finds a struct's `$Element` member list in a DXBC `RDEF` chunk, whose

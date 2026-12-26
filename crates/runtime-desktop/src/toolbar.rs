@@ -50,7 +50,7 @@ type ButtonFn = unsafe extern "C" fn(
    u8,
    *mut c_void,
 ) -> *mut u8;
-/// The Windows builder that omits the flag between selected and app.
+/// The builder from 2.0.101989, without the flag between selected and app.
 type ShortButtonFn = unsafe extern "C" fn(
    *mut u8,
    *const u8,

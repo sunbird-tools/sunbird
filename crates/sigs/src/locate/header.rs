@@ -1234,7 +1234,7 @@ fn styles_name(ix: &Index<'_>, func: usize) -> Option<NameStyle> {
 }
 
 /// `reg += style; arg1 = reg; call typography` at `at`: the style and the
-/// call's index.
+/// call's index. macOS x86-64 2.0.102170 adds in `arg1` itself.
 fn added_style(ix: &Index<'_>, steps: &[Step], at: usize) -> Option<(u32, usize)> {
    const PICK: usize = 12;
    let arg1 = ix.isa.arg(1)?;
@@ -1249,16 +1249,20 @@ fn added_style(ix: &Index<'_>, steps: &[Step], at: usize) -> Option<(u32, usize)
    let call = window
       .iter()
       .position(|step| matches!(step.op, Op::Call(_)))?;
-   window[..call]
-      .iter()
-      .any(|step| {
+   let passed = if reg == arg1 {
+      window[..call]
+         .iter()
+         .all(|step| step.writes & 1 << arg1 == 0)
+   } else {
+      window[..call].iter().any(|step| {
          step.op
             == Op::Move {
                dst: arg1,
                src: reg,
             }
       })
-      .then_some((style, at + 1 + call))
+   };
+   passed.then_some((style, at + 1 + call))
 }
 
 /// macOS x86-64 2.0.101557 outlines the add into `style(bold) = bold +
