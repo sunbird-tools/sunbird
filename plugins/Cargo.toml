@@ -87,6 +87,7 @@ members  = [
   "view-icons",
   "view-raw",
   "voice-indicator",
+  "youtube-adblock",
 ]
 resolver = "3"
 

@@ -43,6 +43,8 @@
 !crates/inject/testdata/
 !crates/inject/testdata/*.bin
 !crates/runtime/phoenix.d.ts
+!crates/runtime-mobile/src/bridge/youtube.js
+!crates/runtime-mobile/src/bridge/youtube.test.mjs
 !crates/ui-desktop/src/dashboard.html
 !crates/ui-desktop/src/tools.sunbird.Sunbird.png
 !crates/themes/src/mobile/*.in

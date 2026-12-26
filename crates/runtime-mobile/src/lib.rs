@@ -302,6 +302,10 @@ impl Platform for Mobile {
       match MobileTweak::try_from(tweak)? {
          MobileTweak::StreamCodecs(options) => phoenix_runtime::codecs::take(options),
          MobileTweak::NoHaptics => Ok(Holding::Tweak(bridge::disable_haptics(plugin.to_owned()))),
+         #[cfg(target_os = "android")]
+         MobileTweak::YouTubeAdblock => Ok(Holding::Tweak(bridge::youtube::HOLDS.take())),
+         #[cfg(target_os = "ios")]
+         MobileTweak::YouTubeAdblock => Err(UiRefusal::NotOnThisPlatform),
          MobileTweak::OpenUnloadedUsers => Ok(Holding::Tweak(patches::mentions::HOLDS.take())),
          MobileTweak::NoDeleteConfirm => Ok(Holding::Tweak(patches::delete_confirm::HOLDS.take())),
          #[cfg(target_arch = "aarch64")]
@@ -322,6 +326,8 @@ impl Platform for Mobile {
          Holding::Tweak(id)
             if patches::mentions::HOLDS.release(id)
                || patches::delete_confirm::HOLDS.release(id) => {},
+         #[cfg(target_os = "android")]
+         Holding::Tweak(id) if bridge::youtube::HOLDS.release(id) => {},
          Holding::Tweak(id) => bridge::enable_haptics(id),
          Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
          Holding::Hidden(id) => patches::hidden::unhide(id),

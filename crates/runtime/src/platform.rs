@@ -206,6 +206,7 @@ pub enum Tweak {
    /// The compositor draws the window's titlebar and frame.
    NativeTitlebar,
    NoHaptics,
+   YouTubeAdblock,
    SpotifyKeepPlayingInVoice,
    SpotifyKeepActivityWhenIdle,
    /// Discord offers Listen Along on a free Spotify account.
@@ -345,6 +346,7 @@ impl FromStr for Tweak {
          "super-reactions" => Self::SuperReactions,
          "native-titlebar" => Self::NativeTitlebar,
          "no-haptics" => Self::NoHaptics,
+         "youtube-adblock" => Self::YouTubeAdblock,
          "spotify-keep-playing-in-voice" => Self::SpotifyKeepPlayingInVoice,
          "spotify-keep-activity-when-idle" => Self::SpotifyKeepActivityWhenIdle,
          "spotify-free-listen-along" => Self::SpotifyFreeListenAlong,

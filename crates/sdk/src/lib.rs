@@ -167,6 +167,7 @@ names! {
       /// Every reaction you add is a super reaction. Desktop only.
       SuperReactions = "super-reactions",
       NoHaptics = "no-haptics",
+      YouTubeAdblock = "youtube-adblock",
       SpotifyKeepPlayingInVoice = "spotify-keep-playing-in-voice",
       SpotifyKeepActivityWhenIdle = "spotify-keep-activity-when-idle",
       /// Discord offers Listen Along on a free Spotify account, from its next

@@ -17,10 +17,11 @@ pub enum Method {
    KeyboardDismiss,
    HapticsPerform,
    UpdatesRestart,
+   WebFrameOpen,
 }
 
 impl Method {
-   pub const ALL: [Self; 12] = [
+   pub const ALL: [Self; 13] = [
       Self::NetworkingRequest,
       Self::LinkingOpenUrl,
       Self::SystemOverlayToast,
@@ -33,6 +34,7 @@ impl Method {
       Self::KeyboardDismiss,
       Self::HapticsPerform,
       Self::UpdatesRestart,
+      Self::WebFrameOpen,
    ];
 
    #[must_use]
@@ -50,6 +52,7 @@ impl Method {
          Self::KeyboardDismiss => "Keyboard.dismiss",
          Self::HapticsPerform => "Haptics.perform",
          Self::UpdatesRestart => "Updates.restart",
+         Self::WebFrameOpen => "WebFrame.open",
       }
    }
 
@@ -124,10 +127,12 @@ pub enum Field {
    WindowBackground,
    LightBarIcons,
    StatusBarLight,
+   FrameScript,
+   FrameScriptOrigins,
 }
 
 impl Field {
-   pub const ALL: [Self; 27] = [
+   pub const ALL: [Self; 29] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -155,6 +160,8 @@ impl Field {
       Self::WindowBackground,
       Self::LightBarIcons,
       Self::StatusBarLight,
+      Self::FrameScript,
+      Self::FrameScriptOrigins,
    ];
 
    #[must_use]
@@ -187,6 +194,8 @@ impl Field {
          Self::WindowBackground => "windowBackground",
          Self::LightBarIcons => "lightBarIcons",
          Self::StatusBarLight => "statusBarLight",
+         Self::FrameScript => "frameScript",
+         Self::FrameScriptOrigins => "frameScriptOrigins",
       }
    }
 }

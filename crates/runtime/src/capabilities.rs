@@ -73,6 +73,7 @@ impl PageControl {
 pub enum MobileTweak {
    StreamCodecs(Preferences),
    NoHaptics,
+   YouTubeAdblock,
    OpenUnloadedUsers,
    NoDeleteConfirm,
    FavoriteMedia,
@@ -85,6 +86,7 @@ impl TryFrom<Tweak> for MobileTweak {
       match tweak {
          Tweak::StreamCodecs(options) => Ok(Self::StreamCodecs(options)),
          Tweak::NoHaptics => Ok(Self::NoHaptics),
+         Tweak::YouTubeAdblock => Ok(Self::YouTubeAdblock),
          Tweak::OpenUnloadedUsers => Ok(Self::OpenUnloadedUsers),
          Tweak::NoDeleteConfirm => Ok(Self::NoDeleteConfirm),
          Tweak::FavoriteMedia => Ok(Self::FavoriteMedia),
@@ -146,7 +148,7 @@ impl Tweak {
          Self::MiddleClickAutoscroll | Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::NoHaptics => Err(UiRefusal::NotOnThisPlatform),
+         Self::NoHaptics | Self::YouTubeAdblock => Err(UiRefusal::NotOnThisPlatform),
          Self::QuickReactions(count) if !(1..=Self::MAX_QUICK_REACTIONS).contains(&count) => {
             Err(UiRefusal::Failed)
          },

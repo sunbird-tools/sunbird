@@ -1434,7 +1434,7 @@ impl Platform for Desktop {
          Tweak::StreamCodecs(options) => return phoenix_runtime::codecs::take(options),
          Tweak::SoundVolume(percent) => Hold::SoundVolume(percent),
          Tweak::IdleTimeout(minutes) => Hold::IdleTimeout(minutes),
-         Tweak::NoHaptics => return Err(UiRefusal::NotOnThisPlatform),
+         Tweak::NoHaptics | Tweak::YouTubeAdblock => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::NoF1 => Hold::NoF1,
       };
       holds::take(plugin, hold)

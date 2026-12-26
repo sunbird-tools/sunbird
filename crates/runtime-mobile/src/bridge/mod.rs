@@ -11,6 +11,7 @@
 
 #[cfg(target_os = "ios")] pub mod ios;
 #[cfg(target_os = "android")] pub mod jni;
+#[cfg(target_os = "android")] pub mod youtube;
 use std::{
    panic::{
       AssertUnwindSafe,
@@ -169,6 +170,10 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
             Action::Replace(rewritten)
          },
       };
+   }
+   #[cfg(target_os = "android")]
+   if youtube::wants(head) {
+      return youtube::filter(&frame()).map_or(Action::Pass, Action::Replace);
    }
    if discord::wants(head) {
       discord::intercept_call(&frame())
