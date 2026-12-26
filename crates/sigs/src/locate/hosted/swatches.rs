@@ -10,7 +10,6 @@ use crate::{
    index::{
       Func,
       Index,
-      Isa,
       Op,
       Reg,
       Value,
@@ -80,7 +79,7 @@ pub fn color_swatches(ix: &Index<'_>) -> Found<Option<ColorSwatches>> {
    let (into_any, size) = crate::locate::fields::into_any(ix, "color::ColorSwatches")?;
    let inner = extent(ix, new, 8)?;
    let shared_id = inner != size;
-   if shared_id && (inner > size || !matches!(ix.isa, Isa::X86_64 { win64: true })) {
+   if inner > size {
       return Err("ColorSwatches constructor and element sizes differ".to_owned());
    }
    let (picker, ..) = anchored_calls(ix, b"clips-editor-custom-color-picker")?;
