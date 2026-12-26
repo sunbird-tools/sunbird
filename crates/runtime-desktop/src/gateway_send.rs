@@ -591,6 +591,9 @@ pub fn install_voice(image: &Image<'static>, ix: &LazyIndex<'_>) {
       )
    };
    let (host_alloc, _) = host_allocator();
+   if host_alloc.is_none() {
+      log::warn!("voice gateway send: no host allocator, frames can't be replaced");
+   }
    let _ = VOICE.set(VoiceInstalled {
       send_poll,
       bytes_from_vec,
