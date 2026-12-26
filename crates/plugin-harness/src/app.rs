@@ -73,7 +73,8 @@ use crate::{
 /// How long a picker with an answer waiting may take to show.
 const PICKER: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
-/// How long a picker's answer takes to get back to the plugin.
+/// How long a picker's answer takes to get back to the plugin, or an event
+/// delivered during a request to reach it.
 const ANSWER: Duration = Duration::from_millis(100);
 
 /// Names the client a child process runs a scenario as.
@@ -803,6 +804,8 @@ pub struct Draft {
    #[serde(skip_serializing_if = "Option::is_none")]
    allowed_mentions:  Option<Mentions>,
    attachments:       Vec<Upload>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   nonce:             Option<String>,
 }
 
 impl Draft {
@@ -814,6 +817,7 @@ impl Draft {
          message_reference: None,
          allowed_mentions:  None,
          attachments:       Vec::new(),
+         nonce:             None,
       }
    }
 
@@ -835,11 +839,22 @@ impl Draft {
       });
       self
    }
+
+   /// With the snowflake the client makes up for it, which the message
+   /// carries when it comes back.
+   #[must_use]
+   pub fn nonce(mut self, nonce: u64) -> Self {
+      self.nonce = Some(nonce.to_string());
+      self
+   }
 }
 
 /// A message as Discord took it from the gateway, after the plugin saw it.
 #[derive(Deserialize)]
 pub struct Received {
+   /// Text from Discord, and a number from some plugins.
+   #[serde(default)]
+   id:                serde_json::Value,
    #[serde(default)]
    content:           String,
    #[serde(default)]
@@ -904,6 +919,16 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// Its id, 0 when it came without one.
+   #[must_use]
+   pub fn id(&self) -> u64 {
+      self
+         .id
+         .as_u64()
+         .or_else(|| self.id.as_str()?.parse().ok())
+         .unwrap_or_default()
+   }
+
    /// The display name its author shows under, where they set one.
    #[must_use]
    pub fn author_name(&self) -> Option<&str> {
@@ -1336,6 +1361,12 @@ impl App {
       ACCOUNT
    }
 
+   /// The signed-in account, as the person a menu opens on.
+   #[must_use]
+   pub const fn me_as_user(&self) -> User {
+      User(ACCOUNT)
+   }
+
    /// Answers the plugin's `request` to Discord with `status` from here on.
    /// Without an answer a request fails as it does offline.
    pub fn reply(&self, request: Api, status: u16) {
@@ -1640,21 +1671,36 @@ impl App {
    pub fn post(&self, mut draft: Draft) -> Option<Posted> {
       draft.content = self.send(&draft.content)?;
       let body = serde_json::to_vec(&draft).expect("a draft is JSON");
-      let body = self.outgoing("messages", body)?;
+      let body = self.outgoing("POST", "messages", body)?;
       Some(serde_json::from_slice(&body).expect("the plugin leaves a message"))
    }
 
-   /// The body of the client's own `POST` to `endpoint` of the open channel
-   /// as the plugin left it, or `None` when the plugin kept it from Discord.
-   fn outgoing(&self, endpoint: &str, body: Vec<u8>) -> Option<Vec<u8>> {
-      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
-      let url = format!("https://discord.com/api/v9/channels/{channel}/{endpoint}");
-      self.observed(&url, body)
+   /// Edits `message` of the open channel to `draft` the way the client does,
+   /// the request past the plugin's request hook. `None` when the plugin
+   /// drops it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a body that is no message.
+   #[must_use]
+   pub fn patch(&self, message: u64, draft: &Draft) -> Option<Posted> {
+      let body = serde_json::to_vec(draft).expect("a draft is JSON");
+      let body = self.outgoing("PATCH", &format!("messages/{message}"), body)?;
+      Some(serde_json::from_slice(&body).expect("the plugin leaves a message"))
    }
 
-   fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+   /// The body of the client's own `method` request to `endpoint` of the open
+   /// channel as the plugin left it, or `None` when the plugin kept it from
+   /// Discord.
+   fn outgoing(&self, method: &str, endpoint: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
+      let url = format!("https://discord.com/api/v9/channels/{channel}/{endpoint}");
+      self.observed(method, &url, body)
+   }
+
+   fn observed(&self, method: &str, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
       // Desktop holds a request a plugin asks to, until the plugin lets go.
-      let action = match discord::observe_request("POST", url, &[], &body) {
+      let action = match discord::observe_request(method, url, &[], &body) {
          discord::Observed::Now(action) => action,
          discord::Observed::Later(later) => {
             // Longer than the runtime keeps a held request, which then goes
@@ -1716,9 +1762,17 @@ impl App {
    #[must_use]
    pub fn reports(&self, report: Routine) -> bool {
       let sent = match report {
-         Routine::Typing => self.outgoing("typing", Vec::new()),
-         Routine::Analytics => self.observed("https://discord.com/api/v9/science", b"{}".to_vec()),
-         Routine::Metrics => self.observed("https://discord.com/api/v9/metrics/v2", b"{}".to_vec()),
+         Routine::Typing => self.outgoing("POST", "typing", Vec::new()),
+         Routine::Analytics => {
+            self.observed("POST", "https://discord.com/api/v9/science", b"{}".to_vec())
+         },
+         Routine::Metrics => {
+            self.observed(
+               "POST",
+               "https://discord.com/api/v9/metrics/v2",
+               b"{}".to_vec(),
+            )
+         },
       };
       sent.is_some()
    }
@@ -1748,7 +1802,7 @@ impl App {
       };
       let body = serde_json::to_vec(&uploads).expect("an upload is JSON");
       let body = self
-         .outgoing("attachments", body)
+         .outgoing("POST", "attachments", body)
          .expect("the upload is sent");
       serde_json::from_slice::<Uploads>(&body)
          .expect("the plugin leaves a file list")
@@ -2320,6 +2374,16 @@ impl App {
       );
    }
 
+   /// Delivers gateway event `event` with `message` during the plugin's next
+   /// web request, and gives the plugin time to take it before the answer.
+   pub fn gateway_on_fetch(&self, event: Event, message: &Message) {
+      let deliver = self.session.delivery(frame(event, &message.json()));
+      RECORDER.on_fetch(Box::new(move || {
+         deliver();
+         thread::sleep(ANSWER);
+      }));
+   }
+
    /// Delivers `change` from the gateway.
    ///
    /// # Panics
@@ -2456,32 +2520,57 @@ impl App {
    /// which here is someone typing.
    #[must_use]
    pub fn edited(&self) -> Option<Received> {
+      self.edits().into_iter().next()
+   }
+
+   /// Every change [`Self::edited`] would find, in the order Discord takes
+   /// them.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a change that is no message.
+   #[must_use]
+   pub fn edits(&self) -> Vec<Received> {
+      self
+         .changes_taken()
+         .iter()
+         .map(|change| serde_json::from_str(change).expect("the plugin leaves a message"))
+         .collect()
+   }
+
+   /// What the change [`Self::edited`] returns names of the message, sorted.
+   /// Discord keeps the rest of the message as it holds it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a change that is no JSON object.
+   #[must_use]
+   pub fn edited_keys(&self) -> Option<Vec<String>> {
+      let change = self.changes_taken().into_iter().next()?;
+      let change = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&change)
+         .expect("the plugin leaves a message");
+      let mut keys = change.keys().cloned().collect::<Vec<_>>();
+      keys.sort();
+      Some(keys)
+   }
+
+   /// What Discord takes ahead of someone typing.
+   fn changes_taken(&self) -> Vec<String> {
       while self.session.taken().is_some() {}
       self.change(Change::Typing {
          user:    ACCOUNT + 1,
          channel: 1,
       });
-      let first = self.session.taken()?;
-      self.session.taken()?;
-      Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
+      let mut taken = std::iter::from_fn(|| self.session.taken()).collect::<Vec<_>>();
+      taken.pop();
+      taken
    }
 
    /// The message the plugin added on this device only, `None` when it added
    /// none. Discord takes it like a change [`Self::edited`] reads.
    #[must_use]
    pub fn added(&self) -> Option<Received> {
-      while self.session.taken().is_some() {}
-      self.change(Change::Typing {
-         user:    ACCOUNT + 1,
-         channel: 1,
-      });
-      let mut last = self.session.taken()?;
-      let mut message = None;
-      while let Some(next) = self.session.taken() {
-         message = Some(last);
-         last = next;
-      }
-      serde_json::from_str(&message?).ok()
+      serde_json::from_str(&self.changes_taken().pop()?).ok()
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,
@@ -2842,6 +2931,61 @@ impl Page<'_> {
       self.app.settle();
    }
 
+   /// How many select dropdowns it has.
+   #[must_use]
+   pub fn selects(&self) -> usize {
+      self
+         .nodes()
+         .into_iter()
+         .filter(|node| matches!(node.kind, PageKind::Select { .. }))
+         .count()
+   }
+
+   /// Picks `value` in its radio group.
+   ///
+   /// # Panics
+   ///
+   /// When it has no radio group with `value`, or the plugin is still running
+   /// ten seconds later.
+   pub fn choose(&self, value: &str) {
+      let key = self
+         .nodes()
+         .into_iter()
+         .find_map(|node| match &node.kind {
+            PageKind::Radio { entries, .. } if entries.iter().any(|entry| entry.value == value) => {
+               Some(node.key)
+            },
+            _ => None,
+         })
+         .expect("a radio group has the value");
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Typed(key, value.to_owned()));
+      self.app.settle();
+   }
+
+   /// Flips its toggle `toggle`, counted from 0 from the top, from how it
+   /// shows by now, and returns whether it is on then.
+   ///
+   /// # Panics
+   ///
+   /// When the page is closed or has no such toggle, or the plugin is still
+   /// running ten seconds later.
+   pub fn flip(&self, toggle: usize) -> bool {
+      let shown = self.app.page();
+      assert_eq!(shown.id, self.id, "the page is open");
+      let (key, on) = shown
+         .nodes()
+         .into_iter()
+         .filter_map(|node| match node.kind {
+            PageKind::Toggle { on, .. } => Some((node.key, !on)),
+            _ => None,
+         })
+         .nth(toggle)
+         .expect("the page has the toggle");
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Toggled(key, on));
+      self.app.settle();
+      on
+   }
+
    /// Presses its button `button`, counted from 0 as [`Page::buttons`]
    /// lists them.
    ///
@@ -2904,6 +3048,24 @@ impl Setting<'_> {
       self.choose(Chosen::Switch(on));
    }
 
+   /// Flips its switch while the plugin next looks a channel up in Discord's
+   /// cache.
+   pub fn switch_on_lookup(&self, on: bool) {
+      let (name, key) = (self.app.session.name().to_owned(), self.key);
+      RECORDER.on_lookup(Box::new(move || {
+         phoenix_runtime::set_setting(&name, key, Chosen::Switch(on));
+      }));
+   }
+
+   /// Flips its switch during the plugin's next web request, before the
+   /// answer.
+   pub fn switch_on_fetch(&self, on: bool) {
+      let (name, key) = (self.app.session.name().to_owned(), self.key);
+      RECORDER.on_fetch(Box::new(move || {
+         phoenix_runtime::set_setting(&name, key, Chosen::Switch(on));
+      }));
+   }
+
    /// Presses a button setting.
    ///
    /// # Panics
@@ -2926,6 +3088,21 @@ impl Setting<'_> {
    #[must_use]
    pub fn title(&self) -> String {
       self.shown().title
+   }
+
+   /// The text it holds.
+   #[must_use]
+   pub fn typed(&self) -> String {
+      match self.shown().control {
+         phoenix_runtime::Control::Text(text) => text,
+         _ => panic!("{} holds no text", self.key),
+      }
+   }
+
+   /// Whether its switch shows as on.
+   #[must_use]
+   pub fn is_on(&self) -> bool {
+      matches!(self.shown().control, phoenix_runtime::Control::Switch(true))
    }
 
    #[must_use]

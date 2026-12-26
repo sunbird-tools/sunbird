@@ -494,7 +494,8 @@ fn expire_pending() {
 /// A request whose `onRequest` promises are still pending.
 pub struct Later {
    verdict: Arc<Verdict>,
-   /// The wasm hooks, which run on what the JS hooks leave.
+   /// The wasm hooks, which run on what the JS hooks leave, or the ones after
+   /// the hook that held the request.
    wasm:    Vec<u64>,
    method:  String,
    path:    String,
@@ -857,37 +858,23 @@ fn hooked(method: &str, path: &str, body: &[u8], wait: Option<Duration>) -> Obse
       return match crate::wasm::imports::intercept_request_holding(&wasm, method, path, body, true)
       {
          crate::wasm::imports::Intercepted::Now(action) => Observed::Now(action),
-         crate::wasm::imports::Intercepted::Held(held) => {
+         crate::wasm::imports::Intercepted::Held(verdict, wasm) => {
+            let later = Later {
+               verdict,
+               wasm,
+               method: method.to_owned(),
+               path: path.to_owned(),
+               body: body.to_vec(),
+            };
             if let Some(wait) = wait {
-               return Observed::Now(awaited(
-                  Later {
-                     verdict: held,
-                     wasm:    Vec::new(),
-                     method:  method.to_owned(),
-                     path:    path.to_owned(),
-                     body:    body.to_vec(),
-                  },
-                  wait,
-               ));
+               return Observed::Now(awaited(later, wait));
             }
-            if !held.expire_later() {
+            if !later.verdict.expire_later() {
                // Nothing can end the hold at its deadline, so it ends now.
                // A release that already came is what it goes with.
-               let mut slot = held.lock();
-               slot.abandoned = true;
-               let settled = slot.action.take();
-               let unheld = settled.or_else(|| slot.expired.take());
-               drop(slot);
-               crate::wasm::imports::forget_ended();
-               return Observed::Now(unheld.unwrap_or(RequestAction::Pass));
+               return Observed::Now(later.ended());
             }
-            Observed::Later(Later {
-               verdict: held,
-               wasm:    Vec::new(),
-               method:  method.to_owned(),
-               path:    path.to_owned(),
-               body:    body.to_vec(),
-            })
+            Observed::Later(later)
          },
       };
    } else if let Some(engine) = crate::engine() {

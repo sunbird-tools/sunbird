@@ -444,7 +444,9 @@ impl Discord {
       }
       for (id, server) in &self.servers {
          rows.push(Row::new(Table::Guilds, cache::key(*id), &cache::Guild {
-            properties:   cache::Properties {},
+            properties:   cache::Properties {
+               name: format!("server{id}"),
+            },
             member_count: u32::try_from(server.members.len()).unwrap_or(u32::MAX),
             joined_at_ms: 0,
          })?);
@@ -477,6 +479,7 @@ impl Discord {
          };
          rows.push(Row::new(Table::Channels, key, &cache::Channel {
             id:              id.to_string(),
+            name:            server.map(|_| format!("channel{id}")),
             guild_id:        server.map(|server| server.to_string()),
             nsfw:            false,
             kind:            if channel.kind != 0 {

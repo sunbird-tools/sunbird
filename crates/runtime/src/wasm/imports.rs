@@ -6,7 +6,10 @@
 //! store dropped after a trap or an unload leaves nothing behind.
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      VecDeque,
+   },
    path::{
       Path,
       PathBuf,
@@ -1881,10 +1884,10 @@ enum Hold {
 const MAX_HELD: usize = 64;
 
 /// What the wasm request hooks made of a request: an action now, or a hold
-/// until the plugin releases it.
+/// until the plugin releases it, with the hooks still to ask then.
 pub enum Intercepted {
    Now(RequestAction),
-   Held(Arc<crate::discord::Verdict>),
+   Held(Arc<crate::discord::Verdict>, Vec<u64>),
 }
 
 /// The plugin whose store `accessor` reaches.
@@ -2194,13 +2197,13 @@ fn adds_foreign(plugin: &Shared, before: &[u8], after: &str) -> bool {
 pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8]) -> RequestAction {
    match intercept_request_holding(matched, method, path, body, false) {
       Intercepted::Now(action) => action,
-      Intercepted::Held(_) => RequestAction::Pass,
+      Intercepted::Held(..) => RequestAction::Pass,
    }
 }
 
 /// [`intercept_request`], letting a plugin hold the request back when
-/// `can_hold`, which only a caller that can wait on the verdict passes. A held
-/// request skips the hooks after the one holding it.
+/// `can_hold`, which only a caller that can wait on the verdict passes, and
+/// that asks the hooks after the one holding it once it is let go of.
 #[must_use]
 pub fn intercept_request_holding(
    matched: &[u64],
@@ -2216,16 +2219,16 @@ pub fn intercept_request_holding(
    let Some(method_enum) = method_of(method) else {
       return Intercepted::Now(RequestAction::Pass);
    };
-   let watches = lock(&WATCHES)
+   let mut watches = lock(&WATCHES)
       .iter()
       .filter(|watch| {
          matched.contains(&watch.id) && watch.writes && endpoint::is(&watch.endpoint, path)
       })
-      .map(|watch| (watch.session.clone(), watch.tag))
-      .collect::<Vec<_>>();
+      .map(|watch| (watch.id, watch.session.clone(), watch.tag))
+      .collect::<VecDeque<_>>();
    let mut current = body.to_vec();
    let mut changed = false;
-   for (session, tag) in watches {
+   while let Some((_, session, tag)) = watches.pop_front() {
       let Some(session) = session.upgrade() else {
          continue;
       };
@@ -2266,26 +2269,13 @@ pub fn intercept_request_holding(
       });
       lease.end();
       let verdict = match verdict {
-         Some((_, Hold::Kept(verdict))) => return Intercepted::Held(verdict),
-         // Let go of as a later release would: the hooks after this one are
-         // not asked, and without a body it goes as the earlier ones left it.
-         Some((_, Hold::Released(body))) => {
-            let body = body.filter(|text| {
-               let foreign = adds_foreign(&session.shared, &current, text);
-               if foreign {
-                  log::warn!(
-                     "[{}] released a request adding a foreign host, sent as it was",
-                     session.shared.name
-                  );
-               }
-               !foreign
-            });
-            return Intercepted::Now(match body {
-               Some(text) => RequestAction::Replace(text.into_bytes()),
-               None if changed => RequestAction::Replace(current),
-               None => RequestAction::Pass,
-            });
+         Some((_, Hold::Kept(verdict))) => {
+            return Intercepted::Held(verdict, watches.into_iter().map(|(id, ..)| id).collect());
          },
+         // Let go of as a later release would: without a body it goes on as
+         // the earlier hooks left it.
+         Some((_, Hold::Released(None))) => continue,
+         Some((_, Hold::Released(Some(text)))) => Some(RequestVerdict::Replace(text)),
          Some((verdict, Hold::None)) => Some(verdict),
          None => None,
       };
