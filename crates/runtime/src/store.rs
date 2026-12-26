@@ -119,6 +119,12 @@ pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
    cache_of(files, front_account(files).as_deref())
 }
 
+/// The cache of `user`'s account, or while it has none yet, of the account
+/// written to last.
+pub fn database_of(files: &Path, user: u64) -> Result<PathBuf, StoreError> {
+   cache_of(files, Some(&user.to_string()))
+}
+
 /// The cache of every account Phoenix keeps one for, signed in or not. No
 /// store directory has none; one that can't be read is an error, so a caller
 /// never takes an unread cache for an empty one.

@@ -167,8 +167,8 @@ pub fn asker(method: &str, url: &str) -> Option<Asker> {
       return None;
    }
    let account = account::current_user()?;
-   let database =
-      phoenix_runtime::state().and_then(|state| store::database(&state.files_dir()).ok());
+   let database = phoenix_runtime::state()
+      .and_then(|state| store::database_of(&state.files_dir(), account).ok());
    Some(Asker { account, database })
 }
 

@@ -99,6 +99,10 @@ impl Patches {
          let raw = frame[item.offset..item.offset + item.len].to_vec();
          if let Some(at) = self.resent.iter().position(|sent| *sent == raw) {
             self.resent.swap_remove(at);
+            // One held for a plugin that let it go reaches Discord now.
+            if let DispatchEvent::View { node, event, .. } = &item.event {
+               self.note_account_press(*node, *event);
+            }
             frames.push(raw);
             continue;
          }
@@ -125,7 +129,13 @@ impl Patches {
             self.delete_pressed(*node);
             self.press_before_menu(*node);
          }
-         changed |= self.take_view(*node, *event, payload, raw, &mut frames);
+         let taken = self.take_view(*node, *event, payload, raw, &mut frames);
+         if !taken {
+            // A press a plugin took never reaches Discord, which stays on its
+            // account.
+            self.note_account_press(*node, *event);
+         }
+         changed |= taken;
       }
       if !changed {
          return Action::Pass;
@@ -134,6 +144,19 @@ impl Patches {
          0 => Action::Drop,
          1 => Action::Replace(frames.remove(0)),
          _ => Action::Replace(encode_batch(&frames)),
+      }
+   }
+
+   /// Notes the account a press in the account sheet's list brings to the
+   /// front.
+   fn note_account_press(&self, node: i32, event: Key) {
+      if event == Prop::PRESS.key()
+         && let Some(user) = self
+            .mirror
+            .accessibility_id(node)
+            .and_then(aids::account_row)
+      {
+         crate::front::is(user);
       }
    }
 

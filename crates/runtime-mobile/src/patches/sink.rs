@@ -251,6 +251,7 @@ impl Patches {
             ROOT_ID.store(found, Ordering::Release);
             self.note_root_ready();
          }
+         self.note_front_account(&ops);
          let renamed;
          (extra_deletes, renamed) = self.forget(&deleted, renaming, &created, &mut touched);
          self.track_texts(&ops, &created, &deleted);
@@ -398,6 +399,27 @@ impl Patches {
       }
       if self.suggestions.scroll.is_some() {
          self.learn_suggestion_row(created);
+      }
+   }
+
+   /// Reads the account in front off the account sheet, whose list of
+   /// accounts checks it, from every op that makes or updates such a row.
+   fn note_front_account(&self, ops: &[Op]) {
+      for op in ops {
+         let (Op::Create { id, props, .. } | Op::Update { id, props }) = op else {
+            continue;
+         };
+         if let Some(user) = self
+            .mirror
+            .accessibility_id(*id)
+            .and_then(aids::account_row)
+            && matches!(
+               get_prop(props, prop!("accessibilityChecked")),
+               Some(Value::Bool(true))
+            )
+         {
+            crate::front::is(user);
+         }
       }
    }
 

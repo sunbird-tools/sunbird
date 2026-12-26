@@ -68,6 +68,7 @@ mod no_reply_mention;
 mod no_telemetry;
 mod notification_volume;
 mod pin_dms;
+mod platform_spoofer;
 mod preview_message;
 mod questify;
 mod quick_delete;

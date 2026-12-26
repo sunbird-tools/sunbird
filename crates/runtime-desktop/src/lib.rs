@@ -525,6 +525,9 @@ pub(crate) fn sret_wrap(addr: usize) -> Result<usize, &'static str> {
 /// The target and its swapped gateway registry, once [`prepare`] hooked them.
 static PREPARED: Mutex<Option<(Image<'static>, &'static GatewayRegistry)>> = Mutex::new(None);
 
+/// Where the platform each sign-in presented is remembered, under the home.
+const PLATFORM_SIGN_INS: &str = "platform-sign-ins.json";
+
 /// Hooks Discord from an APC queued by `DllMain` on Windows (outside the
 /// loader lock, since indexing joins threads) or the constructor on Linux and
 /// macOS, before its own code runs.
@@ -543,6 +546,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 
    phoenix_runtime::set_platform(&Desktop);
    icon_packs::load(home);
+   // Before any hook: the first request must know what its token signed in
+   // as.
+   phoenix_runtime::spoof::remember_in(home.join(PLATFORM_SIGN_INS));
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
@@ -800,6 +806,7 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    safe_mode::begin(&home);
+   phoenix_runtime::spoof::remember_in(home.join(PLATFORM_SIGN_INS));
    mana_theme::load_persisted(&home);
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));

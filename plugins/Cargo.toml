@@ -62,6 +62,7 @@ members  = [
   "no-reply-mention",
   "notification-volume",
   "pin-dms",
+  "platform-spoofer",
   "preview-message",
   "questify",
   "quick-delete",

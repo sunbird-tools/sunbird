@@ -28,6 +28,9 @@ pub const EXPRESSION_SEARCH: &str = "expression.search";
 /// The expression sheet's GIFs tab, the second of Emoji, GIFs and Stickers.
 pub const GIF_TAB: &str = "xp-tabs-control:segment:1";
 pub const MESSAGE_ROW_PREFIX: &str = "message.actions.";
+/// A row in the account sheet's list of signed-in accounts,
+/// `switch-account-<user id>`: a radio, checked for the account in front.
+pub const ACCOUNT_ROW_PREFIX: &str = "switch-account-";
 /// The first and the last status of the account sheet, where you set your
 /// status: one radio each, in one group.
 pub const STATUS_ONLINE: &str = "Online";
@@ -76,4 +79,9 @@ pub const SERVER_ROW_PREFIX: &str = "navigation.server:";
 pub fn snowflake<'a>(aid: &'a str, prefix: &str) -> Option<&'a str> {
    let id = aid.strip_prefix(prefix)?;
    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
+}
+
+/// The user whose row in the account sheet's list `aid` names.
+pub fn account_row(aid: &str) -> Option<u64> {
+   snowflake(aid, ACCOUNT_ROW_PREFIX)?.parse().ok()
 }
