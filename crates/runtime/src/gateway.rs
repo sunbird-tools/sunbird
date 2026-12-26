@@ -189,6 +189,8 @@ struct Queued {
    id:       u64,
    event:    EventId,
    data:     String,
+   /// Whether it came from [`replace`].
+   whole:    bool,
    at:       Instant,
    /// The stores it already ran on.
    done:     Vec<usize>,
@@ -201,7 +203,52 @@ struct Queued {
 struct Delivery {
    event:   EventId,
    data:    String,
+   whole:   bool,
    watcher: Option<Arc<Mutex<Watcher>>>,
+}
+
+/// How far a message from [`replace`] got in the handler this thread runs.
+enum Replacing {
+   /// Phoenix still has to parse it.
+   Asked,
+   /// Phoenix's parse gave the whole message. It may borrow from the text it
+   /// read, which stays until the handler returns.
+   Parsed { _text: String },
+}
+
+thread_local! {
+   #[allow(
+      clippy::missing_const_for_thread_local,
+      reason = "fires on Android only, where the initializer is already const"
+   )]
+   static REPLACING: Cell<Option<Replacing>> = const { Cell::new(None) };
+}
+
+/// Cleared once Phoenix took a message from [`replace`] with its parse never
+/// giving it whole, which only a build the platform's hook doesn't fit does.
+static REPLACES: AtomicBool = AtomicBool::new(true);
+
+/// Whether [`replace`] works on this client, as far as it is known.
+#[must_use]
+pub fn replaces() -> bool {
+   REPLACES.load(Ordering::Acquire)
+      && crate::platform().is_some_and(crate::Platform::replaces_messages)
+}
+
+/// Whether the message update Phoenix is about to parse on this thread came
+/// from [`replace`], for the platform's hook on that parse.
+#[must_use]
+pub fn replacing() -> bool {
+   let state = REPLACING.take();
+   let asked = matches!(state, Some(Replacing::Asked));
+   REPLACING.set(state);
+   asked
+}
+
+/// Tells that Phoenix's parse gave the whole message of `text`, so its handler
+/// puts it in place of the one it holds.
+pub fn replaced(text: String) {
+   REPLACING.set(Some(Replacing::Parsed { _text: text }));
 }
 
 /// A store without the channel may reject an update before the right one
@@ -233,6 +280,7 @@ impl Queued {
       Delivery {
          event:   self.event,
          data:    self.data.clone(),
+         whole:   self.whole,
          watcher: self.watcher.clone(),
       }
    }
@@ -253,6 +301,20 @@ impl Queued {
 }
 
 impl Delivery {
+   /// Runs Phoenix's handler on it through `call`, and tells whether it took
+   /// it. A message from [`replace`] is only taken whole: its other fields
+   /// alone would leave the message half changed.
+   fn run(&self, ok: usize, call: impl FnOnce() -> HandlerResult) -> (HandlerResult, bool) {
+      REPLACING.set(self.whole.then_some(Replacing::Asked));
+      let result = call();
+      let parsed = matches!(REPLACING.take(), Some(Replacing::Parsed { .. }));
+      let ran = result.is(ok);
+      if ran && self.whole && !parsed && REPLACES.swap(false, Ordering::AcqRel) {
+         log::warn!("Phoenix parsed no whole message to replace one with, so none can be");
+      }
+      (result, ran && (parsed || !self.whole))
+   }
+
    fn finish(self, taken: bool) {
       let Some(watcher) = self.watcher else {
          return;
@@ -721,15 +783,27 @@ pub fn enqueue(event: EventId, data: String) {
 }
 
 pub(crate) fn enqueue_for(event: EventId, data: String, target: Option<Destination>) {
-   queue(event, data, target, None);
+   queue(event, data, false, target, None);
 }
 
 /// [`enqueue`], answered as soon as any store takes it, or after the
 /// queue deadline once all running handlers have answered.
 pub fn apply(event: EventId, data: String) -> (u64, oneshot::Receiver<Applied>) {
    let (tx, rx) = oneshot::channel();
-   let id = queue(event, data, None, Some(tx));
+   let id = queue(event, data, false, None, Some(tx));
    (id, rx)
+}
+
+/// [`apply`] for `message`, a whole one, in place of the one Phoenix holds.
+///
+/// The message update alone leaves all it has no way to change of a message
+/// never edited, like its stickers. `None` where this client can't.
+#[must_use]
+pub fn replace(message: String) -> Option<(u64, oneshot::Receiver<Applied>)> {
+   let event = replaces().then(|| event("MESSAGE_UPDATE"))??;
+   let (tx, rx) = oneshot::channel();
+   let id = queue(event, message, true, None, Some(tx));
+   Some((id, rx))
 }
 
 /// Stop offering an event to new stores. Returns true if it never ran.
@@ -751,6 +825,7 @@ pub fn give_up(id: u64) -> bool {
 fn queue(
    event: EventId,
    data: String,
+   whole: bool,
    target: Option<Destination>,
    watcher: Option<oneshot::Sender<Applied>>,
 ) -> u64 {
@@ -769,6 +844,7 @@ fn queue(
       id,
       event,
       data,
+      whole,
       at,
       done: Vec::new(),
       mirrored: Vec::new(),
@@ -921,7 +997,9 @@ fn flush(
       // SAFETY: `store` and `ctx` are the arguments of the handler call this
       // runs inside, and the event borrows strings that outlive the call.
       let original = gateway.original(event);
-      let taken = unsafe { original(store, &raw const synthetic, ctx) }.is(gateway.ok);
+      let (_, taken) = delivery.run(gateway.ok, || unsafe {
+         original(store, &raw const synthetic, ctx)
+      });
       delivery.finish(taken);
       if !taken {
          log::warn!("Phoenix rejected a queued {name}");
@@ -1136,8 +1214,8 @@ unsafe fn run_detour(
    };
    match arrival {
       Arrival::Queued(delivery, scoped) => {
-         let result = replace(&delivery.data, scoped);
-         delivery.finish(result.is(gateway.ok));
+         let (result, taken) = delivery.run(gateway.ok, || replace(&delivery.data, scoped));
+         delivery.finish(taken);
          return result;
       },
       Arrival::Spent => {
@@ -1281,11 +1359,46 @@ mod tests {
          id,
          event,
          data: data.to_owned(),
+         whole: false,
          at,
          done: Vec::new(),
          mirrored: Vec::new(),
          watcher: None,
       }
+   }
+
+   #[test]
+   fn a_message_to_replace_one_with_is_only_taken_whole() {
+      const OK: usize = 7;
+      let (event, _) = event_ids();
+      let run = |whole, result, parse: fn()| {
+         let delivery = Delivery {
+            event,
+            data: "{}".to_owned(),
+            whole,
+            watcher: None,
+         };
+         let (_, taken) = delivery.run(OK, || {
+            assert_eq!(replacing(), whole);
+            parse();
+            HandlerResult::ok(result)
+         });
+         assert!(!replacing(), "it is asked for one delivery alone");
+         taken
+      };
+      let whole = || {
+         replaced("{}".to_owned());
+         assert!(!replacing(), "the handler parses it once");
+      };
+
+      assert!(run(false, OK, || {}));
+      assert!(run(true, OK, whole));
+      assert!(!run(true, OK + 1, whole));
+      // One Phoenix refuses says nothing of its parse.
+      assert!(!run(true, OK + 1, || {}));
+      assert!(REPLACES.load(Ordering::Acquire));
+      assert!(!run(true, OK, || {}));
+      assert!(!REPLACES.swap(true, Ordering::AcqRel));
    }
 
    #[test]

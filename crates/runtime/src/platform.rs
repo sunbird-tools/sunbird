@@ -1814,6 +1814,12 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Whether the client's parse of a message update is hooked to see to what
+   /// [`crate::gateway::replacing`] asks.
+   fn replaces_messages(&self) -> bool {
+      false
+   }
+
    /// Message `id` as JSON, as the client fetched it, for messages its cache
    /// does not store. Asked once the cache has none.
    fn fetched_message(&self, _id: u64) -> Option<Arc<str>> {

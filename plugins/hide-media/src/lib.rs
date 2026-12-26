@@ -11,6 +11,11 @@ use std::{
       HashSet,
       VecDeque,
    },
+   hash::{
+      BuildHasher,
+      BuildHasherDefault,
+      DefaultHasher,
+   },
 };
 
 use exports::sunbird::plugin::rewrite_handler::Verdict;
@@ -51,7 +56,9 @@ use sunbird::plugin::{
    rewrite::{
       ApplyError,
       apply,
+      can_replace,
       intercept,
+      replace,
    },
    storage,
    stores::{
@@ -70,6 +77,8 @@ use sunbird::plugin::{
       ClickSpot,
       clicked_on,
       Decorator,
+      Glyph,
+      GlyphArt,
       MediaAction,
       MessageAction,
       Mounted,
@@ -114,7 +123,8 @@ struct Options {
    #[setting(
       key = "stickers",
       title = "Stickers",
-      description = "Hide stickers",
+      description = "Hide stickers. Phones leave them, since one taken off there could not be \
+                     shown again",
       default = true
    )]
    stickers:    bool,
@@ -138,6 +148,8 @@ struct Options {
 
 const SHOW: u32 = 1;
 const HIDE: u32 = 2;
+/// A framed picture, ahead of the note in place of hidden media.
+const PICTURE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M5 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V6a3 3 0 0 0-3-3zM8 6.5a2 2 0 1 1 0 4a2 2 0 1 1 0-4zM4.5 18l4.5-5.5l3 3L16 10l3.5 8z"/></svg>"#;
 /// The Hide media button on the media itself.
 const MEDIA: u32 = 8;
 /// `deferred` tag: show the media of a clicked message.
@@ -154,6 +166,9 @@ const SAVE: u32 = 7;
 // later and is never drawn keeps its media until the next start; a flush
 // notice from the runtime would replace this.
 const CACHE_FLUSH_MS: u32 = 3_500;
+/// How long, and how often, a request waits for Discord to sign in.
+const SESSION_WAIT_MS: u32 = 500;
+const SESSION_WAITS: u32 = 20;
 /// Media kept to put back without asking Discord again.
 const MAX_SAVED: usize = 512;
 /// Messages remembered at most. Past it new media stay visible until [`trim`]
@@ -172,6 +187,8 @@ const CLEANSE_BATCH: usize = 64;
 const APPLY_GROUP: usize = 8;
 const RECORDS_KEY: &str = "records";
 const SNAPSHOTS: &str = "message_snapshots";
+/// The key of a remembered message's stickers.
+const KEPT: &str = "kept";
 
 thread_local! {
    static RECORDS: RefCell<Records> = RefCell::new(Records::default());
@@ -193,6 +210,9 @@ thread_local! {
    /// that starts later: SQLite can still have the previous copy.
    static TOUCHED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
    static DRAWING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+   /// The drawn copy each message was last hidden from ([`mark`]), until it is
+   /// drawn without its media. Discord may keep one that does not change.
+   static HID: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
    /// The last record the previous [`trim`] asked about, so the next one goes
    /// on after it.
    static TRIM_AFTER: Cell<Option<u64>> = const { Cell::new(None) };
@@ -252,14 +272,25 @@ impl Kind {
 }
 
 impl Options {
+   /// The kinds to hide, less stickers where one could not come back.
    fn hidden(&self) -> Kinds {
       Kind::matching(|kind| {
          match kind {
             Kind::Attachments => self.attachments,
             Kind::Previews => self.previews,
-            Kind::Stickers => self.stickers,
+            Kind::Stickers => self.stickers && can_replace(),
          }
       })
+   }
+
+   /// The kinds to hide of a message, going by what was asked of it.
+   fn unwanted(&self, asked: Option<Choice>, own: impl FnOnce() -> bool) -> Kinds {
+      let hide = match asked {
+         Some(Choice::Hide) => true,
+         Some(Choice::Show) => false,
+         None => self.automatic && !(self.ignore_own && own()),
+      };
+      if hide { self.hidden() } else { 0 }
    }
 }
 
@@ -275,7 +306,7 @@ enum Choice {
 struct Record {
    choice:    Option<Choice>,
    /// The kinds the plugin took off the message itself, which Phoenix holds
-   /// it without as far as the plugin knows.
+   /// it without as far as the plugin knows. Desktop's drawn copy tells better.
    taken:     Kinds,
    /// The kinds it took off the messages this one forwards.
    forwarded: Kinds,
@@ -294,7 +325,9 @@ impl Record {
       self.taken | self.forwarded != 0
    }
 
-   fn to_json(self, id: u64) -> String {
+   /// `stickers` are the ones taken off, which name no file whose link
+   /// expires: they come back after a restart without asking Discord.
+   fn to_json(self, id: u64, stickers: Option<&str>) -> String {
       let choice = match self.choice {
          Some(Choice::Hide) => "\"hide\"",
          Some(Choice::Show) => "\"show\"",
@@ -309,7 +342,12 @@ impl Record {
          .map(|kind| format!("\"{}\"", kind.name()))
          .collect::<Vec<_>>()
          .join(",");
-      format!("{{\"id\":\"{id}\",\"choice\":{choice},{kinds},\"forwarded\":[{forwarded}]}}")
+      let kept = stickers
+         .filter(|_| self.taken & Kind::Stickers as Kinds != 0)
+         .map_or_else(String::new, |list| format!(",\"{KEPT}\":{list}"));
+      format!(
+         "{{\"id\":\"{id}\",\"choice\":{choice},{kinds},\"forwarded\":[{forwarded}]{kept}}}"
+      )
    }
 
    fn from_json(item: &Value) -> Option<(u64, Self)> {
@@ -422,6 +460,10 @@ impl Records {
                if self.by_id.insert(id, record).is_none() {
                   self.order.push_back(id);
                }
+               if let Some(stickers) = item.get(KEPT) {
+                  let kept = vec![(Kind::Stickers.key(), stickers.to_text())];
+                  SAVED.with_borrow_mut(|saved| saved.keep(id, kept));
+               }
             },
             None => broken += 1,
          }
@@ -438,7 +480,10 @@ impl Records {
       let items = self
          .order
          .iter()
-         .filter_map(|id| self.by_id.get(id).map(|record| record.to_json(*id)))
+         .filter_map(|id| {
+            let record = self.by_id.get(id)?;
+            Some(SAVED.with_borrow(|saved| record.to_json(*id, saved.text(*id, Kind::Stickers))))
+         })
          .collect::<Vec<String>>();
       if let Err(err) = storage::set(RECORDS_KEY, &format!("[{}]", items.join(","))) {
          write(
@@ -602,6 +647,15 @@ impl Saved {
       self.by_id.get(&id).cloned().unwrap_or_default()
    }
 
+   fn text(&self, id: u64, kind: Kind) -> Option<&str> {
+      let (_, text) = self
+         .by_id
+         .get(&id)?
+         .iter()
+         .find(|(key, _)| *key == kind.key())?;
+      Some(text)
+   }
+
    fn take(&mut self, id: u64) -> Option<Media> {
       let media = self.by_id.remove(&id)?;
       self.order.retain(|other| *other != id);
@@ -673,6 +727,12 @@ fn strip(message: &Value, kinds: Kinds) -> bool {
    empty(message) && forwards(message).iter().all(empty)
 }
 
+fn save_soon() {
+   if !SAVING.replace(true) {
+      defer(SAVE, 0);
+   }
+}
+
 fn invalidate(id: Option<u64>) {
    DECORATOR.with_borrow(|slot| {
       if let Some(decorator) = slot.as_ref() {
@@ -686,6 +746,13 @@ fn own(message: &Message) -> bool {
    me.is_some() && message.author().and_then(|author| author.id()) == me
 }
 
+/// [`own`] for a message's JSON.
+fn own_json(message: &Value) -> bool {
+   let me = current_user();
+   let author = message.get("author").and_then(|author| author.get("id"));
+   me.is_some() && author.and_then(|id| id.unsigned()) == me
+}
+
 /// Media the plugin took off that a copy of the message still lacks, by
 /// where they came off.
 #[derive(Clone, Copy, Default)]
@@ -697,6 +764,15 @@ struct Missing {
 impl Missing {
    const fn any(self) -> bool {
       self.here | self.forwarded != 0
+   }
+
+   /// Phones take no sticker back. One an earlier version took off there shows
+   /// once Discord loads the message again.
+   fn restorable(mut self) -> Self {
+      if self.here & Kind::Stickers as Kinds != 0 && !can_replace() {
+         self.here &= !(Kind::Stickers as Kinds);
+      }
+      self
    }
 }
 
@@ -715,9 +791,9 @@ fn missing_of(record: Record, message: &Value) -> Missing {
    }
 }
 
-/// [`missing_of`] for message `id`.
+/// What of [`missing_of`] for message `id` can come back.
 fn missing(id: u64, message: &Value) -> Missing {
-   missing_of(RECORDS.with_borrow(|records| records.get(id)), message)
+   missing_of(RECORDS.with_borrow(|records| records.get(id)), message).restorable()
 }
 
 /// Says once that new media stay visible while every remembered message
@@ -801,12 +877,7 @@ fn conceal(message: &Message, options: &Options) -> bool {
          Some(pending.choice)
       })
       .or_else(|| RECORDS.with_borrow(|records| records.get(id).choice));
-   let wanted = match asked {
-      Some(Choice::Hide) => true,
-      Some(Choice::Show) => false,
-      None => options.automatic && !(options.ignore_own && own(message)),
-   };
-   let hide = if wanted { options.hidden() } else { 0 };
+   let hide = options.unwanted(asked, || own(message));
    let mut here = present_here(&json) & hide;
    let mut forwarded = present_forwarded(&json) & hide;
    if here | forwarded != 0 && !RECORDS.with_borrow(|records| records.room(id)) {
@@ -844,7 +915,24 @@ struct Staged {
    kept:      Media,
    here:      Kinds,
    forwarded: Kinds,
-   json:      String,
+   update:    Update,
+}
+
+/// A message as Phoenix is to hold it, and whether its stickers change, which
+/// Phoenix only takes in place of the whole message it holds.
+#[derive(Default)]
+struct Update {
+   json:  String,
+   whole: bool,
+}
+
+impl Update {
+   fn new(message: &Value, changed: Kinds) -> Self {
+      Self {
+         json:  message.to_text(),
+         whole: changed & Kind::Stickers as Kinds != 0,
+      }
+   }
 }
 
 impl Staged {
@@ -866,7 +954,7 @@ impl Staged {
          kept,
          here,
          forwarded,
-         json: json.to_text(),
+         update: Update::new(json, here),
       })
    }
 
@@ -890,13 +978,26 @@ impl Staged {
    }
 }
 
-/// Feeds Phoenix each of `messages` as a MESSAGE_UPDATE, answering in the
-/// same order whether it took it.
-async fn give(messages: Vec<String>) -> Vec<Result<(), String>> {
-   apply(Event::MessageUpdate.name().to_owned(), messages)
-      .await
+/// Feeds Phoenix each of `updates`, answering in the same order whether it
+/// took it.
+async fn give(updates: Vec<Update>) -> Vec<Result<(), String>> {
+   let order = updates.iter().map(|update| update.whole).collect::<Vec<_>>();
+   let (whole, partial) = updates
       .into_iter()
-      .map(|answer| answer.map_err(|err: ApplyError| format!("{err:?}")))
+      .partition::<Vec<_>, _>(|update| update.whole);
+   let texts = |updates: Vec<Update>| updates.into_iter().map(|update| update.json).collect();
+   let mut whole = replace(texts(whole)).await.into_iter();
+   let mut partial = apply(Event::MessageUpdate.name().to_owned(), texts(partial))
+      .await
+      .into_iter();
+   order
+      .into_iter()
+      .map(|in_place| {
+         let answer = if in_place { whole.next() } else { partial.next() };
+         answer
+            .ok_or_else(|| "Phoenix gave no answer".to_owned())?
+            .map_err(|err: ApplyError| format!("{err:?}"))
+      })
       .collect()
 }
 
@@ -933,32 +1034,61 @@ fn skip(id: u64, record: Record) -> bool {
       || TOUCHED.with_borrow(|touched| touched.contains(&id))
 }
 
-fn stage(id: u64, json: &Value, options: &Options, hidden: Kinds) -> Option<Staged> {
+fn stage(id: u64, json: &Value, options: &Options) -> Option<Staged> {
    let record = RECORDS.with_borrow(|records| records.get(id));
    if skip(id, record) || json.get("id")?.unsigned()? != id {
       return None;
    }
-   if record.choice.is_none()
-      && options.ignore_own
-      && let Some(me) = current_user()
-      && json.get("author")?.get("id")?.unsigned()? == me
-   {
-      return None;
-   }
-   Staged::new(id, json, hidden, record)
+   Staged::new(id, json, options.unwanted(record.choice, || own_json(json)), record)
 }
 
+/// The message as Desktop last drew it. Phones don't tell.
 fn drawn(id: u64) -> Option<Value> {
    Some(drawn_message(id)?.detach().ok()?.json())
 }
 
+/// Tells one drawn copy from another.
+fn mark(message: &Value) -> u64 {
+   BuildHasherDefault::<DefaultHasher>::default().hash_one(message.to_text())
+}
+
+/// What message `id` lacks in `message`, the copy Discord drew. Media in it
+/// that should be hidden go, once per copy, and a Show that reached it is done.
+fn follow(id: u64, message: &Value) -> Missing {
+   let record = RECORDS.with_borrow(|records| records.get(id));
+   let lacking = missing_of(record, message);
+   if record.choice == Some(Choice::Show) && record.holds_media() && !lacking.any() {
+      SAVED.with_borrow_mut(|saved| saved.take(id));
+      RECORDS.with_borrow_mut(|records| {
+         records.update(id, |record| {
+            record.taken = 0;
+            record.forwarded = 0;
+         })
+      });
+      save_soon();
+   }
+   let unwanted = Options::load().unwanted(record.choice, || own_json(message));
+   if present(message) & unwanted == 0 {
+      HID.with_borrow_mut(|hid| hid.remove(&id));
+   } else if HID.with_borrow(|hid| hid.get(&id) != Some(&mark(message)))
+      && !BUSY.with_borrow(|busy| busy.contains_key(&id))
+      && DRAWING.with_borrow_mut(|drawing| drawing.insert(id))
+   {
+      defer(DRAW, id);
+   }
+   lacking
+}
+
 /// A desktop row can be newer than SQLite, or may never reach it.
 async fn hide_drawn(id: u64) {
-   let options = Options::load();
-   if options.automatic
-      && let Some(json) = drawn(id)
-      && let Some(staged) = stage(id, &json, &options, options.hidden())
-   {
+   let Some(json) = drawn(id) else {
+      return;
+   };
+   let record = RECORDS.with_borrow(|records| records.get(id));
+   let kinds = Options::load().unwanted(record.choice, || own_json(&json));
+   let copy = mark(&json);
+   if let Some(staged) = Staged::new(id, &json, kinds, record) {
+      HID.with_borrow_mut(|hid| hid.insert(id, copy));
       hide_all(vec![staged], false).await;
    }
 }
@@ -1019,7 +1149,7 @@ async fn stage_all(options: &Options, hidden: Kinds) -> Result<(), String> {
          if json.get("channel_id").and_then(|value| value.unsigned()) != Some(channel) {
             continue;
          }
-         if let Some(staged) = stage(id, &json, options, hidden) {
+         if let Some(staged) = stage(id, &json, options) {
             batch.push(staged);
          } else if !RECORDS.with_borrow(|records| records.room(id)) {
             full = true;
@@ -1046,7 +1176,7 @@ async fn hide_all(mut batch: Vec<Staged>, manual: bool) {
    let mut answers = give(
       batch
          .iter_mut()
-         .map(|staged| std::mem::take(&mut staged.json))
+         .map(|staged| std::mem::take(&mut staged.update))
          .collect(),
    )
    .await
@@ -1157,7 +1287,7 @@ async fn reveal(message: &Message) {
       return;
    };
    let record = RECORDS.with_borrow(|records| records.get(id));
-   let missing = missing_of(record, &message.json());
+   let missing = missing_of(record, &message.json()).restorable();
    if !missing.any() {
       return;
    }
@@ -1166,13 +1296,17 @@ async fn reveal(message: &Message) {
    };
    let shown = show(message, id, missing, record).await;
    match shown {
-      Ok(()) => {
-         SAVED.with_borrow_mut(|saved| saved.take(id));
+      Ok(given) => {
+         // Where Discord tells what it drew, the note goes once it drew them.
+         let given = if drawn(id).is_some() { given } else { Missing::default() };
+         if !given.any() {
+            SAVED.with_borrow_mut(|saved| saved.take(id));
+         }
          RECORDS.with_borrow_mut(|records| {
             if records.update(id, |record| {
                record.choice = Some(Choice::Show);
-               record.taken = 0;
-               record.forwarded = 0;
+               record.taken &= given.here;
+               record.forwarded &= given.forwarded;
             }) {
                records.save();
             }
@@ -1190,8 +1324,13 @@ async fn reveal(message: &Message) {
 
 /// Gives Phoenix `message` as it holds it now with the `missing` media back
 /// on, so nothing else of an older copy comes back. `record` is what was
-/// known of it when Show was asked.
-async fn show(message: &Message, id: u64, missing: Missing, record: Record) -> Result<(), String> {
+/// known of it when Show was asked. Answers which of them Discord still had.
+async fn show(
+   message: &Message,
+   id: u64,
+   missing: Missing,
+   record: Record,
+) -> Result<Missing, String> {
    let wanted = keys(missing.here, missing.forwarded);
    let mut media = SAVED.with_borrow(|saved| saved.get(id));
    media.retain(|(key, _)| wanted.contains(key));
@@ -1202,7 +1341,7 @@ async fn show(message: &Message, id: u64, missing: Missing, record: Record) -> R
       // the old text, so never replay a copy across an intervening edit.
       let current = RECORDS.with_borrow(|records| records.get(id));
       if !current.holds_media() {
-         return Ok(());
+         return Ok(Missing::default());
       }
       if current.revision != record.revision {
          return Err("it changed meanwhile, show it again".to_owned());
@@ -1219,10 +1358,14 @@ async fn show(message: &Message, id: u64, missing: Missing, record: Record) -> R
          return Err(format!("{key} would not go back on"));
       }
    }
-   give(vec![json.to_text()])
+   give(vec![Update::new(&json, missing.here)])
       .await
       .pop()
-      .unwrap_or_else(|| Err("Phoenix gave no answer".to_owned()))
+      .unwrap_or_else(|| Err("Phoenix gave no answer".to_owned()))?;
+   Ok(Missing {
+      here:      missing.here & present_here(&json),
+      forwarded: missing.forwarded & present_forwarded(&json),
+   })
 }
 
 /// A snapshot also contains text and any kinds left visible. Keep those
@@ -1251,9 +1394,17 @@ fn restore_forwards(message: &Value, text: &str, missing: Kinds) -> Result<(), S
 /// The media Discord holds on message `id` now.
 async fn refetch(channel: u64, id: u64, wanted: &[&'static str]) -> Result<Media, String> {
    let user = current_user();
-   let response = discord::get(format!("/channels/{channel}/messages?around={id}&limit=1"))
-      .await
-      .map_err(|err| format!("{err:?}"))?;
+   let mut waits = 0;
+   let response = loop {
+      match discord::get(format!("/channels/{channel}/messages?around={id}&limit=1")).await {
+         // Discord just started and sent nothing of its own yet.
+         Err(err) if err.name() == "no-session-yet" && waits < SESSION_WAITS => {
+            waits += 1;
+            sleep(SESSION_WAIT_MS).await;
+         },
+         answer => break answer.map_err(|err| format!("{err:?}"))?,
+      }
+   };
    if !(200..300).contains(&response.status) {
       return Err(format!("Discord answered {}", response.status));
    }
@@ -1372,8 +1523,8 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.6",
-   min_sunbird: "2026.12.22.1140",
+   version: "1.0.8",
+   min_sunbird: "2026.12.24.0200",
    author: "DarkPhilosophy",
 )]
 impl Plugin for HideMedia {
@@ -1433,9 +1584,8 @@ impl Plugin for HideMedia {
       // once thousands are remembered, so a burst of messages saves once.
       if let Some(message) = payload.message()
          && conceal(&message, &Options::load())
-         && !SAVING.replace(true)
       {
-         defer(SAVE, 0);
+         save_soon();
       }
       Verdict::Keep
    }
@@ -1529,18 +1679,23 @@ impl Plugin for HideMedia {
    }
 
    fn render(_tag: u32, id: u64) -> Option<Rendered> {
-      let record = RECORDS.with_borrow(|records| records.get(id));
-      if !record.holds_media() {
-         if !matches!(running_on(), Platform::Android | Platform::Ios)
-            && !skip(id, record)
-            && DRAWING.with_borrow_mut(|drawing| drawing.insert(id))
-         {
-            defer(DRAW, id);
-         }
+      let hidden = drawn(id).map_or_else(
+         || {
+            let record = RECORDS.with_borrow(|records| records.get(id));
+            Missing {
+               here:      record.taken,
+               forwarded: record.forwarded,
+            }
+         },
+         |message| follow(id, &message),
+      );
+      if !hidden.any() {
          return None;
       }
       // What a click does depends on whether Discord let the plugin hear it.
-      let text = if CLICKS.with_borrow(Option::is_some) {
+      let text = if !hidden.restorable().any() {
+         "Sticker hidden. It shows once Discord loads the message again."
+      } else if CLICKS.with_borrow(Option::is_some) {
          "Media hidden. Click to show."
       } else {
          "Media hidden. Show media is in the message menu."
@@ -1549,7 +1704,12 @@ impl Plugin for HideMedia {
          pieces: vec![Piece {
             text:  text.to_owned(),
             color: None,
-            icons: vec![],
+            icons: vec![Glyph {
+               art:   GlyphArt::Svg(PICTURE.to_owned()),
+               color: None,
+               uri:   matches!(running_on(), Platform::Android)
+                  .then(|| "res://ic_mana_image".to_owned()),
+            }],
          }],
          tint:   None,
       })

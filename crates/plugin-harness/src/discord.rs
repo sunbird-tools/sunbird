@@ -17,6 +17,10 @@ use phoenix_runtime::{
    store::StoreError,
 };
 use serde::Serialize;
+use serde_json::{
+   Map,
+   Value,
+};
 
 use crate::{
    cache::{
@@ -27,6 +31,55 @@ use crate::{
    go_live::GoLive,
    recorder::ACCOUNT,
 };
+
+/// What Phoenix takes from an update to a message never edited.
+const UPDATED: [&str; 12] = [
+   "attachments",
+   "components",
+   "content",
+   "edited_timestamp",
+   "embeds",
+   "flags",
+   "mention_everyone",
+   "mention_roles",
+   "mentions",
+   "message_snapshots",
+   "pinned",
+   "poll",
+];
+
+/// Message `id` as Phoenix holds it once it took `update`, from what it `held`.
+/// It puts a whole message in place of the one it holds only when that one was
+/// edited, or `replacing` ([`phoenix_runtime::gateway::replace`]). `None` for
+/// an update that changes nothing of it.
+pub fn updated(id: u64, held: &str, update: &str, replacing: bool) -> Option<String> {
+   let mut held = serde_json::from_str::<Map<String, Value>>(held).ok()?;
+   let mut update = serde_json::from_str::<Map<String, Value>>(update).ok()?;
+   if update.get("id")?.as_str()? != id.to_string() {
+      return None;
+   }
+   let edited = |message: &Map<String, Value>| {
+      message
+         .get("edited_timestamp")
+         .and_then(Value::as_str)
+         .map(str::to_owned)
+   };
+   if !update.contains_key("author") || !(replacing || edited(&update).is_some()) {
+      update.retain(|key, _| UPDATED.contains(&key.as_str()));
+      held.append(&mut update);
+      return serde_json::to_string(&held).ok();
+   }
+   if edited(&update) < edited(&held) {
+      return None;
+   }
+   for key in ["reactions", "referenced_message"] {
+      update.remove(key);
+      if let Some(value) = held.remove(key) {
+         update.insert(key.to_owned(), value);
+      }
+   }
+   serde_json::to_string(&update).ok()
+}
 
 #[derive(Default)]
 struct Channel {

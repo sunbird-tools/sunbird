@@ -15,9 +15,10 @@ use crate::cache::BoundedCache;
 /// Messages kept, about a few screens of chat.
 const MAX_MESSAGES: usize = 512;
 
-/// The `Message` allocation a row's JSON was serialized from, and the JSON,
-/// `None` where Discord's serializer gave nothing usable.
-type Seen = (usize, Option<Arc<str>>);
+/// The `Message` a row's JSON was serialized from, by address and
+/// [`crate::message::held`], and the JSON, `None` where Discord's serializer
+/// gave nothing usable.
+type Seen = ((usize, u64), Option<Arc<str>>);
 
 /// Message id to what its row last rendered.
 static LIVE: LazyLock<RwLock<BoundedCache<Seen>>> =
@@ -32,9 +33,11 @@ fn needs_message() -> bool {
    crate::double_click::active() || crate::accessories::active() || crate::members::HEADERS.active()
 }
 
-/// Notes the message a row is about to render. It is serialized once per
-/// allocation: an edit replaces the shared `Message`, so a new address means
-/// new content.
+/// Notes the message a row is about to render, serialized again only once it
+/// changed. An edit replaces a `Message` some row shares, for a new address,
+/// and changes one in place that no row does. Wasm plugins that draw beside a
+/// message are asked again when it did, since what they draw goes by what it
+/// holds.
 ///
 /// # Safety
 ///
@@ -48,7 +51,8 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
    if !needs_message() {
       return;
    }
-   let at = message.addr();
+   // SAFETY: the caller's guarantee.
+   let at = (message.addr(), unsafe { crate::message::held(message) });
    if LIVE
       .read()
       .is_ok_and(|live| live.get(id).is_some_and(|(seen, _)| *seen == at))
@@ -57,10 +61,14 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
    }
    // SAFETY: the caller's guarantee.
    let json: Option<Arc<str>> = unsafe { crate::message::json(message, id) }.map(Into::into);
-   LIVE.write()
+   let before = LIVE
+      .write()
       .unwrap_or_else(PoisonError::into_inner)
       .insert(id, (at, json.clone()));
    crate::headers::rendered(id, json.as_deref());
+   if before.is_some_and(|(_, before)| before != json) {
+      crate::accessories::message_changed(id);
+   }
 }
 
 /// The channel of message `id`, whose row renders or did.

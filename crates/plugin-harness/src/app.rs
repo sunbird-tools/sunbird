@@ -2223,6 +2223,23 @@ impl App {
       RECORDER.draw(message.id.parse().expect("message id"), message.json());
    }
 
+   /// The message drawn last, as Discord holds it since the changes it took.
+   ///
+   /// # Panics
+   ///
+   /// When none was drawn.
+   #[must_use]
+   pub fn drawn(&self) -> Received {
+      let drawn = RECORDER.drawn().expect("a drawn message");
+      serde_json::from_str(&drawn).expect("the drawn message")
+   }
+
+   /// Plays a client where no plugin can put a whole message in place of the
+   /// one it holds.
+   pub fn stop_replacing(&self) {
+      RECORDER.stop_replacing();
+   }
+
    /// Makes a message visible to the plugin's next cache read.
    ///
    /// # Panics
@@ -2451,37 +2468,46 @@ impl App {
       assert!(self.session.receive(typing).expect("the plugin settles"));
    }
 
-   /// The message as the plugin changed it after Discord took it, `None` when
-   /// it changed none. Discord takes such a change ahead of its next event,
-   /// which here is someone typing.
+   /// Every change [`Self::edited`] would find, in the order Discord takes
+   /// them.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a change that is no message.
    #[must_use]
-   pub fn edited(&self) -> Option<Received> {
+   pub fn edits(&self) -> Vec<Received> {
+      self
+         .changes_taken()
+         .iter()
+         .map(|change| serde_json::from_str(change).expect("the plugin leaves a message"))
+         .collect()
+   }
+
+   /// What Discord takes ahead of someone typing.
+   fn changes_taken(&self) -> Vec<String> {
       while self.session.taken().is_some() {}
       self.change(Change::Typing {
          user:    ACCOUNT + 1,
          channel: 1,
       });
-      let first = self.session.taken()?;
-      self.session.taken()?;
-      Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
+      let mut taken = std::iter::from_fn(|| self.session.taken()).collect::<Vec<_>>();
+      taken.pop();
+      taken
+   }
+
+   /// The message as the plugin changed it after Discord took it, `None` when
+   /// it changed none. Discord takes such a change ahead of its next event,
+   /// which here is someone typing.
+   #[must_use]
+   pub fn edited(&self) -> Option<Received> {
+      self.edits().into_iter().next()
    }
 
    /// The message the plugin added on this device only, `None` when it added
    /// none. Discord takes it like a change [`Self::edited`] reads.
    #[must_use]
    pub fn added(&self) -> Option<Received> {
-      while self.session.taken().is_some() {}
-      self.change(Change::Typing {
-         user:    ACCOUNT + 1,
-         channel: 1,
-      });
-      let mut last = self.session.taken()?;
-      let mut message = None;
-      while let Some(next) = self.session.taken() {
-         message = Some(last);
-         last = next;
-      }
-      serde_json::from_str(&message?).ok()
+      serde_json::from_str(&self.changes_taken().pop()?).ok()
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,

@@ -2348,9 +2348,24 @@ pub fn supports_accessories() -> bool {
       .is_some_and(|s| s.div_push_any.is_some() && s.str_into_any.is_some())
 }
 
+/// Where a message's text starts in its row, in px at 100% zoom.
+const TEXT_LEFT: f32 = 72.0;
+
+/// `px` across a message's row, at Discord's zoom alone as the text column is.
+/// A rem in a message follows the chat font size too.
+fn across(px: f32) -> u64 {
+   #[cfg(x86_desktop)]
+   return gpui_px(crate::headers::zoom_px(px));
+   // The zoom alone is read on x86 only.
+   #[cfg(not(x86_desktop))]
+   zoomed(px)
+}
+
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
 /// accessory lines underneath, its `marks` beside its text and an optional
-/// tinted left accent bar.
+/// tinted left accent bar. `raised` puts the lines where the message's text
+/// would be.
+#[expect(clippy::too_many_arguments, reason = "what one row draws")]
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
@@ -2359,6 +2374,7 @@ pub fn wrap_with_accessories(
    lines: &[crate::accessories::RenderedAccessory],
    tint: Option<u32>,
    row: Option<u32>,
+   raised: bool,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
@@ -2410,16 +2426,16 @@ pub fn wrap_with_accessories(
    };
    if !under.is_empty() || !lines.is_empty() {
       let mut acc_box = b.v_stack(2.0);
-      // Indent accessories under the message text column, which starts
-      // 4.5rem into the row: 72px at 100% zoom and 79px at 110%, as Discord's
-      // zoom sets the rem size.
       b.style_div(&mut acc_box, |s| {
          const ALIGN_START: u8 = 2;
          let [_, right, bottom, left] = s.at.padding;
          s.set(s.at.align_items, ALIGN_START);
          s.length(right, gpui_rems(1.0));
          s.length(bottom, gpui_rems(0.25));
-         s.length(left, gpui_rems(4.5));
+         s.length(left, across(TEXT_LEFT));
+         if raised {
+            s.length(s.at.margin[0], zoomed(-22.0));
+         }
       });
       if !under.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));
@@ -2474,25 +2490,24 @@ pub fn wrap_with_accessories(
    true
 }
 
-/// Where a message's marks sit in its row, in rems: the text column starts
-/// 4.5rem in, and the marks end half a rem short of it, level with the first
-/// line of text.
+/// Where a message's marks sit in its row, in px at 100% zoom: they end 8px
+/// short of [`TEXT_LEFT`].
 #[cfg(x86_desktop)]
-const MARK_LEFT: f32 = 0.5;
+const MARK_LEFT: f32 = 8.0;
+/// Down to the first line of text, in rems.
 #[cfg(x86_desktop)]
 const MARK_TOP: f32 = 0.3125;
 /// The room the marks have, which they fill from its end.
 #[cfg(x86_desktop)]
-const MARK_GUTTER: f32 = 3.5;
+const MARK_GUTTER: f32 = 56.0;
 
-/// The marks that fit [`MARK_GUTTER`] whole, in px at 100% zoom as
-/// [`inline_row`] lays them out: an icon that would be cut is left out with
-/// all after it. A piece drawn as text is kept and cut where the room ends.
-/// A piece with neither draws nothing and takes no room.
+/// The marks that fit `room` whole, in px at 100% zoom and the default chat
+/// font size as [`inline_row`] lays them out: an icon that would be cut is left
+/// out with all after it. A piece drawn as text is kept and cut where the room
+/// ends. A piece with neither draws nothing and takes no room.
 #[cfg(x86_desktop)]
-fn fitting(marks: &[Piece]) -> Vec<Piece> {
+fn fitting(marks: &[Piece], room: f32) -> Vec<Piece> {
    const ICON: f32 = icon_px(NAME_PIECE_PX);
-   const ROOM: f32 = MARK_GUTTER * 16.0;
    let mut used = 0.0;
    let mut kept = Vec::<Piece>::new();
    for piece in marks {
@@ -2508,7 +2523,7 @@ fn fitting(marks: &[Piece]) -> Vec<Piece> {
       let mut fit = 0;
       for _ in &piece.icons {
          let next = width + ICON + if fit == 0 { 0.0 } else { 2.0 };
-         if next > ROOM {
+         if next > room {
             break;
          }
          width = next;
@@ -2546,7 +2561,7 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
       s.lengths(&s.at.inset, gpui_px(0.0));
       let [top, _, _, left] = s.at.padding;
       s.length(top, gpui_rems(MARK_TOP));
-      s.length(left, gpui_rems(MARK_LEFT));
+      s.length(left, across(MARK_LEFT));
       s.float(s.at.opacity, 0.0);
    });
    if !hover_style(&mut layer, "sunbird-message-mark", |s| s.float(s.at.opacity, 1.0)) {
@@ -2557,11 +2572,13 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
    }
    // Only marks that fit are drawn, next to the text, so none is cut in half
    // or drawn over it. Text keeps its width and is cut off instead.
-   let mut row = inline_row(b, &fitting(marks), NAME_PIECE_PX);
+   // The marks grow with the chat font size, and their room does not.
+   let room = MARK_GUTTER * crate::headers::zoom_px(1.0) / crate::headers::chrome_px(1.0);
+   let mut row = inline_row(b, &fitting(marks, room), NAME_PIECE_PX);
    b.style_div(&mut row, |s| s.float(s.at.flex_shrink, 0.0));
    let mut gutter = b.h_row_gap(gpui_px(0.0), false);
    b.style_div(&mut gutter, |s| {
-      s.length(s.at.size[0], gpui_rems(MARK_GUTTER));
+      s.length(s.at.size[0], across(MARK_GUTTER));
       s.set(s.at.justify_content, JUSTIFY_END);
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
    });
@@ -3396,7 +3413,7 @@ mod tests {
    #[test]
    fn only_marks_that_fit_whole_are_kept() {
       let kept = |icons: &[usize]| {
-         super::fitting(&marks(icons))
+         super::fitting(&marks(icons), super::MARK_GUTTER)
             .iter()
             .map(|piece| piece.icons.len())
             .collect::<Vec<_>>()
@@ -3417,7 +3434,7 @@ mod tests {
       let mut pieces = marks(&[1, 0, 1]);
       pieces[1].text.clear();
 
-      let kept = super::fitting(&pieces)
+      let kept = super::fitting(&pieces, super::MARK_GUTTER)
          .iter()
          .map(|piece| piece.icons.len())
          .collect::<Vec<_>>();

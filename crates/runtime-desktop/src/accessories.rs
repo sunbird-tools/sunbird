@@ -143,7 +143,7 @@ pub struct RenderedAccessory {
    /// Draws the message's pictures in gray.
    pub gray:       bool,
    /// The wasm decorator that drew it on a message, whose plugin alone
-   /// hears a click on it.
+   /// hears a click on it. `None` for a JS plugin's.
    pub owner:      Option<DecorationHit>,
 }
 
@@ -292,13 +292,17 @@ enum CacheEntry {
    Pending(Vec<RenderedAccessory>),
    /// What JS plugins drew, shown while the worker asks wasm decorators.
    Partial(Vec<RenderedAccessory>),
+   /// What all drew, shown while the worker asks wasm decorators again.
+   Again(Vec<RenderedAccessory>),
    Ready(Vec<RenderedAccessory>),
 }
 
 impl CacheEntry {
    fn shown(&self) -> &[RenderedAccessory] {
       match self {
-         Self::Pending(items) | Self::Partial(items) | Self::Ready(items) => items,
+         Self::Pending(items) | Self::Partial(items) | Self::Again(items) | Self::Ready(items) => {
+            items
+         },
       }
    }
 }
@@ -384,6 +388,27 @@ pub fn redecorate(message_id: Option<u64>) {
       redraw();
    }
 }
+
+/// Asks wasm decorators about `message_id` again if they answered before, since
+/// Discord draws it changed and they can read it as drawn. What JS plugins drew
+/// stays until they update it.
+pub fn message_changed(message_id: u64) {
+   if !wasm_active() {
+      return;
+   }
+   let queued = CACHE.write().is_ok_and(|mut map| {
+      // The worker still asks about the others, and then looks for a change.
+      let Some(CacheEntry::Ready(shown)) = map.get(message_id) else {
+         return false;
+      };
+      let again = CacheEntry::Again(shown.clone());
+      map.revision(message_id)
+         .is_some_and(|revision| map.replace_at(message_id, revision, again).is_some())
+   });
+   if queued {
+      let _ = ensure_worker().send(message_id);
+   }
+}
 static CACHE: LazyLock<RwLock<BoundedCache<CacheEntry>>> =
    LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_CACHE_ENTRIES)));
 static WORKER_TX: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
@@ -467,6 +492,10 @@ pub fn add_resolved(
       let (mut items, partial) = match map.get(message_id) {
          Some(CacheEntry::Ready(items)) => (items.clone(), false),
          Some(CacheEntry::Partial(items)) => (items.clone(), true),
+         Some(CacheEntry::Again(items)) => {
+            let again = CacheEntry::Again(items.iter().cloned().chain([item]).collect());
+            return map.replace_at(message_id, revision, again).is_some();
+         },
          Some(CacheEntry::Pending(_)) => (sync, wasm_after),
          None => return false,
       };
@@ -482,14 +511,17 @@ pub fn add_resolved(
    }
 }
 
-/// Settles a `Pending` or `Partial` entry with what the worker drew, on top
-/// of the JS results a `Partial` holds by now. True when what the row shows
-/// changed.
+/// Settles an entry with what the worker drew, on top of the JS results a
+/// `Partial` or `Again` holds by now. True when what the row shows changed.
 fn complete(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
    CACHE.write().is_ok_and(|mut map| {
       let items = match map.get(message_id) {
          Some(CacheEntry::Pending(_)) => items,
          Some(CacheEntry::Partial(js)) => js.iter().cloned().chain(items).collect(),
+         Some(CacheEntry::Again(all)) => {
+            let js = all.iter().filter(|item| item.owner.is_none()).cloned();
+            js.chain(items).collect()
+         },
          _ => return false,
       };
       let previous = map.replace_at(message_id, revision, settled(items, false));
@@ -512,13 +544,14 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                   let Some((revision, partial)) = CACHE.read().ok().and_then(|map| {
                      let partial = match map.get(mid)? {
                         CacheEntry::Pending(_) => false,
-                        CacheEntry::Partial(_) => true,
+                        CacheEntry::Partial(_) | CacheEntry::Again(_) => true,
                         CacheEntry::Ready(_) => return None,
                      };
                      Some((map.revision(mid)?, partial))
                   }) else {
                      continue;
                   };
+                  let asked_of = crate::rows::json(mid);
                   let mut items = if partial {
                      Vec::new()
                   } else {
@@ -532,6 +565,9 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                      }
                   }
                   any_visible |= complete(mid, items, revision);
+                  if crate::rows::json(mid) != asked_of {
+                     message_changed(mid);
+                  }
                }
                if any_visible {
                   redraw();
@@ -1103,6 +1139,45 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    double_click::wrap_row(sret, message_id);
 }
 
+/// Whether the message in `json` shows nothing but its header.
+fn bodiless(json: &str) -> bool {
+   const SHOWN: [&str; 11] = [
+      "attachments",
+      "embeds",
+      "sticker_items",
+      "stickers",
+      "components",
+      "reactions",
+      "message_snapshots",
+      "poll",
+      "thread",
+      "activity",
+      "call",
+   ];
+   let Ok(message) = serde_json::from_str::<serde_json::Value>(json) else {
+      return false;
+   };
+   // Others are system messages, whose text is Discord's, or replies, which
+   // leave their text no room.
+   let plain = matches!(
+      message.get("type").and_then(serde_json::Value::as_u64),
+      None | Some(0)
+   );
+   let empty = |key: &str| {
+      match message.get(key) {
+         None | Some(serde_json::Value::Null) => true,
+         Some(serde_json::Value::Array(items)) => items.is_empty(),
+         Some(_) => false,
+      }
+   };
+   plain
+      && message
+         .get("content")
+         .and_then(serde_json::Value::as_str)
+         .is_none_or(str::is_empty)
+      && SHOWN.into_iter().all(empty)
+}
+
 fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    if !active() {
       return;
@@ -1135,9 +1210,14 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
       return;
    }
 
+   // Discord leaves a line's room for the text of a message that shows
+   // nothing, which the lines take.
+   let raised = crate::rows::json(message_id).is_some_and(|json| bodiless(&json));
    let _ = std::panic::catch_unwind(|| {
       gpui::with_app(render.app, || {
-         gpui::wrap_with_accessories(sret, &header, &marks, message_id, &lines, tint, row);
+         gpui::wrap_with_accessories(
+            sret, &header, &marks, message_id, &lines, tint, row, raised,
+         );
       });
    });
 }
@@ -1300,6 +1380,60 @@ unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn only_a_message_with_nothing_to_show_is_bodiless() {
+      assert!(bodiless(r#"{"type":0,"content":"","attachments":[],"embeds":[],"poll":null}"#));
+      assert!(bodiless(r#"{"content":""}"#));
+      for shown in [
+         r#"{"type":0,"content":"hi"}"#,
+         r#"{"type":0,"content":"","attachments":[{"id":"1"}]}"#,
+         r#"{"type":0,"content":"","reactions":[{"count":1}]}"#,
+         r#"{"type":0,"content":"","poll":{"question":{}}}"#,
+         r#"{"type":7,"content":""}"#,
+         r#"{"type":19,"content":""}"#,
+         "not json",
+      ] {
+         assert!(!bodiless(shown), "{shown}");
+      }
+   }
+
+   #[test]
+   fn a_changed_message_keeps_what_js_plugins_drew() {
+      const ID: u64 = 1 << 40;
+      const HIT: DecorationHit = DecorationHit {
+         decorator: 1,
+         piece:     0,
+      };
+      let item = |text: &str, owner| {
+         RenderedAccessory {
+            text: text.to_owned(),
+            owner,
+            ..RenderedAccessory::default()
+         }
+      };
+      let shown = || {
+         CACHE.read().unwrap().get(ID).map(|entry| {
+            entry
+               .shown()
+               .iter()
+               .map(|item| item.text.clone())
+               .collect::<Vec<_>>()
+         })
+      };
+      let revision = {
+         let mut map = CACHE.write().unwrap();
+         map.insert(ID, CacheEntry::Again(vec![item("js", None), item("hidden", Some(HIT))]));
+         map.revision(ID).unwrap()
+      };
+      // A promise that resolves meanwhile is a JS plugin's too.
+      add_resolved(ID, item("late", None), revision, Vec::new);
+      assert_eq!(shown().unwrap(), ["js", "hidden", "late"]);
+
+      assert!(complete(ID, vec![item("shown", Some(HIT))], revision));
+      assert_eq!(shown().unwrap(), ["js", "late", "shown"]);
+      CACHE.write().unwrap().remove(ID);
+   }
 
    #[test]
    fn message_pieces_keep_their_original_hits_and_styles() {

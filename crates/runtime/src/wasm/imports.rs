@@ -34,9 +34,11 @@ use std::{
 
 use futures::{
    FutureExt,
+   channel::oneshot,
    future::Either,
 };
 use phoenix_sigs::registry::EventId;
+use serde::de::IgnoredAny;
 use serde_json::{
    Value as Json,
    value::RawValue,
@@ -768,6 +770,10 @@ impl gateway::HostSubscription for Guest {
 }
 
 impl rewrite::Host for Guest {
+   fn can_replace(&mut self) -> bool {
+      crate::gateway::replaces()
+   }
+
    fn intercept(
       &mut self,
       tag: u32,
@@ -901,6 +907,58 @@ impl Guest {
    }
 }
 
+/// An entry of the gateway's queue and what becomes of it, or why there is
+/// none.
+type Submitted = Result<(u64, oneshot::Receiver<Applied>), rewrite::ApplyError>;
+
+/// What became of each of `queued`, all queued at `admitted`.
+async fn answers(queued: Vec<Submitted>, admitted: Instant) -> Vec<Result<(), rewrite::ApplyError>> {
+   // An entry expires only when an event drains the queue, so a quiet
+   // gateway ends the wait here, a minute after the payloads were queued
+   // as `apply` promises.
+   let deadline = exec()
+      .map(|exec| exec.sleep(crate::gateway::QUEUE_TTL.saturating_sub(admitted.elapsed())))
+      .map(FutureExt::shared);
+   let answers = queued.into_iter().map(|queued| {
+      let deadline = deadline.clone();
+      async move {
+         let (entry, applied) = queued?;
+         let applied = match deadline {
+            Some(deadline) => {
+               match futures::future::select(applied, deadline).await {
+                  Either::Left((applied, _)) => applied.ok(),
+                  // An entry already running is waited for, so Expired
+                  // always means it never runs.
+                  Either::Right((_, applied)) => {
+                     crate::gateway::give_up(entry);
+                     applied.await.ok()
+                  },
+               }
+            },
+            None => applied.await.ok(),
+         };
+         match applied {
+            Some(Applied::Ran) => Ok(()),
+            Some(Applied::Rejected) => Err(rewrite::ApplyError::Rejected),
+            Some(Applied::Expired) | None => Err(rewrite::ApplyError::Expired),
+         }
+      }
+   });
+   futures::future::join_all(answers).await
+}
+
+/// The fields Discord writes of every message, whichever it leaves out for
+/// being empty. Its parse gives no whole message without one.
+#[derive(serde::Deserialize)]
+#[expect(dead_code, reason = "only their presence counts")]
+struct Whole {
+   id:         IgnoredAny,
+   channel_id: IgnoredAny,
+   author:     IgnoredAny,
+   content:    IgnoredAny,
+   timestamp:  IgnoredAny,
+}
+
 impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
    async fn apply(
       accessor: &Accessor<T, Self>,
@@ -916,40 +974,28 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
                let id = guest.queueable(&event, &json)?;
                Ok(crate::gateway::apply(id, json))
             })
-            .collect::<Vec<_>>()
+            .collect()
       });
-      // An entry expires only when an event drains the queue, so a quiet
-      // gateway ends the wait here, a minute after the payloads were queued
-      // as `apply` promises.
-      let deadline = exec()
-         .map(|exec| exec.sleep(crate::gateway::QUEUE_TTL.saturating_sub(admitted.elapsed())))
-         .map(FutureExt::shared);
-      let answers = queued.into_iter().map(|queued| {
-         let deadline = deadline.clone();
-         async move {
-            let (entry, applied) = queued?;
-            let applied = match deadline {
-               Some(deadline) => {
-                  match futures::future::select(applied, deadline).await {
-                     Either::Left((applied, _)) => applied.ok(),
-                     // An entry already running is waited for, so Expired
-                     // always means it never runs.
-                     Either::Right((_, applied)) => {
-                        crate::gateway::give_up(entry);
-                        applied.await.ok()
-                     },
-                  }
-               },
-               None => applied.await.ok(),
-            };
-            match applied {
-               Some(Applied::Ran) => Ok(()),
-               Some(Applied::Rejected) => Err(rewrite::ApplyError::Rejected),
-               Some(Applied::Expired) | None => Err(rewrite::ApplyError::Expired),
-            }
-         }
+      answers(queued, admitted).await
+   }
+
+   async fn replace(
+      accessor: &Accessor<T, Self>,
+      messages: Vec<String>,
+   ) -> Vec<Result<(), rewrite::ApplyError>> {
+      let admitted = Instant::now();
+      let queued = accessor.with(|mut access| {
+         let guest = access.get();
+         messages
+            .into_iter()
+            .map(|json| {
+               guest.queueable("MESSAGE_UPDATE", &json)?;
+               serde_json::from_str::<Whole>(&json).map_err(|_| rewrite::ApplyError::BadJson)?;
+               crate::gateway::replace(json).ok_or(rewrite::ApplyError::NotInThisBuild)
+            })
+            .collect()
       });
-      futures::future::join_all(answers).await
+      answers(queued, admitted).await
    }
 }
 

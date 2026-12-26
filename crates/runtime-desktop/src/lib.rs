@@ -112,6 +112,7 @@ mod ready;
 mod recovery;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod redraw;
+mod replace;
 #[cfg(windows)]
 mod restart;
 #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
@@ -764,6 +765,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       });
    }
    feature("message", || message::install(&ix));
+   feature("message replace", || replace::install(&image, &ix));
    health::log_summary();
    located::save();
    // The indexes are tens of MB and nothing reads them after startup.
@@ -1718,6 +1720,10 @@ impl Platform for Desktop {
 
    fn drawn_message(&self, id: u64) -> Option<Arc<str>> {
       rows::json(id)
+   }
+
+   fn replaces_messages(&self) -> bool {
+      replace::available()
    }
 
    fn native_query(&self, what: &str) -> Option<String> {

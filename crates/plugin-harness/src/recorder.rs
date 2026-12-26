@@ -103,11 +103,21 @@ pub const ACCOUNT: u64 = 1;
 
 type Delivery = Box<dyn FnOnce() + Send>;
 
+/// What plugins can have the client change of a message it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Changes {
+   /// All of it, for another copy.
+   Whole,
+   /// What a message update changes.
+   Updates,
+}
+
 struct State {
    query:    Option<[Delivery; 2]>,
    answer:   Option<Delivery>,
    fetch:    Option<Delivery>,
    drawn:    Option<(u64, Arc<str>)>,
+   changes:  Changes,
    trace:    Vec<String>,
    /// How many holds were handed out.
    holds:    u64,
@@ -301,6 +311,7 @@ impl Recorder {
             answer:   None,
             fetch:    None,
             drawn:    None,
+            changes:  Changes::Whole,
             trace:    Vec::new(),
             holds:    0,
             kept:     BTreeSet::new(),
@@ -364,6 +375,31 @@ impl Recorder {
 
    pub fn draw(&self, id: u64, message: String) {
       self.with(|state| state.drawn = Some((id, message.into())));
+   }
+
+   pub fn drawn(&self) -> Option<Arc<str>> {
+      self.with(|state| state.drawn.as_ref().map(|(_, json)| Arc::clone(json)))
+   }
+
+   /// Plays a client whose message parse the loader does not find.
+   pub fn stop_replacing(&self) {
+      self.with(|state| state.changes = Changes::Updates);
+   }
+
+   /// Changes the drawn message as Phoenix does the one it holds, on taking the
+   /// `MESSAGE_UPDATE` with payload `update`.
+   pub fn updated(&self, update: &str) {
+      let replacing = phoenix_runtime::gateway::replacing();
+      if replacing {
+         phoenix_runtime::gateway::replaced(update.to_owned());
+      }
+      self.with(|state| {
+         if let Some((id, held)) = &mut state.drawn
+            && let Some(changed) = crate::discord::updated(*id, held, update, replacing)
+         {
+            *held = changed.into();
+         }
+      });
    }
 
    pub fn reply(&self, request: Api, status: u16) {
@@ -669,6 +705,10 @@ impl Platform for Recorder {
                }
             })
       })
+   }
+
+   fn replaces_messages(&self) -> bool {
+      self.with(|state| state.host.desktop() && state.changes == Changes::Whole)
    }
 
    fn drawn_message(&self, id: u64) -> Option<Arc<str>> {

@@ -694,6 +694,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(x86_desktop)]
       &NAME_STYLE,
       #[cfg(x86_desktop)]
+      &ZOOM,
+      #[cfg(x86_desktop)]
       &TIMEOUT_ICON,
       #[cfg(x86_desktop)]
       &ZOOM,

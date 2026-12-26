@@ -3,6 +3,7 @@ use std::time::Duration;
 use phoenix_runtime::Decoration;
 use plugin_harness::{
    Api,
+   App,
    Event,
    HeldKeys,
    Host,
@@ -18,6 +19,27 @@ fn post() -> Message {
       .saying("look")
       .file("photo.png")
       .embed()
+}
+
+fn sticker() -> Message {
+   Message::new(900).in_channel(500).sticker()
+}
+
+/// [`sticker`] or [`post`] without a text, once its media are off.
+fn bare() -> Message {
+   Message::new(900).in_channel(500)
+}
+
+fn phone(app: &App) -> bool {
+   matches!(app.host(), Host::Android | Host::Ios)
+}
+
+/// What the notes under message 900 say.
+fn notes(app: &App) -> Vec<String> {
+   app.decorations(Decoration::MessageContent, 900)
+      .iter()
+      .map(|note| note.pieces.iter().map(|piece| &*piece.text).collect())
+      .collect()
 }
 
 scenario!(
@@ -396,6 +418,7 @@ scenario!(stays_hidden_when_the_media_cannot_come_back, |app| {
    assert_eq!(app.decorations(Decoration::MessageContent, 900).len(), 1);
    assert!(app.action_labeled("Show media").shown_on(&hidden));
 
+   app.reply_with(Api::Messages { channel: 500 }, 500, &());
    app.action_labeled("Show media").press(&hidden);
 
    assert_eq!(app.decorations(Decoration::MessageContent, 900).len(), 1);
@@ -444,18 +467,163 @@ scenario!(shows_the_media_discord_sends_again_after_a_restart, |app| {
    assert!(app.decorations(Decoration::MessageContent, 900).is_empty());
 });
 
-scenario!(hides_and_shows_stickers, |app| {
-   let sticker = Message::new(900).in_channel(500).sticker();
-   let hidden = app
-      .receive(Event::MessageCreate, &sticker)
+scenario!(shows_the_media_once_discord_signed_in_again, |app| {
+   app.receive(Event::MessageCreate, &post())
       .expect("Discord takes the message");
-   assert_eq!(hidden.stickers(), 0);
-
+   app.restart();
    app.action_labeled("Show media")
-      .press(&Message::new(900).in_channel(500));
+      .press(&Message::new(900).in_channel(500).saying("look"));
+   assert!(app.edited().is_none());
 
-   assert_eq!(app.edited().expect("the sticker comes back").stickers(), 1);
+   app.reply_with(Api::Messages { channel: 500 }, 200, &[post()]);
+   app.elapse(Duration::from_secs(1));
+   assert_eq!(app.edited().expect("the media comes back").files(), ["photo.png"]);
 });
+
+scenario!(hides_and_shows_a_sticker_again_and_again, |app| {
+   let taken = app
+      .receive(Event::MessageCreate, &sticker())
+      .expect("Discord takes the message");
+   if phone(app) {
+      // None could come back there, so they stay.
+      assert_eq!(taken.stickers(), 1);
+      assert!(notes(app).is_empty());
+      assert!(!app.action_labeled("Hide media").shown_on(&sticker()));
+      return;
+   }
+   assert_eq!(taken.stickers(), 0);
+   app.draw_message(&bare());
+
+   for _ in 0..3 {
+      assert_eq!(notes(app), ["Media hidden. Click to show."]);
+      app.action_labeled("Show media").press(&bare());
+      assert_eq!(app.edits().len(), 1);
+      assert_eq!(app.drawn().stickers(), 1);
+      assert!(notes(app).is_empty());
+
+      app.action_labeled("Hide media").press(&sticker());
+      assert_eq!(app.edits().len(), 1);
+      assert_eq!(app.drawn().stickers(), 0);
+   }
+   assert!(app.requests().is_empty());
+});
+
+scenario!(hides_a_sticker_discord_drew_before_the_plugin_saw_it, |app| {
+   if phone(app) {
+      return;
+   }
+   app.draw_message(&sticker());
+   assert!(notes(app).is_empty(), "the sticker is still there");
+
+   app.edited().expect("the sticker goes");
+   assert_eq!(app.drawn().stickers(), 0);
+   assert_eq!(notes(app).len(), 1);
+
+   app.action_labeled("Show media").press(&bare());
+   app.edited().expect("the sticker comes back");
+   assert_eq!(app.drawn().stickers(), 1);
+   assert!(notes(app).is_empty());
+   assert!(app.edits().is_empty());
+});
+
+scenario!(shows_and_hides_a_sticker_after_a_restart, |app| {
+   if phone(app) {
+      return;
+   }
+   app.receive(Event::MessageCreate, &sticker())
+      .expect("Discord takes the message");
+   app.draw_message(&bare());
+   app.restart();
+   assert_eq!(notes(app).len(), 1);
+
+   app.action_labeled("Show media").press(&bare());
+   app.edited().expect("the sticker comes back");
+   assert_eq!(app.drawn().stickers(), 1);
+   app.restart();
+   assert!(notes(app).is_empty());
+
+   app.action_labeled("Hide media").press(&sticker());
+   app.edited().expect("the sticker goes");
+   assert_eq!(app.drawn().stickers(), 0);
+   app.restart();
+   assert_eq!(notes(app).len(), 1);
+   assert!(app.edits().is_empty());
+   assert!(app.requests().is_empty(), "the plugin kept the sticker itself");
+});
+
+scenario!(keeps_the_note_when_discord_does_not_take_the_media_back, |app| {
+   if phone(app) {
+      return;
+   }
+   app.receive(Event::MessageCreate, &sticker())
+      .expect("Discord takes the message");
+   app.draw_message(&bare());
+   app.action_labeled("Show media").press(&bare());
+
+   // Its author edits it meanwhile, which the copy with the sticker predates.
+   let edited = || bare().edited("2026-12-24T01:00:00.000000+00:00");
+   app.draw_message(&edited());
+   assert_eq!(app.edits().len(), 1);
+   assert_eq!(app.drawn().stickers(), 0);
+   assert_eq!(notes(app), ["Media hidden. Click to show."]);
+   assert!(app.action_labeled("Show media").shown_on(&edited()));
+
+   app.action_labeled("Show media").press(&edited());
+   assert_eq!(app.edits().len(), 1);
+   assert_eq!(app.drawn().stickers(), 1);
+   assert!(notes(app).is_empty());
+});
+
+scenario!(
+   notes_no_media_discord_still_draws,
+   storage = Some(r#"{"records":[{"id":"900","attachments":true,"stickers":true,"forwarded":[]}]}"#),
+   |app| {
+      if phone(app) {
+         return;
+      }
+      // Version 1.0.7 remembered a sticker as gone that Discord never let go.
+      app.draw_message(&sticker().file("photo.png"));
+      assert!(notes(app).is_empty());
+
+      let hidden = app.edited().expect("both go");
+      assert!(hidden.files().is_empty());
+      assert_eq!(app.drawn().stickers(), 0);
+      assert_eq!(notes(app).len(), 1);
+   }
+);
+
+scenario!(leaves_stickers_where_none_can_come_back, |app| {
+   app.stop_replacing();
+   let taken = app
+      .receive(Event::MessageCreate, &sticker().file("photo.png"))
+      .expect("Discord takes the message");
+   assert_eq!(taken.stickers(), 1);
+   assert!(taken.files().is_empty());
+   assert!(!app.action_labeled("Hide media").shown_on(&sticker()));
+
+   app.draw_message(&sticker());
+   app.action_labeled("Show media").press(&sticker());
+   assert_eq!(app.edited().expect("the file comes back").files(), ["photo.png"]);
+});
+
+scenario!(
+   says_so_of_a_sticker_that_cannot_come_back,
+   storage = Some(r#"{"records":[{"id":"900","stickers":true,"forwarded":[]}]}"#),
+   |app| {
+      app.stop_replacing();
+      app.draw_message(&bare());
+      assert_eq!(notes(app), [
+         "Sticker hidden. It shows once Discord loads the message again."
+      ]);
+      assert!(!app.action_labeled("Show media").shown_on(&bare()));
+      assert!(!app.click(&bare(), HeldKeys::default()));
+
+      let history: Vec<Received> = app.reads(Read::Messages { channel: 500 }, &[sticker()]);
+      assert_eq!(history[0].stickers(), 1);
+      app.draw_message(&sticker());
+      assert!(notes(app).is_empty());
+   }
+);
 
 scenario!(hides_and_shows_the_media_of_a_forwarded_message, |app| {
    let forward = || {
@@ -608,6 +776,10 @@ scenario!(says_where_show_is_once_clicks_are_off, |app| {
    assert_eq!(
       notes[0].text(),
       "Media hidden. Show media is in the message menu."
+   );
+   assert!(
+      !notes[0].pieces[0].icons.is_empty(),
+      "a picture comes before the text"
    );
 });
 
@@ -777,7 +949,7 @@ scenario!(hides_history_without_fetching_it_again, |app| {
    let history: Vec<Received> = app.reads(Read::Messages { channel: 500 }, &[post().sticker()]);
    assert!(history[0].files().is_empty());
    assert!(history[0].titles().is_empty());
-   assert_eq!(history[0].stickers(), 0);
+   assert_eq!(history[0].stickers(), usize::from(phone(app)));
    assert!(app.requests().is_empty());
    assert!(
       app.action_labeled("Show media")

@@ -128,6 +128,17 @@ interface rewrite {
    /// as any store takes it. After a minute no new store can try it, but running handlers
    /// still get to answer before it is reported rejected or expired.
    apply: async func(event: string, payloads: list<string>) -> list<result<_, apply-error>>;
+
+   /// Whether `replace` works. Never on phones, nor on a desktop build whose message parse
+   /// Sunbird doesn't find.
+   can-replace: func() -> bool;
+   /// Puts each of `messages`, whole ones as Discord sends them, in place of the one Discord
+   /// holds, answered like `apply`. As a MESSAGE_UPDATE it only takes the content, attachments,
+   /// embeds, components, flags, pin and poll of a message never edited: its stickers stay.
+   /// The message keeps the edit time it is given with, none included. One held with a newer
+   /// edit stays as it is. `bad-json` for one without its id, channel, author, content or
+   /// timestamp, `not-in-this-build` where `can-replace` is false.
+   replace: async func(messages: list<string>) -> list<result<_, apply-error>>;
 }
 
 interface rewrite-handler {

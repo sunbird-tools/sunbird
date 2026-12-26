@@ -14,7 +14,10 @@ use std::{
    hint::black_box,
    slice,
    str,
-   sync::Mutex,
+   sync::{
+      Mutex,
+      OnceLock,
+   },
 };
 
 use phoenix_sigs::{
@@ -218,6 +221,18 @@ extern "C" fn message_delete(
 /// them.
 static TAKEN: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+/// `parsed(name, name_len, data, data_len)`.
+type Parsed = extern "C" fn(*const u8, usize, *const u8, usize);
+
+/// What [`stand_in_gateway_parsed`] set.
+static PARSED: OnceLock<Parsed> = OnceLock::new();
+
+/// Has `parsed` run on each event [`accept`] takes, where Phoenix parses it.
+#[unsafe(no_mangle)]
+pub extern "C" fn stand_in_gateway_parsed(parsed: Parsed) {
+   let _ = PARSED.set(parsed);
+}
+
 /// The other signed-in account has none of the first account's channels.
 extern "C" fn accept(store: *mut Store, event: *const Event, _ctx: *mut c_void) -> HandlerResult {
    // SAFETY: dispatch passes the locked store and a live event.
@@ -228,6 +243,11 @@ extern "C" fn accept(store: *mut Store, event: *const Event, _ctx: *mut c_void) 
    let Some(data) = (unsafe { (*event).data.as_str() }).filter(|data| !data.is_empty()) else {
       return bad_payload();
    };
+   if let Some(parsed) = PARSED.get() {
+      // SAFETY: dispatch passes a live event.
+      let name = unsafe { (*event).name };
+      parsed(name.ptr, name.len, data.as_ptr(), data.len());
+   }
    TAKEN
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner)
