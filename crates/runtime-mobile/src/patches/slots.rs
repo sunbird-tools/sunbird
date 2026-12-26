@@ -1,6 +1,10 @@
 //! Slots: plugin nodes kept under Phoenix's parents, drawn and redrawn.
 
-use std::collections::HashSet;
+use std::{
+   collections::HashSet,
+   thread,
+   time::Duration,
+};
 
 use phoenix_ui_mobile::{
    Op,
@@ -38,6 +42,10 @@ use crate::patches::{
 /// waits up to 20 ms for the plugin, so this outlasts the 250 ms plugins were
 /// seen busy with READY on a phone, while the worker's other jobs go between.
 const BUSY_TRIES: u8 = 16;
+/// How often and how far apart it is asked about a message Phoenix has yet to
+/// save, which took it up to 2.6 seconds. The first wait can be shorter.
+const SAVE_TRIES: u8 = 6;
+const SAVE_WAIT: Duration = Duration::from_secs(1);
 
 impl Patches {
    /// Forgets the slots and anchors under or at `deleted` nodes. Returns the
@@ -540,6 +548,15 @@ impl Patches {
       ops
    }
 
+   /// Asks again what could not be asked about messages not saved yet. Only the
+   /// answers draw something.
+   pub fn ask_unsaved(&mut self) -> Vec<Op> {
+      for (contribution, place) in self.unsaved.drain(..) {
+         queue(Job::Evaluate(contribution, place));
+      }
+      Vec::new()
+   }
+
    /// Records a plugin's answer and redraws the slots it was for.
    pub fn evaluated(
       &mut self,
@@ -565,9 +582,29 @@ impl Patches {
                .cloned()
                .unwrap_or(Outcome::Text(None))
          },
+         Outcome::Unsaved => {
+            let tries = self.waited.entry(key.clone()).or_default();
+            *tries += 1;
+            if *tries < SAVE_TRIES && (!self.unsaved.is_empty() || ask_unsaved_later()) {
+               self.unsaved.push(key.clone());
+               // What it said last at a distance was about another message.
+               let drawn = matches!(key.1, Place::MessageNear { .. })
+                  && self.results.remove(&key).is_some_and(|was| shows(&was));
+               let target = self
+                  .contributions
+                  .iter()
+                  .find(|known| known.id == contribution)
+                  .map(|known| known.target);
+               return target
+                  .filter(|_| drawn)
+                  .map_or_else(Vec::new, |target| self.redraw_at(target, &key.1));
+            }
+            Outcome::Text(None)
+         },
          outcome => outcome,
       };
       self.busy.remove(&key);
+      self.waited.remove(&key);
       self.pending.remove(&key);
       let again = self.stale.remove(&key);
       let Some(target) = self
@@ -590,8 +627,6 @@ impl Patches {
       if self.results.len() >= RESULTS_CAP {
          self.results.clear();
       }
-      let shows =
-         |outcome: &Outcome| !matches!(outcome, Outcome::Text(None) | Outcome::Shown(false));
       let visible = shows(&outcome);
       // A row that shows as it did stays as it is drawn.
       let same = matches!(
@@ -619,13 +654,18 @@ impl Patches {
       if !tints && (same || (!visible && !was.as_ref().is_some_and(shows))) {
          return Vec::new();
       }
+      self.redraw_at(target, &place)
+   }
+
+   /// Draws the slots `target` has at `place` anew.
+   fn redraw_at(&mut self, target: Target, place: &Place) -> Vec<Op> {
       let mut out = Vec::new();
       let mut deletes = Vec::new();
       let mut touched = HashSet::new();
       for index in 0..self.slots.len() {
          let slot = &self.slots[index];
          if !matches!(slot.kind, SlotKind::Target(drawn) if drawn.drawn_by() == target)
-            || slot.place != place
+            || slot.place != *place
          {
             continue;
          }
@@ -661,6 +701,34 @@ impl Patches {
       }
       out
    }
+}
+
+/// Whether a plugin's answer draws something.
+const fn shows(outcome: &Outcome) -> bool {
+   !matches!(outcome, Outcome::Text(None) | Outcome::Shown(false))
+}
+
+/// `outcome` of a menu row asked about before its message was saved. A
+/// JavaScript plugin may show it without the message; a no waits for it.
+pub fn without_message(outcome: Outcome) -> Outcome {
+   if shows(&outcome) {
+      outcome
+   } else {
+      Outcome::Unsaved
+   }
+}
+
+/// Has the worker ask again about messages not saved yet, in a moment. Returns
+/// whether it will.
+fn ask_unsaved_later() -> bool {
+   let spawned = thread::Builder::new().spawn(|| {
+      thread::sleep(SAVE_WAIT);
+      queue(Job::AskUnsaved);
+   });
+   if let Err(err) = &spawned {
+      log::warn!("patches: no thread to wait for a save: {err}");
+   }
+   spawned.is_ok()
 }
 
 /// The row a mark sits in within the gutter of a message without a header: at
@@ -936,6 +1004,134 @@ mod tests {
       assert!(gone.is_empty(), "the other message had no line yet");
       assert_eq!(place(&patches), None);
       assert_eq!(patches.merged(13), [14, 17, 16]);
+   }
+
+   #[test]
+   fn a_message_not_saved_yet_is_asked_about_again() {
+      let place = Place::MessageNear {
+         anchor: "100000000000000001".to_owned(),
+         offset: 1,
+      };
+      let mut patches = Patches::default();
+      let id = ContributionId::next();
+      patches.contributions.push(Contribution {
+         id,
+         plugin: "hide-media".to_owned(),
+         target: Target::Content,
+         label: String::new(),
+         icon: None,
+         tint: None,
+         danger: false,
+         priority: 0,
+         conditional: false,
+      });
+      let key = (id, place.clone());
+
+      patches.evaluated(id, place.clone(), Outcome::Unsaved);
+      assert_eq!(asked(id, &place), 0, "not before it had time to be saved");
+      assert!(!patches.results.contains_key(&key), "nothing is known yet");
+      patches.ask_unsaved();
+      assert_eq!(asked(id, &place), 1);
+      patches.evaluated(id, place.clone(), Outcome::Text(None));
+      assert!(patches.results.contains_key(&key));
+
+      // The wait takes none of the asks a busy plugin gets.
+      patches.evaluated(id, place.clone(), Outcome::Unsaved);
+      patches.ask_unsaved();
+      for _ in 0..BUSY_TRIES {
+         assert_eq!(asked(id, &place), 1);
+         patches.evaluated(id, place.clone(), Outcome::Busy);
+      }
+      assert_eq!(asked(id, &place), 0);
+
+      // One that is never saved is not asked about forever.
+      let mut asks = 0;
+      for _ in 0..SAVE_TRIES {
+         patches.evaluated(id, place.clone(), Outcome::Unsaved);
+         patches.ask_unsaved();
+         asks += asked(id, &place);
+      }
+      assert_eq!(asks, usize::from(SAVE_TRIES) - 1);
+   }
+
+   #[test]
+   fn what_was_said_about_another_message_goes_while_one_is_waited_for() {
+      let near = Place::MessageNear {
+         anchor: "100000000000000001".to_owned(),
+         offset: 1,
+      };
+      let own = Place::Message("100000000000000002".to_owned());
+      for (place, stays) in [(near, false), (own, true)] {
+         let mut patches = Patches {
+            next_id: 1000,
+            ..Patches::default()
+         };
+         let view = |id| {
+            Op::Create {
+               id,
+               kind: ViewKind::View,
+               props: Vec::new(),
+            }
+         };
+         patches.mirror.apply(
+            &[Op::Root { id: 1 }, view(1), view(2), Op::Children {
+               id:  1,
+               ids: vec![2],
+            }],
+            true,
+         );
+         let id = ContributionId::next();
+         patches.contributions.push(Contribution {
+            id,
+            plugin: "hide-media".to_owned(),
+            target: Target::Content,
+            label: String::new(),
+            icon: None,
+            tint: None,
+            danger: false,
+            priority: 0,
+            conditional: false,
+         });
+         patches.slots.push(Slot {
+            kind:   SlotKind::Target(Target::Content),
+            anchor: 2,
+            parent: 1,
+            before: Before::End,
+            place:  place.clone(),
+            roots:  Vec::new(),
+            all:    Vec::new(),
+         });
+         let note = Outcome::Text(Some(Rendered {
+            pieces: vec![Piece {
+               text: "Media hidden".to_owned(),
+               ..Piece::default()
+            }],
+            tint:   None,
+         }));
+         patches.evaluated(id, place.clone(), note);
+         assert_eq!(patches.slots[0].roots.len(), 1);
+
+         patches.pending.insert((id, place.clone()));
+         patches.evaluated(id, place.clone(), Outcome::Unsaved);
+         assert_eq!(
+            patches.slots[0].roots.len(),
+            usize::from(stays),
+            "{place:?}"
+         );
+         assert_eq!(asked(id, &place), 0, "it is asked once the wait is over");
+      }
+   }
+
+   #[test]
+   fn a_row_that_shows_without_its_message_does_so_at_once() {
+      assert!(matches!(
+         without_message(Outcome::Shown(true)),
+         Outcome::Shown(true)
+      ));
+      assert!(matches!(
+         without_message(Outcome::Shown(false)),
+         Outcome::Unsaved
+      ));
    }
 
    /// How often `id` was asked about `place` since the last look.

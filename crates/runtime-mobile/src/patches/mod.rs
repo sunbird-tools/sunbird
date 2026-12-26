@@ -197,6 +197,9 @@ pub enum Outcome {
    },
    /// The plugin was busy, so it is asked again instead of remembered.
    Busy,
+   /// Phoenix draws a new message a few seconds before it saves it, and only
+   /// then can the plugin be told which it is. It is asked again later.
+   Unsaved,
 }
 
 /// A piece of a profile tab's page. `handler` indexes the callbacks the
@@ -487,6 +490,10 @@ struct Patches {
    users:          HashMap<Place, Option<String>>,
    /// Member slots that take the room a stretched name had, by parent.
    grown:          HashSet<i32>,
+   /// Questions about messages Phoenix had not saved yet.
+   unsaved:        Vec<(ContributionId, Place)>,
+   /// How often each of them was asked.
+   waited:         HashMap<(ContributionId, Place), u8>,
    /// Ops for Phoenix's own nodes, sent after the batch that creates them.
    late:           Vec<Op>,
    /// Message text color plugins asked for, by message id.
@@ -653,6 +660,9 @@ pub fn remove(id: ContributionId) {
       .retain(|(contribution, _), _| *contribution != id);
    // An answer on its way for it asks nothing further.
    state.stale.retain(|(contribution, _)| *contribution != id);
+   state
+      .waited
+      .retain(|(contribution, _), _| *contribution != id);
    drop(state);
    queue(Job::Refresh(target));
 }
@@ -888,6 +898,9 @@ pub fn forget(plugin: &str) {
    state
       .stale
       .retain(|(contribution, _)| !gone.contains(contribution));
+   state
+      .waited
+      .retain(|(contribution, _), _| !gone.contains(contribution));
    let had_commands = state
       .commands
       .iter()

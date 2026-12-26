@@ -68,6 +68,7 @@ use crate::{
       pages::PageSection,
       patches,
       profile,
+      slots::without_message,
       targets::Target,
       tree,
       wasm,
@@ -80,6 +81,8 @@ pub enum Job {
    ConfirmDelete(i32, Place),
    Evaluate(ContributionId, Place),
    Evaluated(ContributionId, Place, Outcome),
+   /// Ask again about messages Phoenix had not saved.
+   AskUnsaved,
    Press(ContributionId, Place, Option<u32>),
    Suggest,
    /// Fits the message box to what is typed in it.
@@ -302,6 +305,7 @@ pub fn try_queue(job: Job) -> bool {
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().refreshed(target),
+      Job::AskUnsaved => patches().ask_unsaved(),
       Job::ConfirmDelete(id, on) => delete_confirm::answer(id, on),
       Job::Select {
          pager,
@@ -465,28 +469,37 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
             | Target::ServerAction
       )
    );
-   let context = if action {
-      press_context(&place)
+   let (pressed, waits) = if action || matches!(place, Place::MessageNear { .. }) {
+      let (context, waits) = saved_context(&place);
+      (Some(context), waits)
    } else {
-      let message_id = match &place {
-         Place::Message(id) => Some(id.clone()),
-         // A message without text whose row names it nowhere.
-         Place::MessageNear { .. } => press_context(&place).message_id,
-         _ => None,
-      };
-      // Read apart: a guard held in the literal below would lock out
-      // `press_context`, which takes it too.
-      let channel_id = patches().channel.clone();
-      UiContext {
-         channel_id,
-         message_id,
-         user_id:         match &place {
-            Place::User(id) => id.clone(),
-            _ => None,
-         },
-         current_user_id: None,
-         message:         None,
-      }
+      (None, false)
+   };
+   if waits && !action {
+      return patches().evaluated(contribution, place, Outcome::Unsaved);
+   }
+   let context = match pressed {
+      Some(context) if action => context,
+      pressed => {
+         let message_id = match &place {
+            Place::Message(id) => Some(id.clone()),
+            // A message without text whose row names it nowhere.
+            _ => pressed.and_then(|context| context.message_id),
+         };
+         // Read apart: a guard held in the literal below would lock out
+         // `press_context`, which takes it too.
+         let channel_id = patches().channel.clone();
+         UiContext {
+            channel_id,
+            message_id,
+            user_id:         match &place {
+               Place::User(id) => id.clone(),
+               _ => None,
+            },
+            current_user_id: None,
+            message:         None,
+         }
+      },
    };
    let owned = match &place {
       _ if action => wasm::visible(contribution, subject(&place, &context)),
@@ -505,6 +518,11 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
          .and_then(|engine| ui_evaluate(&engine, contribution, &place, &context))
    });
    outcome.map_or_else(Vec::new, |outcome| {
+      let outcome = if waits {
+         without_message(outcome)
+      } else {
+         outcome
+      };
       patches().evaluated(contribution, place, outcome)
    })
 }
@@ -518,7 +536,14 @@ fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
    } else {
       let user = match &place {
          Place::User(user) => user.clone(),
-         Place::Message(message) => message_author(message),
+         Place::Message(message) => {
+            let author = message_author(message);
+            if author.is_none() && unsaved(&place) {
+               return patches().evaluated(contribution, place, Outcome::Unsaved);
+            }
+            // It may have been saved since it was looked for.
+            author.or_else(|| message_author(message))
+         },
          Place::Channel(channel) => {
             match dm_recipient(channel) {
                Recipient::One(user) => Some(user),
@@ -808,6 +833,54 @@ pub fn press_context(place: &Place) -> UiContext {
       patches().channel.clone_from(&context.channel_id);
    }
    context
+}
+
+/// [`press_context`], and whether it lacks a message Phoenix has yet to save.
+fn saved_context(place: &Place) -> (UiContext, bool) {
+   let context = press_context(place);
+   if context.message.is_some() || !matches!(place, Place::Message(_) | Place::MessageNear { .. }) {
+      return (context, false);
+   }
+   if unsaved(place) {
+      return (context, true);
+   }
+   // It may have been saved since it was looked for.
+   (press_context(place), false)
+}
+
+/// Whether the message at `place` is not saved, and new enough that Phoenix may
+/// yet do so.
+fn unsaved(place: &Place) -> bool {
+   /// The messages saved after one in its channel, whose keys start with it.
+   const AFTER: &str = "SELECT (SELECT count(*) FROM messages m WHERE m.k > a.k AND m.k < \
+                        substr(a.k, 1, 20) || ';') AS n FROM messages a WHERE a.k LIKE ? LIMIT 1";
+   /// Whether one is not much older than the newest saved in any channel. Ten
+   /// seconds in an id make up for messages that came out of order.
+   const RECENT: &str = "SELECT coalesce(max(CAST(substr(k, 22) AS INTEGER)) - (10000 << 22) <= \
+                         CAST(? AS INTEGER), 1) AS n FROM messages";
+   let (anchor, offset) = match place {
+      Place::Message(id) => (id, 0),
+      Place::MessageNear { anchor, offset } => (anchor, *offset),
+      _ => return false,
+   };
+   let database =
+      phoenix_runtime::state().and_then(|state| store::database(&state.files_dir()).ok());
+   let Some(database) = database else {
+      return false;
+   };
+   let number = |sql: &str, arg: String| {
+      let rows = store::query(&database, sql, &[arg])
+         .inspect_err(|err| log::warn!("patches: {sql}: {err}"))
+         .ok()?;
+      match rows.first("n")? {
+         store::Cell::Integer(n) => Some(*n),
+         _ => None,
+      }
+   };
+   number(AFTER, format!("%:{anchor:0>20}")).map_or_else(
+      || number(RECENT, anchor.clone()) == Some(1),
+      |after| after < i64::from(offset),
+   )
 }
 
 impl Patches {
