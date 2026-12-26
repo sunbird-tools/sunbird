@@ -96,6 +96,8 @@ pub mod profiles;
 #[cfg(desktop_locators)]
 pub mod rail;
 #[cfg(desktop_locators)]
+pub mod reaction_pill;
+#[cfg(desktop_locators)]
 pub mod reactions;
 #[cfg(desktop_locators)]
 pub mod ready;
@@ -1465,6 +1467,16 @@ pub const LOCATORS: &[Locator] = &[
             hookable(ix, found.wayland)?,
             hookable(ix, found.x11)?
          ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "reaction pill",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            reaction_pill::reaction_pill(ix).map(|found| format!("{found:x?}"))
+         })
       },
    },
    #[cfg(desktop_locators)]

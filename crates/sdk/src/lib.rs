@@ -416,6 +416,12 @@ names! {
       /// for the characters left. Over the limit Discord's own count stays. Hosts from before it
       /// refuse it as `not-found-in-this-build`.
       ComposerCount = "composer-count",
+      /// Inside a message's reaction pills, after each count, on Desktop x86-64 Windows and
+      /// Linux. The id is the message's, and the piece at a reaction's index among the message's
+      /// reactions draws in its pill: each icon's `uri` as a round picture, then the text.
+      /// Two reactions with custom emoji of one name are left as they are.
+      /// Hosts from before it refuse it as `not-found-in-this-build`.
+      MessageReactions = "message-reactions",
    }
 }
 

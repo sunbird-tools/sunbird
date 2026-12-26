@@ -105,6 +105,8 @@ mod os;
 #[cfg(x86_desktop)]
 mod profiles;
 mod rail_row;
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+mod reaction_pills;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod read_state;
@@ -684,6 +686,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_fade", || message_fade::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("char_count", || char_count::install(&image, &ix));
+   #[cfg(all(x86_desktop, not(target_os = "macos")))]
+   feature("reaction_pills", || reaction_pills::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
@@ -2352,6 +2356,10 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
       Decoration::ComposerCount => char_count::redecorate(),
       #[cfg(not(x86_desktop))]
       Decoration::ComposerCount => {},
+      #[cfg(all(x86_desktop, not(target_os = "macos")))]
+      Decoration::MessageReactions => reaction_pills::redecorate(id),
+      #[cfg(not(all(x86_desktop, not(target_os = "macos"))))]
+      Decoration::MessageReactions => {},
       Decoration::MemberName
       | Decoration::AuthorName
       | Decoration::ChannelStart
