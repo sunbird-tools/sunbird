@@ -26,7 +26,10 @@ use crate::{
          self,
          Val,
       },
-      op::decode_head,
+      op::{
+         LogicOp,
+         decode_head,
+      },
    },
    locate::{
       abi::{
@@ -1601,13 +1604,37 @@ fn entry_arg(isa: Isa, expr: Expr) -> Option<usize> {
    }
 }
 
+/// The fifth argument on entry, a return slot counted.
+fn fifth_arg(isa: Isa) -> Option<Expr> {
+   match isa {
+      Isa::X86_64 { win64: true } => Some(Expr::Stack(0x28).field(0, 8)),
+      _ => isa.slot_arg(3).map(Expr::Arg),
+   }
+}
+
+/// Whether `steps` compare the word their fifth argument points at with `tag`
+/// and past the branch read the byte behind it, an enum's one-byte payload.
+pub(super) fn reads_tagged_byte(ix: &Index<'_>, steps: &[Step], tag: u64) -> bool {
+   let Some(value) = fifth_arg(ix.isa) else {
+      return false;
+   };
+   let tagged = (value.clone().field(0, 8), Expr::Imm(tag));
+   let (mut checked, mut read) = (false, false);
+   trace(ix, steps, |step, regs| {
+      match comparison(ix, step, regs) {
+         Some(compared) => checked = compared == tagged,
+         None => checked &= !matches!(step.op, Op::Jump(_) | Op::Ret),
+      }
+      read |= checked
+         && matches!(step.op, Op::Load { base, offset: 8, size: 1, .. } if regs.get(base) == value);
+   });
+   read
+}
+
 /// The DM renderer first consults the theme through the App at the start of
 /// its Context. The same accessor independently identifies direct App refs.
 pub(super) fn context_app_accessor(ix: &Index<'_>, row: &Func<'_>) -> Option<usize> {
-   let context = match ix.isa {
-      Isa::X86_64 { win64: true } => Expr::Stack(0x28).field(0, 8),
-      isa => Expr::Arg(isa.slot_arg(3)?),
-   };
+   let context = fifth_arg(ix.isa)?;
    let receiver = ix.isa.arg(0)?;
    let app = context.field(0, 8);
    let steps = row.flat_steps();
@@ -2367,6 +2394,14 @@ impl Trace {
                }
             }
          },
+         // arm64's `mov` of a bitmask.
+         Op::Logic {
+            op: LogicOp::Or,
+            dst,
+            lhs,
+            src: Value::Imm(value),
+            ..
+         } if ix.isa.zero() == Some(lhs) => writes.push((dst, Expr::Imm(value))),
          _ => writes.extend(arithmetic(ix, step, self)),
       }
       let clobbered = if clobbers_args {
