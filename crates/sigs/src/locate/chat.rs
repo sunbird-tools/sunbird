@@ -414,9 +414,10 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
    id.or_else(|| borrowed_id(ix, builder, &steps, at, &path[ctor + 1..]))
 }
 
-/// Windows 2.0.101989 passes the action by reference. Both the item builder
-/// and the ID function switch on its first byte. Follow that same reference
-/// through the constructor's case to the first call in the shared tail.
+/// Builds from 2.0.101989 on pass the action by reference. Both the item
+/// builder and the ID function switch on its first byte. Follow that same
+/// reference through the constructor's case to the first call in the shared
+/// tail.
 fn borrowed_id(
    ix: &Index<'_>,
    builder: &Func<'_>,
@@ -424,14 +425,11 @@ fn borrowed_id(
    at: usize,
    tail: &[Step],
 ) -> Option<Vec<u8>> {
-   if !matches!(ix.isa, Isa::X86_64 { win64: true }) {
-      return None;
-   }
    let action = ix.isa.slot_arg(1)?;
    let first = ix.isa.arg(0)?;
    let jump = steps[..at].iter().position(flow::jumps_away)?;
    let head = &steps[..=jump];
-   let table = tag_table(head, action)?;
+   let cases = Cases::by_tag(ix, head, action)?;
    let begin = steps[..at].iter().rposition(|step| {
       flow::jumps_away(step) || matches!(step.op, Op::Jump(_) | Op::Branch(_) | Op::Ret)
    })? + 1;
@@ -447,13 +445,10 @@ fn borrowed_id(
    if !same {
       return None;
    }
-   let id_func = ix.func(id).ok()?;
-   tag_table(&id_func.steps(), first)?;
+   Cases::by_tag(ix, &ix.func(id).ok()?.steps(), first)?;
    let mut number = None;
    for index in 0..=usize::from(u8::MAX) {
-      let entry = table.checked_add(4 * index)?;
-      let offset = i32::from_le_bytes(ix.image.read(entry, 4)?.try_into().ok()?);
-      let target = table.checked_add_signed(isize::try_from(offset).ok()?)?;
+      let target = cases.start(ix, index)?;
       if !(builder.start..builder.end).contains(&target) {
          break;
       }
@@ -464,61 +459,100 @@ fn borrowed_id(
    action_id(ix, id, number?)
 }
 
-fn tag_table(steps: &[Step], action: Reg) -> Option<usize> {
-   let jump = steps.iter().position(flow::jumps_away)?;
-   let [tag, table, entry, _] = steps.get(jump.checked_sub(4)?..jump)? else {
-      return None;
-   };
-   let Op::Load {
-      reg,
-      base,
-      offset: 0,
-      size: 1,
-   } = tag.op
-   else {
-      return None;
-   };
-   let Op::Addr { reg: addr, target } = table.op else {
-      return None;
-   };
-   (base == action
-      && matches!(entry.op,
-         Op::LoadIndexed { base, index, offset: 0, scale: 4, size: 4, .. }
-         if base == addr && index == reg
-      ))
-   .then_some(target)
+/// The jump table a `match` picks its case from.
+struct Cases {
+   /// The step loading an entry, and the register with the entry's number.
+   load:  usize,
+   index: Reg,
+   table: usize,
+   width: usize,
+   /// The code entries count from: the table itself for x86's `i32`s, what an
+   /// `adr` names for arm64's counts of instructions.
+   from:  usize,
+}
+
+impl Cases {
+   fn of(ix: &Index<'_>, steps: &[Step]) -> Option<Self> {
+      let jump = steps.iter().position(flow::jumps_away)?;
+      let regs = crate::locate::regs_of(ix, &steps[..=jump]);
+      let (load, base, index, size) =
+         steps[..jump]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(at, step)| {
+               match step.op {
+                  Op::LoadIndexed {
+                     base,
+                     index,
+                     scale,
+                     offset: 0,
+                     size,
+                     ..
+                  } if scale == size => Some((at, base, index, size)),
+                  _ => None,
+               }
+            })?;
+      let from = match (steps[jump].native, size) {
+         (Native::X86(_), 4) => base,
+         (Native::Arm64(Insn::Br { rn }), 1 | 2) => rn,
+         _ => return None,
+      };
+      let [Val::Addr(table), Val::Addr(from)] =
+         [base, from].map(|reg| regs[load][usize::from(reg)])
+      else {
+         return None;
+      };
+      Some(Self {
+         load,
+         index,
+         table,
+         width: usize::from(size),
+         from,
+      })
+   }
+
+   /// The table `steps` pick from by the first byte behind `tagged`.
+   fn by_tag(ix: &Index<'_>, steps: &[Step], tagged: Reg) -> Option<Self> {
+      let cases = Self::of(ix, steps)?;
+      let tag = steps[..cases.load]
+         .iter()
+         .rfind(|step| step.writes & (1 << cases.index) != 0)?;
+      matches!(tag.op, Op::Load { base, offset: 0, size: 1, .. } if base == tagged).then_some(cases)
+   }
+
+   /// Where case `index` starts.
+   fn start(&self, ix: &Index<'_>, index: usize) -> Option<usize> {
+      let entry = self.table.checked_add(self.width * index)?;
+      match *ix.image.read(entry, self.width)? {
+         [skip] => self.from.checked_add(4 * usize::from(skip)),
+         [low, high] => {
+            self
+               .from
+               .checked_add(4 * usize::from(u16::from_le_bytes([low, high])))
+         },
+         [a, b, c, d] => {
+            let offset = i32::from_le_bytes([a, b, c, d]);
+            self.from.checked_add_signed(isize::try_from(offset).ok()?)
+         },
+         _ => None,
+      }
+   }
 }
 
 /// What `func`, an action's id function, returns for action `number`: the
-/// `&'static str` the case its jump table picks returns. x86 tables hold each
-/// case's offset from the table as an `i32`.
+/// `&'static str` the case its jump table picks returns.
 fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
    const CASES: usize = 256;
    const LONGEST: u64 = 64;
-   if !matches!(ix.isa, Isa::X86_64 { .. }) {
-      return None;
-   }
    let func = ix.function(func)?;
-   let steps = func.steps();
-   let table = steps.iter().enumerate().find_map(|(at, step)| {
-      let Op::Addr { reg, target } = step.op else {
-         return None;
-      };
-      steps[at + 1..]
-         .iter()
-         .take(3)
-         .any(|step| {
-            matches!(step.op, Op::LoadIndexed { base, scale: 4, size: 4, .. } if base == reg)
-         })
-         .then_some(target)
-   })?;
+   let cases = Cases::of(ix, &func.steps())?;
    if number >= CASES {
       return None;
    }
    let mut case = None;
    for index in 0..=number {
-      let offset = i32::from_le_bytes(ix.image.read(table + 4 * index, 4)?.try_into().ok()?);
-      let target = table.checked_add_signed(isize::try_from(offset).ok()?)?;
+      let target = cases.start(ix, index)?;
       if !(func.start..func.end).contains(&target) {
          return None;
       }
@@ -537,7 +571,8 @@ fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
    let ret = block.iter().take(8).position(|step| step.op == Op::Ret)?;
    let regs = crate::locate::regs_of(ix, &block[..=ret]);
    // A `&str` comes back in the first two return registers.
-   let (Val::Addr(text), Val::Imm(size @ 1..=LONGEST)) = (regs[ret][0], regs[ret][2]) else {
+   let second = if ix.isa == Isa::Aarch64 { 1 } else { 2 };
+   let (Val::Addr(text), Val::Imm(size @ 1..=LONGEST)) = (regs[ret][0], regs[ret][second]) else {
       return None;
    };
    ix.image

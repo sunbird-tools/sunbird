@@ -379,7 +379,7 @@ fn constant(ix: &Index<'_>, regs: &Regs, value: Value) -> Option<u64> {
 
 /// Each 8-byte word a step stores, as `(base, offset, value)`.
 #[cfg(desktop_locators)]
-fn stored_words(ix: &Index<'_>, step: &Step) -> Vec<(Reg, isize, Value)> {
+pub(super) fn stored_words(ix: &Index<'_>, step: &Step) -> Vec<(Reg, isize, Value)> {
    match step.op {
       Op::Store {
          value,
@@ -1328,37 +1328,52 @@ fn menu_rows(ix: &Index<'_>, build: usize, item_size: usize) -> Found<usize> {
    only(behind, "the menu rows step")
 }
 
-/// On Windows 2.0.101989 the user menu's named builder returns a list of
-/// row kinds. Its caller passes the same user id through and both its short
+/// From 2.0.101989 on the user menu's named builder returns a list of row
+/// kinds. Its caller passes the same user id through and both its short
 /// and full menus end in the same conversion from `Vec<MenuItem>`.
 #[cfg(desktop_locators)]
 fn wrapped_user_menu(ix: &Index<'_>, kinds: usize, item_size: usize) -> Found<TargetMenu> {
+   const OUT: isize = 0;
+   const ID: isize = 1;
    let parent = ix.func(kinds)?.callers().one("the user menu wrapper")?;
    crate::locate::hookable(ix, parent.start)?;
    crate::locate::passes_on(ix, &parent)?;
    Abi::sret(&[Scalar]).check(ix, "user menu wrapper", parent.start)?;
    let id = ix.isa.slot_arg(0).ok_or("no user id argument")?;
    let out = ix.isa.sret();
-   let steps = parent.flat_steps();
-   let mut forwarded = Vec::new();
-   flow::follow(ix.isa, &steps, id, |step, holds| {
-      if step.op == Op::Call(kinds) && holds(id) {
-         forwarded.push(step.at);
-      }
-   });
-   let call = only(forwarded, "the forwarded user menu id")?;
-   let mut finish = Vec::new();
-   flow::follow(ix.isa, &steps, out, |step, holds| {
-      if let Op::Call(target) = step.op
-         && holds(out)
-      {
-         finish.push((step.at, target));
-      }
-   });
-   let [(before, rows), (after, other)] = finish[..] else {
+   let mut steps = parent.flat_steps();
+   steps.retain(crate::locate::commands::reached());
+   let steps = seeded_steps(ix, steps, &[(out, OUT), (id, ID)]);
+   let regs = regs_of(ix, &steps);
+   let calls = call_steps(&steps);
+   let given = |reg: Reg, arg: isize| {
+      calls
+         .iter()
+         .copied()
+         .filter(|&(at, _)| arg_offset(regs[at][usize::from(reg)]) == Some(arg))
+         .collect::<Vec<_>>()
+   };
+   let forwarded = given(id, ID)
+      .into_iter()
+      .filter(|&(_, target)| target == kinds)
+      .collect();
+   let (call, _) = only(forwarded, "the forwarded user menu id")?;
+   let [(first, rows), (second, other)] = given(out, OUT)[..] else {
       return Err("expected two user menu return paths".to_owned());
    };
-   if before >= call || after <= call || rows != other {
+   // The full menu runs on from the kinds to its conversion. The short one,
+   // laid out before it or after, is a path of its own.
+   let run = |at: usize| {
+      let end = steps[at..]
+         .iter()
+         .position(|step| matches!(step.op, Op::Jump(_) | Op::Ret));
+      at..end.map_or(steps.len(), |end| at + end)
+   };
+   let full = run(call);
+   if rows != other
+      || !(full.contains(&first) || full.contains(&second))
+      || run(first).contains(&second)
+   {
       return Err("user menu return paths disagree".to_owned());
    }
    let func = ix.func(rows)?;
@@ -1383,6 +1398,9 @@ fn consumes_menu_items(ix: &Index<'_>, steps: &[Step], item_size: usize) -> bool
    let Some(vec) = ix.isa.slot_arg(0) else {
       return false;
    };
+   if ix.isa == crate::index::Isa::Aarch64 {
+      return ends_menu_items(ix, steps, vec, item_size);
+   }
    let mut cap = false;
    let mut ptr = false;
    let mut stride = false;
@@ -1416,6 +1434,60 @@ fn consumes_menu_items(ix: &Index<'_>, steps: &[Step], item_size: usize) -> bool
       }
    });
    cap && ptr && stride && !stores
+}
+
+/// [`consumes_menu_items`] on arm64, which loads the capacity and pointer in
+/// one `ldp` and ends the iterator at `madd end, len, size, ptr`.
+#[cfg(desktop_locators)]
+fn ends_menu_items(ix: &Index<'_>, steps: &[Step], vec: Reg, item_size: usize) -> bool {
+   use phoenix_hook::arm64::Insn;
+
+   use crate::{
+      index::Native,
+      locate::ARG,
+   };
+   const MADD_MASK: u32 = 0xFFE0_8000;
+   const MADD: u32 = 0x9B00_0000;
+   let field = |offset| {
+      Val::Spilled {
+         slot: ARG + offset,
+         bias: 0,
+      }
+   };
+   let ends = [field(0x10), Val::Imm(item_size as u64), field(8)];
+   let mut cap = false;
+   let mut stride = false;
+   let mut stores = false;
+   let steps = seeded_steps(ix, steps.to_vec(), &[(vec, 0)]);
+   flow::walk(ix.isa, &steps, |_, step, regs| {
+      let in_vec = |base: Reg| arg_offset(regs[usize::from(base)]).is_some();
+      match step.op {
+         Op::Load {
+            base,
+            offset: 0,
+            size: 8,
+            ..
+         }
+         | Op::LoadPair {
+            base,
+            offset: 0,
+            size: 8,
+            ..
+         } => cap |= in_vec(base),
+         Op::Store { base, .. }
+         | Op::StorePair { base, .. }
+         | Op::VecStore { base, .. }
+         | Op::VecStorePair { base, .. }
+         | Op::Atomic { base, .. } => stores |= in_vec(base),
+         _ => {},
+      }
+      if let Native::Arm64(Insn::Other(word)) = step.native
+         && word & MADD_MASK == MADD
+      {
+         stride |= [5, 16, 10].map(|shift| regs[(word >> shift & 31) as usize]) == ends;
+      }
+   });
+   cap && stride && !stores
 }
 
 #[cfg(desktop_locators)]
@@ -1454,6 +1526,29 @@ fn user_rows_require_the_menu_vector_and_its_item_stride() {
    assert!(!matches(0, 8, 16, 0x228, &[]));
    assert!(!matches(0, 8, 16, 0x220, &[0x48, 0x89, 0x42, 0x10]));
    assert!(!matches(0, 8, 16, 0x220, &[0x48, 0x83, 0x42, 0x10, 1]));
+
+   let matches = |change: &[(usize, u32)]| {
+      let mut code = [
+         0xAA00_03F4, // mov x20, x0
+         0xA940_2688, // ldp x8, x9, [x20]
+         0xF940_0A8A, // ldr x10, [x20, #0x10]
+         0x5280_440B, // mov w11, #0x220
+         0x9B0B_254A, // madd x10, x10, x11, x9
+         0xA903_A7E9, // stp x9, x9, [sp, #0x38]
+      ];
+      for &(at, word) in change {
+         code[at] = word;
+      }
+      crate::index::test_image::arm64(&code, |ix| {
+         let end = BASE + size_of_val(&code);
+         consumes_menu_items(ix, &op::decode(ix.image, ix.isa, BASE, end), 0x220)
+      })
+   };
+   assert!(matches(&[]));
+   assert!(!matches(&[(2, 0xF940_068A)])); // ldr x10, [x20, #8]
+   assert!(!matches(&[(3, 0x5280_430B)])); // mov w11, #0x218
+   assert!(!matches(&[(4, 0x9B0B_214A)])); // madd x10, x10, x11, x8
+   assert!(!matches(&[(5, 0xF900_0A8A)])); // str x10, [x20, #0x10]
 }
 
 /// The menus on a person, a channel and a server.
@@ -1484,7 +1579,7 @@ pub fn target_menus(ix: &Index<'_>, item_size: usize) -> Found<TargetMenus> {
          Err(err) => {
             item_menu(ix, build)
                .or_else(|other| {
-                  if what == "user" && matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+                  if what == "user" {
                      wrapped_user_menu(ix, build, item_size)
                   } else {
                      Err(other)
