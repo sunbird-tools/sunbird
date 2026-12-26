@@ -252,6 +252,7 @@ Both TypeScript manifests and Rust plugin attributes accept a single target (`pl
 | API | Use it for |
 |---|---|
 | `phoenix.gateway`, `phoenix.on`, `phoenix.hook` | Watching or changing gateway events as Phoenix handles them. |
+| `phoenix.voice` | Changing or dropping the voice gateway frames the client sends (desktop). |
 | `phoenix.ui` | Buttons, message accessories and actions, decorations, server tooltips, profile content, dialogs, pages, notifications, clipboard, and toasts. |
 | `phoenix.commands` | Slash commands in the message box. |
 | `phoenix.messages` | Local-only messages and interceptors for text you send. |
@@ -271,7 +272,7 @@ Declare only what a plugin uses. Settings, storage, logging, commands, and high-
 - `http`: `fetch` to any host, and images and links from any host
 - `files`: writing new files where the user says, through `files` (desktop)
 - `messages`: reading and rewriting message and composer text through `messages`
-- `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`, and voice gateway frames through `gateway.onVoiceSend`
+- `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`, and voice gateway frames through `voice.onSend`
 - `global-shortcuts`: shortcuts pressed in any app through `ui.addGlobalShortcut`, and recording one with `ui.recordShortcut` while the plugin's settings page is open (Windows only)
 - `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `files` and `global-shortcuts`.
 

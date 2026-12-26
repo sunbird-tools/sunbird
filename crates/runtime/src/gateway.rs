@@ -326,7 +326,7 @@ impl SendTarget {
    pub(crate) const fn js_name(self) -> &'static str {
       match self {
          Self::Gateway => "gateway.onSend",
-         Self::Voice => "gateway.onVoiceSend",
+         Self::Voice => "voice.onSend",
       }
    }
 }
@@ -386,8 +386,8 @@ fn record_rewrite(name: &str, event: &GatewayEvent, action: ObserverAction) {
 
 /// Who runs a send hook.
 pub(crate) enum SendHandler {
-   /// A `phoenix.gateway.onSend` or `onVoiceSend` function, which the JS engine
-   /// keeps by the hook's id.
+   /// A `phoenix.gateway.onSend` or `phoenix.voice.onSend` function, which the
+   /// JS engine keeps by the hook's id.
    Js,
    /// A wasm plugin's `gateway-send.intercept` or `intercept-voice`, answered
    /// by its `gateway-send-handler` or `voice-send-handler`.
@@ -486,8 +486,8 @@ pub(crate) fn send_hook_registered(id: u64) -> bool {
       .any(|hook| hook.id == id)
 }
 
-/// Unhooks JS plugin `plugin`'s `onSend` and `onVoiceSend` hooks. A wasm
-/// plugin's go with its store.
+/// Unhooks JS plugin `plugin`'s `gateway.onSend` and `voice.onSend` hooks. A
+/// wasm plugin's go with its store.
 pub fn forget_send_hooks(plugin: &str) {
    let mut list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
    list.retain(|hook| !(hook.plugin == plugin && matches!(hook.handler, SendHandler::Js)));

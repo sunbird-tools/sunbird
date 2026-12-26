@@ -90,6 +90,7 @@ use crate::{
          Hook,
          add_gateway_api,
          gateway_object,
+         voice_object,
       },
       http::{
          discord_object,
@@ -1176,6 +1177,7 @@ fn api<'js>(
       .insert(plugin.to_owned(), Arc::clone(permissions));
    let api = Object::new(ctx.clone())?;
    api.set("gateway", gateway_object(ctx, plugin, permissions)?)?;
+   api.set("voice", voice_object(ctx, plugin, permissions)?)?;
 
    add_gateway_api(ctx, plugin, &api, permissions)?;
 

@@ -925,7 +925,7 @@ declare namespace Phoenix {
     [key: string]: unknown;
   }
 
-  /// Outgoing voice gateway `d` payload types by opcode, for `phoenix.gateway.onVoiceSend`.
+  /// Outgoing voice gateway `d` payload types by opcode, for `phoenix.voice.onSend`.
   interface VoiceGatewaySendPayloads {
     1: VoiceSelectProtocol;
     5: Record<string, unknown>;
@@ -947,18 +947,22 @@ declare namespace Phoenix {
       op: number,
       handler: (payload: P) => P | false | void
     ): Remover;
+  }
+
+  /// The voice gateway, a connection of its own with its own opcodes.
+  interface Voice {
     /// Intercepts outgoing voice gateway JSON frames for numeric opcode `op` (desktop only).
     /// Receives the frame's `d` payload; return a replacement payload, `false` to
     /// drop the frame, or nothing to pass the (possibly mutated) payload on.
     /// Voice Identify (0) and Resume (7) carry credentials and cannot be hooked. Other opcodes
     /// need `gateway-send` (or `hooks`).
-    onVoiceSend<Op extends keyof VoiceGatewaySendPayloads>(
+    onSend<Op extends keyof VoiceGatewaySendPayloads>(
       op: Op,
       handler: (
         payload: VoiceGatewaySendPayloads[Op]
       ) => VoiceGatewaySendPayloads[Op] | false | void
     ): Remover;
-    onVoiceSend<P = unknown>(
+    onSend<P = unknown>(
       op: number,
       handler: (payload: P) => P | false | void
     ): Remover;
@@ -1099,6 +1103,7 @@ declare namespace Phoenix {
   interface Api {
     /// Holds every hook point with `gateway`, and none without.
     readonly gateway: Gateway;
+    readonly voice: Voice;
     /// Observes a hook point after the client handled it.
     on<P>(sig: Sig<P>, listener: (payload: P) => void): void;
     hook<P>(sig: Sig<P>, hooks: Hooks<P>): void;
@@ -1285,7 +1290,7 @@ declare namespace Phoenix {
   /// - `http` `fetch` to any host, and images and links Discord draws from any host.
   /// - `files` `phoenix.files`, which writes new files where the user says.
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
-  /// - `gateway-send` `gateway.onSend` and `gateway.onVoiceSend`, which change or drop the frames the client sends.
+  /// - `gateway-send` `gateway.onSend` and `voice.onSend`, which change or drop the frames the client sends.
   /// - `global-shortcuts` `ui.addGlobalShortcut` and `ui.recordShortcut`, keys pressed in any app.
   /// - `hooks` `bridge` and the raw view tree, plus everything above except `files` and
   ///   `global-shortcuts`.

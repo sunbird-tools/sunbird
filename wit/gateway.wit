@@ -158,7 +158,7 @@ interface gateway-send {
 
    /// Hands each voice gateway JSON frame the client sends with opcode `op` to
    /// `voice-send-handler.on-voice-send` before it goes out, after the
-   /// `phoenix.gateway.onVoiceSend` hooks of JS plugins. Same timeout and trap rules as
+   /// `phoenix.voice.onSend` hooks of JS plugins. Same timeout and trap rules as
    /// `intercept`.
    intercept-voice: func(tag: u32, op: u32) -> result<send-hook, send-error>;
 }

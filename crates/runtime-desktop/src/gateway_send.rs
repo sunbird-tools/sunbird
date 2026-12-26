@@ -546,12 +546,12 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
 }
 
 /// Hooks Discord Phoenix's voice gateway `Send::poll` for
-/// `phoenix.gateway.onVoiceSend` and `gateway-send.intercept-voice`.
+/// `phoenix.voice.onSend` and `gateway-send.intercept-voice`.
 pub fn install_voice(image: &Image<'static>, ix: &LazyIndex<'_>) {
    let layout = match crate::located::get("gateway::voice_send", || gateway::voice_send(ix)) {
       Ok(found) => found,
       Err(err) => {
-         log::warn!("voice gateway send: {err}, phoenix.gateway.onVoiceSend inactive");
+         log::warn!("voice gateway send: {err}, phoenix.voice.onSend inactive");
          return;
       },
    };
@@ -718,12 +718,12 @@ unsafe fn queued_text<'a>(future: *mut c_void, layout: &VoiceGatewaySend) -> Opt
 /// `this` points to a live `Message::Text` of size `voice.layout.msg_size`.
 unsafe fn replace_voice_message(this: *mut c_void, new_bytes: &[u8], voice: &VoiceInstalled) {
    let Some(alloc) = voice.host_alloc else {
-      log::warn!("gateway.onVoiceSend: cannot replace payload without host allocator");
+      log::warn!("voice.onSend: cannot replace payload without host allocator");
       return;
    };
    let new_len = new_bytes.len();
    if new_len == 0 || new_len > MAX_FRAME_LEN {
-      log::warn!("gateway.onVoiceSend: replacement of {new_len} bytes refused, original sent");
+      log::warn!("voice.onSend: replacement of {new_len} bytes refused, original sent");
       return;
    }
    // SAFETY: host `__rust_alloc(new_len, 1)`.
