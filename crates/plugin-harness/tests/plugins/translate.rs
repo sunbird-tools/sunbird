@@ -1,4 +1,7 @@
-use phoenix_runtime::Decoration;
+use phoenix_runtime::{
+   Decoration,
+   MenuSide,
+};
 use plugin_harness::{
    App,
    Channel,
@@ -89,6 +92,17 @@ scenario!(shows_only_on_a_message_with_text, |app| {
    let row = app.action();
    assert!(row.shown_on(&Message::new(900).saying("hola")));
    assert!(!row.shown_on(&Message::new(901)));
+});
+
+scenario!(puts_its_row_below_forward_where_the_client_can, |app| {
+   let place = app.action().place();
+
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      // The phones refuse it, and the row is still there.
+      assert_eq!(place, None);
+   } else {
+      assert_eq!(place, Some((MenuSide::After, "forward".to_owned())));
+   }
 });
 
 scenario!(draws_the_translation_under_the_message, |app| {

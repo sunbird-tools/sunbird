@@ -330,6 +330,10 @@ names! {
       Roles = "roles",
       CloseDm = "close-dm",
       LeaveGroup = "leave-group",
+      /// A message's Reply.
+      Reply = "reply",
+      /// A message's Forward.
+      Forward = "forward",
       /// A message's Copy Text.
       CopyText = "copy-text",
       /// A message's Copy Message Link.

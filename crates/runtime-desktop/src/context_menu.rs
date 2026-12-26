@@ -2056,6 +2056,16 @@ const ROWS: &[(&str, &[Label])] = &[
       0x9EC3_072C_A2B8_A0DB,
       "Leave Group",
    )]),
+   ("reply", &[label(
+      "MESSAGE_ACTION_REPLY",
+      0x0150_BA13_1B2C_81E4,
+      "Reply",
+   )]),
+   ("forward", &[label(
+      "MESSAGE_ACTION_FORWARD",
+      0x56D1_E1E2_5C6D_7923,
+      "Forward",
+   )]),
    ("copy-text", &[label(
       "COPY_TEXT",
       0xB51C_7C4D_EC83_B126,
@@ -2831,6 +2841,24 @@ mod tests {
       assert!(secondary_click(42, target, &[]).is_none());
       child.kind = MenuTarget::Message;
       assert!(secondary_click(42, target, &[child]).is_none());
+   }
+
+   #[test]
+   fn the_rows_have_the_names_plugins_are_tested_with() {
+      let names = ROWS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+      assert_eq!(names, phoenix_runtime::capabilities::DESKTOP_MENU_ROWS);
+   }
+
+   #[test]
+   fn every_row_is_looked_up_by_the_hash_of_its_key() {
+      for label in ROWS.iter().flat_map(|(_, labels)| *labels) {
+         assert_eq!(
+            label.hash,
+            crate::discord_text::xxh64(label.key.as_bytes()),
+            "{}",
+            label.key
+         );
+      }
    }
 
    #[test]

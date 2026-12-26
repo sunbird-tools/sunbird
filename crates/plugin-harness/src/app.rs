@@ -25,6 +25,7 @@ use phoenix_runtime::{
    HeldKeys,
    ImageLens,
    Look,
+   MenuSide,
    MenuTarget,
    MountSlot,
    PageEvent,
@@ -2974,6 +2975,13 @@ impl Action<'_> {
    #[must_use]
    pub fn label(&self) -> &str {
       &self.label
+   }
+
+   /// The side and name of Discord's own row the plugin put this one beside,
+   /// none where it stays at the end of the menu.
+   #[must_use]
+   pub fn place(&self) -> Option<(MenuSide, String)> {
+      RECORDER.action_place(self.id)
    }
 
    /// Whether the row shows in the menu of `message`.

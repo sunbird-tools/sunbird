@@ -43,6 +43,7 @@ use phoenix_runtime::{
    ImageLens,
    Look,
    LookError,
+   MenuSide,
    MenuTarget,
    MountSlot,
    Notice,
@@ -69,6 +70,7 @@ use phoenix_runtime::{
    WasmTab,
    account::FrontAccount,
    capabilities::{
+      self,
       MobileSlot,
       MobileTweak,
    },
@@ -116,6 +118,8 @@ struct State {
    host:     Host,
    /// Menu rows by the menu they sit in, with their labels and registered children.
    actions:  Vec<(MenuTarget, String, Vec<String>, u64)>,
+   /// The menu rows put beside one of Discord's own, by id.
+   placed:   Vec<(u64, MenuSide, String)>,
    /// Buttons on message media, with their labels.
    media:    Vec<(String, u64)>,
    /// The status each scripted Discord request gets, and the body when the
@@ -306,6 +310,7 @@ impl Recorder {
             kept:     BTreeSet::new(),
             host:     Host::Linux,
             actions:  Vec::new(),
+            placed:   Vec::new(),
             media:    Vec::new(),
             replies:  Vec::new(),
             requests: Vec::new(),
@@ -401,6 +406,18 @@ impl Recorder {
             .filter(|(known, ..)| *known == menu)
             .map(|(_, label, _, id)| (*id, label.clone()))
             .collect()
+      })
+   }
+
+   /// The side and name of Discord's own row that action `id` was put beside.
+   pub fn action_place(&self, id: u64) -> Option<(MenuSide, String)> {
+      self.with(|state| {
+         state
+            .placed
+            .iter()
+            .rev()
+            .find(|(known, ..)| *known == id)
+            .map(|(_, side, row)| (*side, row.clone()))
       })
    }
 
@@ -1087,7 +1104,22 @@ impl Platform for Recorder {
    fn action_removed(&self, action: &WasmAction) {
       record(format!("action_removed {action:?}"));
       self.free(&format!("action {}", action.id));
-      self.with(|state| state.actions.retain(|(.., id)| *id != action.id));
+      self.with(|state| {
+         state.actions.retain(|(.., id)| *id != action.id);
+         state.placed.retain(|(id, ..)| *id != action.id);
+      });
+   }
+
+   fn place_action(&self, id: u64, side: MenuSide, row: &str) -> Result<(), UiRefusal> {
+      self.asked(format!("action_placed {side:?} {row:?}"), |host| {
+         if host.desktop() {
+            capabilities::on_desktop_beside(row)
+         } else {
+            side.on_mobile(row)
+         }
+      })?;
+      self.with(|state| state.placed.push((id, side, row.to_owned())));
+      Ok(())
    }
 
    fn gif_action_removed(&self, action: &WasmGifAction) {

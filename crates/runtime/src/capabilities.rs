@@ -37,6 +37,29 @@ impl MenuTarget {
    }
 }
 
+/// The names of Discord's own rows a plugin's row can go beside on desktop.
+pub const DESKTOP_MENU_ROWS: [&str; 11] = [
+   "mark-read",
+   "mute",
+   "privacy",
+   "roles",
+   "close-dm",
+   "leave-group",
+   "reply",
+   "forward",
+   "copy-text",
+   "copy-link",
+   "delete",
+];
+
+/// Whether desktop can place a row beside Discord's one named `row`.
+pub fn on_desktop_beside(row: &str) -> Result<(), UiRefusal> {
+   DESKTOP_MENU_ROWS
+      .contains(&row)
+      .then_some(())
+      .ok_or(UiRefusal::NotFoundInThisBuild)
+}
+
 impl MenuSide {
    /// Phones place a row at the top of the message or channel menu or leave it
    /// above the last group.
