@@ -203,7 +203,7 @@ fn import_local(name: &str, bytes: &[u8], base_dir: Option<&std::path::Path>) ->
 
 pub(super) fn import_file() {
    std::thread::spawn(|| {
-      let Some(path) = phoenix_ui_desktop::pick_path(&phoenix_ui_desktop::Pick::ANY) else {
+      let Some(path) = phoenix_ui_desktop::pick_path(&phoenix_ui_desktop::Pick::THEME) else {
          return;
       };
       let name = path
