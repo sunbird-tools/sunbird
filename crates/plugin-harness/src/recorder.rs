@@ -480,6 +480,76 @@ impl Recorder {
       self.with(|state| state.web.push((url.to_owned(), reply)));
    }
 
+   /// Answers a request to Discord's API that goes out as `user`.
+   fn ask(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      record(format!(
+         "discord {method} {path} {}",
+         String::from_utf8_lossy(&body)
+      ));
+      let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      self.with(|state| {
+         state.raw.push(RawRequest {
+            method: method.to_owned(),
+            url: path.to_owned(),
+            headers,
+            body,
+            user: Some(user),
+         });
+      });
+      if let Some(deliver) = self.with(|state| state.answer.take()) {
+         deliver();
+      }
+      // A scripted reply wins, so a scenario can make even the requests the
+      // fake Discord answers itself fail.
+      let scripted = self.with(|state| {
+         state
+            .replies
+            .iter()
+            .rev()
+            .find(|reply| reply.request == request)
+            .map(|reply| (reply.status, reply.body.clone()))
+      });
+      // What the fake Discord answers itself.
+      let read = match request {
+         Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
+         Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
+         Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
+         _ => None,
+      };
+      let Some((status, body)) = scripted else {
+         if let Some(body) = read {
+            return Ok(Response {
+               status: 200,
+               headers: Vec::new(),
+               body,
+            });
+         }
+         self.with(|state| state.requests.push(request));
+         return Err(DiscordError::NoSession);
+      };
+
+      let answer = request.answer();
+      self.with(|state| state.requests.push(request));
+      Ok(Response {
+         status:  i32::from(status),
+         headers: Vec::new(),
+         // A body given wins; a plain 200 gets what the fake Discord or the
+         // request's own answer would hold; other statuses come bare.
+         body:    match (status, body) {
+            (_, Some(body)) => body,
+            (200, None) => read.unwrap_or(answer),
+            _ => Vec::new(),
+         },
+      })
+   }
+
    pub fn switch_on_fetch(&self, user: u64) {
       self.with(|state| state.switch = Some(user));
    }
@@ -641,6 +711,7 @@ impl Platform for Recorder {
             url:     request.url.clone(),
             headers: request.headers.clone(),
             body:    request.body.clone().unwrap_or_default(),
+            user:    None,
          });
          if let Some(user) = state.switch.take() {
             state.front = user;
@@ -716,64 +787,23 @@ impl Platform for Recorder {
       headers: Vec<(String, String)>,
       body: Vec<u8>,
    ) -> Result<Response, DiscordError> {
-      record(format!(
-         "discord {method} {path} {}",
-         String::from_utf8_lossy(&body)
-      ));
-      let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
-      self.with(|state| {
-         state.raw.push(RawRequest {
-            method: method.to_owned(),
-            url: path.to_owned(),
-            headers,
-            body,
-         });
-      });
-      if let Some(deliver) = self.with(|state| state.answer.take()) {
-         deliver();
-      }
-      // A scripted reply wins, so a scenario can make even the requests the
-      // fake Discord answers itself fail.
-      let scripted = self.with(|state| {
-         state
-            .replies
-            .iter()
-            .rev()
-            .find(|reply| reply.request == request)
-            .map(|reply| (reply.status, reply.body.clone()))
-      });
-      // What the fake Discord answers itself.
-      let read = match request {
-         Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
-         Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
-         Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
-         _ => None,
-      };
-      let Some((status, body)) = scripted else {
-         if let Some(body) = read {
-            return Ok(Response {
-               status: 200,
-               headers: Vec::new(),
-               body,
-            });
-         }
-         self.with(|state| state.requests.push(request));
-         return Err(DiscordError::NoSession);
-      };
+      let front = self.with(|state| state.front);
+      self.ask(front, method, path, headers, body)
+   }
 
-      let answer = request.answer();
-      self.with(|state| state.requests.push(request));
-      Ok(Response {
-         status:  i32::from(status),
-         headers: Vec::new(),
-         // A body given wins; a plain 200 gets what the fake Discord or the
-         // request's own answer would hold; other statuses come bare.
-         body:    match (status, body) {
-            (_, Some(body)) => body,
-            (200, None) => read.unwrap_or(answer),
-            _ => Vec::new(),
-         },
-      })
+   fn discord_as(
+      &self,
+      user: u64,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      // A phone runs the account in front alone.
+      if self.with(|state| !state.host.desktop() && state.front != user) {
+         return Err(DiscordError::NoSession);
+      }
+      self.ask(user, method, path, headers, body)
    }
 
    fn authorize(&self, _request: &Authorization) -> Result<String, DiscordError> {
