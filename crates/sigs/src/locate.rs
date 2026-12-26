@@ -1327,6 +1327,17 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "member owner crown",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("native owner override is Win64 only".to_owned());
+         }
+         rows::owner::owner_rows(ix).map(|rows| format!("{rows:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "member row",
       families: DESKTOP,
       run:      |ix| rows::member_row(ix).map(|row| format!("{row:x?}")),

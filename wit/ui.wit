@@ -659,6 +659,9 @@ interface ui {
    /// id from the user's `guild_folders` settings. The latest picture set for a folder shows, and
    /// until it loads the folder keeps what it drew last. Desktop only.
    set-folder-icon: func(folder: u64, url: string) -> result<mounted, ui-error>;
+   /// Let the server member list show Discord's native owner indicator for
+   /// these (guild, user) pairs. Dropping the mount restores the normal rule.
+   set-member-owners: func(owners: list<tuple<snowflake, snowflake>>) -> result<mounted, ui-error>;
    /// Replaces the Home DM list layout with custom sections above the native Direct Messages
    /// section until the result is dropped. One plugin may own it at a time; returns `refused` if
    /// already claimed. Desktop only.

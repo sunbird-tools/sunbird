@@ -1495,6 +1495,13 @@ pub trait Platform: Sync {
 
    fn unmount(&self, _id: u64) {}
 
+   /// Supply ownership for the member list's native indicator.
+   fn set_member_owners(&self, _id: u64, _owners: Vec<(u64, u64)>) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_member_owners(&self, _id: u64) {}
+
    /// Draws the picture at `url`, an `http(s)` URL the plugin may load, in
    /// place of server folder `folder`'s icons as picture `id`, until
    /// [`Self::unmount`] takes `id` down. The latest picture for a folder

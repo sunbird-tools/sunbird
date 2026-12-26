@@ -1183,6 +1183,16 @@ impl Platform for Desktop {
       }
    }
 
+   #[cfg(all(windows, x86_desktop))]
+   fn set_member_owners(&self, id: u64, owners: Vec<(u64, u64)>) -> Result<(), UiRefusal> {
+      members::owner::set(id, owners)
+   }
+
+   #[cfg(all(windows, x86_desktop))]
+   fn remove_member_owners(&self, id: u64) {
+      members::owner::remove(id);
+   }
+
    fn set_folder_icon(&self, id: u64, folder: u64, url: &str) -> Result<(), UiRefusal> {
       if folder_icons::set(id, folder, url) {
          Ok(())
