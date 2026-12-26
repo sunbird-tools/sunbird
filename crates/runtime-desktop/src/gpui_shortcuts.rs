@@ -191,7 +191,7 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
          && len == 1
          && !ptr.is_null()
          && unsafe { ptr.read() } == b'c';
-      if bare && enter && crate::modal::submit_on_enter(app) {
+      if enter && crate::modal::submit_on_enter(app, bare, held != 0) {
          // SAFETY: this call takes ownership of the same input the original would drop.
          unsafe { (DROP_EVENT.wait())(event) };
          return (false, true);

@@ -2185,6 +2185,22 @@ impl Platform for Desktop {
       })
    }
 
+   fn prompt(
+      &self,
+      title: &str,
+      text: Option<&str>,
+      reply: Box<dyn FnOnce(Option<String>) + Send>,
+   ) -> Result<u64, UiRefusal> {
+      // Refused rather than answered `None`, so the caller logs why no field
+      // showed.
+      modal::ask_text(title.to_owned(), text.unwrap_or("").to_owned(), reply)
+         .ok_or(UiRefusal::NotFoundInThisBuild)
+   }
+
+   fn close_prompt(&self, id: u64) {
+      modal::close_text(id);
+   }
+
    fn page_control(&self, control: PageControl) -> Result<(), UiRefusal> {
       let drawn = match control {
          PageControl::Segmented => gpui::hosted::has_segmented(),

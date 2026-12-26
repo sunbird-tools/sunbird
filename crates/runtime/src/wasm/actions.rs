@@ -1,6 +1,6 @@
-//! `ui.add-message-action`, `ui.add-media-action` and `ui.choose`: wasm
-//! plugins' rows in the message long-press menu, buttons on media, and
-//! pickers.
+//! `ui.add-message-action`, `ui.add-media-action`, `ui.choose` and `ui.prompt`:
+//! wasm plugins' rows in the message long-press menu, buttons on media,
+//! pickers and text prompts.
 
 use std::sync::{
    Arc,
@@ -33,6 +33,7 @@ use crate::{
    MenuSide,
    MenuTarget,
    PickedGif,
+   Platform,
    TapModifiers,
    WasmAction,
    WasmGifAction,
@@ -359,6 +360,42 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
          })
          .ok()?;
       rx.await.ok().flatten()
+   }
+
+   async fn prompt(
+      accessor: &Accessor<T, Self>,
+      title: String,
+      text: Option<String>,
+   ) -> Option<String> {
+      // Like `choose`, a blocking hook can't wait on the user.
+      if accessor.with(|mut access| access.get().blocking) {
+         log::warn!("prompt: refused in a blocking hook");
+         return None;
+      }
+      let platform = crate::platform()?;
+      let (tx, rx) = oneshot::channel();
+      let reply = Box::new(move |typed| {
+         let _ = tx.send(typed);
+      });
+      let id = platform
+         .prompt(&title, text.as_deref(), reply)
+         .inspect_err(|refused| log::warn!("prompt: {:?}", refusal(*refused)))
+         .ok()?;
+      // Dropped with this call when the plugin stops first, closing the field.
+      let _open = OpenPrompt { platform, id };
+      rx.await.ok().flatten()
+   }
+}
+
+/// A prompt the plugin still waits on, closed when the wait is dropped.
+struct OpenPrompt {
+   platform: &'static dyn Platform,
+   id:       u64,
+}
+
+impl Drop for OpenPrompt {
+   fn drop(&mut self) {
+      self.platform.close_prompt(self.id);
    }
 }
 

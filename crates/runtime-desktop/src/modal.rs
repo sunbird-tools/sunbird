@@ -478,6 +478,45 @@ pub struct Prompt {
 enum FieldTarget {
    Install,
    Prompt(Prompt),
+   /// A plugin's [`ask_text`], answered once.
+   Ask(Arc<TextAnswer>),
+}
+
+/// What [`ask_text`] answers with the text submitted.
+type PromptReply = Box<dyn FnOnce(Option<String>) + Send>;
+
+/// An [`ask_text`] prompt's title and reply, given once by whichever of
+/// submit, dismiss, replacement and [`close_text`] comes first.
+struct TextAnswer {
+   id:    u64,
+   title: String,
+   reply: Mutex<Option<PromptReply>>,
+}
+
+impl TextAnswer {
+   fn give(&self, text: Option<String>) {
+      let reply = self
+         .reply
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .take();
+      if let Some(reply) = reply {
+         reply(text);
+      }
+   }
+}
+
+/// Answers what `left` was still waiting on, as it left the screen without a
+/// submit or a pick: an [`ask_text`] prompt gets `None`, a choose dialog -1.
+fn answer_left(left: &ActiveModal) {
+   match left {
+      ActiveModal::InstallUrl(InstallUrlModal {
+         target: FieldTarget::Ask(answer),
+         ..
+      }) => answer.give(None),
+      ActiveModal::Choice { choice, .. } => choice.pick(-1),
+      _ => {},
+   }
 }
 
 /// The one-line field modal: a plugin URL to install, or a prompt.
@@ -739,6 +778,20 @@ static ORIG_SETTINGS_LAYER: OnceLock<SettingsLayerFn> = OnceLock::new();
 /// last frame otherwise), so deciding this per frame made the modal flash
 /// between the two.
 static IN_SETTINGS: AtomicBool = AtomicBool::new(false);
+/// The Settings layer's entity while it renders, which GPUI drops when
+/// Settings closes. An idle Settings layer only replays its last frame, so
+/// this is how a workspace render tells it apart from a closed one.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+static SETTINGS_ENTITY: Mutex<Option<crate::redraw::EntityId>> = Mutex::new(None);
+/// Whether [`watch_settings_close`] is running.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+static SETTINGS_WATCH: AtomicBool = AtomicBool::new(false);
+/// Whether a check from [`watch_settings_close`] waits on GPUI's thread.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+static SETTINGS_CHECK_QUEUED: AtomicBool = AtomicBool::new(false);
+/// How often [`watch_settings_close`] looks for Settings gone.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+const SETTINGS_WATCH_EVERY: Duration = Duration::from_millis(250);
 /// When Settings last rendered, in ms since [`gpui::now_ms`]'s start.
 static SETTINGS_AT: AtomicU64 = AtomicU64::new(0);
 /// Settings this recently rendered may still be open: the press that opens a
@@ -857,6 +910,9 @@ struct RenderFrame {
    animating:   bool,
    interactive: bool,
    instance_id: u64,
+   /// For the active modal, the [`ModalState::shown`] count it draws, for
+   /// [`ModalState::mark_drawn`] once the frame is built.
+   shown:       Option<u64>,
 }
 
 struct ModalState {
@@ -864,6 +920,13 @@ struct ModalState {
    closing:     Option<ActiveModal>,
    transition:  Option<Transition>,
    instance_id: u64,
+   /// Counts the modals made active, so Enter can tell the one on screen
+   /// from one that took its place since the last draw.
+   shown:       u64,
+   /// [`Self::shown`] when a frame last drew the active modal.
+   drawn:       u64,
+   /// When [`Self::shown`] last changed.
+   shown_at:    Option<Instant>,
 }
 
 impl ModalState {
@@ -873,7 +936,80 @@ impl ModalState {
          closing:     None,
          transition:  None,
          instance_id: 0,
+         shown:       0,
+         drawn:       0,
+         shown_at:    None,
       }
+   }
+
+   /// Records that the active modal changed at `now`, so it is undrawn until
+   /// a frame draws it.
+   const fn show(&mut self, now: Instant) {
+      self.shown = self.shown.wrapping_add(1);
+      self.shown_at = Some(now);
+   }
+
+   /// Records that a frame built from [`Self::render_frame`] drew the modal
+   /// active at `shown`.
+   const fn mark_drawn(&mut self, shown: u64) {
+      self.drawn = shown;
+   }
+
+   /// Whether a modal is active that no frame has drawn yet.
+   const fn active_undrawn(&self) -> bool {
+      self.active.is_some() && self.drawn != self.shown
+   }
+
+   /// Whether the active modal is undrawn with its frame still due at `now`.
+   /// One that stays undrawn past [`DRAW_DUE`] isn't being drawn, as when
+   /// Settings closed over it, so nothing on screen waits for it.
+   fn awaiting_draw(&self, now: Instant) -> bool {
+      self.active_undrawn()
+         && self
+            .shown_at
+            .is_some_and(|at| now.saturating_duration_since(at) < DRAW_DUE)
+   }
+
+   /// Swaps the sections of page `id`, on screen or under a dialog. False
+   /// when that page is gone.
+   fn replace_page(&mut self, id: u64, mut spec: PageModalSpec) -> bool {
+      let on_screen = matches!(&self.active, Some(ActiveModal::Page { id: cur, .. }) if *cur == id);
+      let slot = match self.active.as_mut() {
+         Some(
+            ActiveModal::Page { id: cur, spec }
+            | ActiveModal::Choice {
+               under: Some((cur, spec)),
+               ..
+            }
+            | ActiveModal::InstallUrl(InstallUrlModal {
+               under: Some((cur, spec)),
+               ..
+            })
+            | ActiveModal::CodeEditor(CodeEditorModal {
+               under: Some((cur, spec)),
+               ..
+            }),
+         ) if *cur == id => spec,
+         _ => return false,
+      };
+      // Keep a draft through a switch press or an async settings redefinition.
+      if let Some((key, pending)) = secret_editor(slot) {
+         for section in &mut spec.sections {
+            if let ModalSection::Secret { field, editor, .. } = section
+               && field.key == key
+            {
+               *editor = Some(Arc::clone(pending));
+               break;
+            }
+         }
+      }
+      *slot = spec;
+      // Enter waits for a page on screen to be drawn again, so it can't
+      // press a button only the new sections have.
+      if on_screen {
+         self.show(Instant::now());
+      }
+      true
    }
 
    const fn is_visible(&self) -> bool {
@@ -902,15 +1038,20 @@ impl ModalState {
          }
       }
       self.closing = None;
-      self.active = Some(modal);
+      self.show(now);
+      if let Some(replaced) = self.active.replace(modal) {
+         answer_left(&replaced);
+      }
    }
 
    fn close(&mut self, now: Instant) -> bool {
       let Some(taken) = self.active.take() else {
          return false;
       };
+      answer_left(&taken);
       if let Some(restored) = uncover(&taken) {
          self.active = Some(restored);
+         self.show(now);
          self.closing = None;
       } else {
          let (pos, vel) = self.sample_current(now);
@@ -963,6 +1104,7 @@ impl ModalState {
             animating,
             interactive: true,
             instance_id: self.instance_id,
+            shown: Some(self.shown),
          });
       }
       let closing = self.closing.as_mut()?;
@@ -982,6 +1124,7 @@ impl ModalState {
          animating: true,
          interactive: false,
          instance_id: self.instance_id,
+         shown: None,
       })
    }
 }
@@ -2071,7 +2214,7 @@ unsafe fn dismiss_modal(_data: *const u8, _window: *mut c_void, _app: *mut c_voi
    // A stale entry lives until the next frame, so this may find none open.
    let _ = std::panic::catch_unwind(|| {
       if !panes::close_menu() {
-         close_active();
+         dismiss_active();
       }
    });
 }
@@ -2194,7 +2337,7 @@ unsafe fn scrim_press(
       // SAFETY: `propagate_event` is a `bool` in `App`, located by `sigs`.
       unsafe { app.add(sym.propagate_event).write(0) };
       if !PRESS_IN_CARD.swap(false, Ordering::Relaxed) {
-         close_active();
+         dismiss_active();
       }
    });
 }
@@ -2390,7 +2533,7 @@ unsafe extern "C" fn modal_close_callback(
    _window: *mut c_void,
    _cx: *mut c_void,
 ) {
-   let _ = std::panic::catch_unwind(close_active);
+   let _ = std::panic::catch_unwind(dismiss_active);
 }
 
 /// A modal `Switch`'s `on_change`, with the Rust ABI of the `Fn::call` slot
@@ -2510,15 +2653,85 @@ unsafe extern "C" fn modal_button_callback(
    });
 }
 
-/// Runs the open modal's main action for Enter, as its primary button would:
-/// a field modal's submit, or a page's primary footer button. Pages holding a
-/// multiline field keep Enter for new lines. Returns whether it ran.
+/// Runs the open modal's main action for a `bare` Enter, as its primary button
+/// would, and returns whether the key was taken. A hold's `repeat`s run
+/// nothing and go where the press that started it went.
 #[cfg_attr(
    not(any(x86_desktop, target_os = "macos")),
    expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
 )]
-pub fn submit_on_enter(app: *mut c_void) -> bool {
-   let action = match active_modal().active.as_ref() {
+pub fn submit_on_enter(app: *mut c_void, bare: bool, repeat: bool) -> bool {
+   if repeat {
+      // So holding Enter on a prompt can't press what it uncovers, or send
+      // the chat draft under it, even once Ctrl joins the hold.
+      return ENTER_TAKEN.load(Ordering::Relaxed);
+   }
+   let taken = bare && take_enter(app);
+   ENTER_TAKEN.store(taken, Ordering::Relaxed);
+   taken
+}
+
+/// Whether a fresh bare Enter goes to the modal, running its action if the
+/// one on screen has one.
+#[cfg_attr(
+   not(any(x86_desktop, target_os = "macos")),
+   expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
+)]
+fn take_enter(app: *mut c_void) -> bool {
+   let live = if IN_SETTINGS.load(Ordering::Acquire) {
+      settings_live(app)
+   } else {
+      Some(true)
+   };
+   // Both read under one lock, so the action is the drawn modal's.
+   let state = active_modal();
+   if hidden_with_settings(live) {
+      return false;
+   }
+   let action = enter_action(&state);
+   // The user is answering the modal this one took the place of, so its own
+   // action never runs before a frame draws it.
+   if state.active_undrawn() {
+      return action.is_some() && state.awaiting_draw(Instant::now());
+   }
+   // Let go first, as the action takes it again.
+   drop(state);
+   action.is_some_and(|action| {
+      let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_action(action, app)));
+      true
+   })
+}
+
+/// Whether a modal last drawn in Settings left the screen with it, as Settings
+/// closing hides it until the workspace draws it. `live` is whether Settings
+/// is still open. When that can't be told the modal counts as hidden, so Enter
+/// never runs an action the user can't see; its button still does.
+#[cfg_attr(
+   not(any(test, x86_desktop, target_os = "macos")),
+   expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
+)]
+const fn hidden_with_settings(live: Option<bool>) -> bool {
+   !matches!(live, Some(true))
+}
+
+/// How long a modal made active may go undrawn and still hold Enter for its
+/// first frame.
+const DRAW_DUE: Duration = Duration::from_millis(500);
+
+/// Whether the Enter press that started the current hold went to a modal.
+#[cfg_attr(
+   not(any(x86_desktop, target_os = "macos")),
+   expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
+)]
+static ENTER_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// What Enter runs on the open modal, if anything.
+#[cfg_attr(
+   not(any(x86_desktop, target_os = "macos")),
+   expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
+)]
+fn enter_action(state: &ModalState) -> Option<ModalAction> {
+   let action = match state.active.as_ref() {
       Some(ActiveModal::InstallUrl(inst)) if !matches!(inst.status, FieldStatus::Working(_)) => {
          ModalAction::SubmitInstallUrl
       },
@@ -2537,24 +2750,21 @@ pub fn submit_on_enter(app: *mut c_void) -> bool {
             } else {
                // A dialog that keeps its main action beside its field, as a
                // form does, still sends on Enter.
-               let Some((key, on_event)) = spec.sections.iter().find_map(|section| {
+               let (key, on_event) = spec.sections.iter().find_map(|section| {
                   match section {
                      ModalSection::Tree { root, on_event, .. } => {
                         Some((only_primary(root)?, Arc::clone(on_event)))
                      },
                      _ => None,
                   }
-               }) else {
-                  return false;
-               };
+               })?;
                ModalAction::PageButton(Arc::new(move || on_event(PageEvent::Pressed(key))))
             }
          }
       },
-      _ => return false,
+      _ => return None,
    };
-   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_action(action, app)));
-   true
+   Some(action)
 }
 
 /// The key of the one enabled primary button under `root`, if it has exactly
@@ -2603,7 +2813,7 @@ fn multiline(section: &ModalSection) -> bool {
 /// What a modal button or Enter does, with the live `app` for reading fields.
 fn run_action(action: ModalAction, app: *mut c_void) {
    match action {
-      ModalAction::Close => close_active(),
+      ModalAction::Close => dismiss_active(),
       ModalAction::Secret(page, key, action) => edit_secret(page, &key, action, app),
       ModalAction::PageButton(cb) => page_work(move || cb()),
       ModalAction::Switch(_) | ModalAction::Select(_) | ModalAction::Thumb(_) => {},
@@ -2624,15 +2834,36 @@ fn run_action(action: ModalAction, app: *mut c_void) {
       },
       ModalAction::TogglePreview => toggle_preview(app),
       ModalAction::SubmitInstallUrl => {
-         let target = match active_modal().active.as_ref() {
-            Some(ActiveModal::InstallUrl(inst)) => inst.target.clone(),
+         let state = active_modal();
+         let (target, shown) = match state.active.as_ref() {
+            // A field not drawn yet, or not yet showing the text it was
+            // given, still holds the last modal's text.
+            Some(ActiveModal::InstallUrl(inst))
+               if inst.pending_init.is_none() && !field_pending(app, FieldSlot::Url) =>
+            {
+               (inst.target.clone(), state.shown)
+            },
             _ => return,
          };
+         drop(state);
          match target {
             FieldTarget::Install => {},
+            FieldTarget::Ask(answer) => {
+               let Some(raw) = read_field(app, FieldSlot::Url) else {
+                  set_install_status(shown, FieldStatus::Failed(
+                     "Could not read the text field".to_owned(),
+                  ));
+                  return;
+               };
+               let text = raw.trim();
+               if !text.is_empty() {
+                  finish_ask(answer.id, Some(text.to_owned()));
+               }
+               return;
+            },
             FieldTarget::Prompt(prompt) => {
                let Some(raw) = read_field(app, FieldSlot::Url) else {
-                  set_install_status(FieldStatus::Failed(
+                  set_install_status(shown, FieldStatus::Failed(
                      "Could not read the text field".to_owned(),
                   ));
                   return;
@@ -2641,32 +2872,36 @@ fn run_action(action: ModalAction, app: *mut c_void) {
                if text.is_empty() {
                   return;
                }
-               close_active();
+               close_active_if(|state| state.shown == shown);
                std::thread::spawn(move || (prompt.on_submit)(text));
                return;
             },
          }
          let Some(raw) = read_field(app, FieldSlot::Url) else {
-            set_install_status(FieldStatus::Failed("Could not read URL field".to_owned()));
+            set_install_status(shown, FieldStatus::Failed("Could not read URL field".to_owned()));
             return;
          };
          let url = raw.trim().to_owned();
          if url.is_empty() {
-            set_install_status(FieldStatus::Failed(
+            set_install_status(shown, FieldStatus::Failed(
                "Enter an https:// link to a plugin .js file".to_owned(),
             ));
             return;
          }
          let download = Arc::new(());
-         set_install_status(FieldStatus::Working(Arc::clone(&download)));
+         set_install_status(shown, FieldStatus::Working(Arc::clone(&download)));
          std::thread::spawn(move || {
             let result = phoenix_runtime::install(&url);
             let error = result.as_ref().err().map(ToString::to_string);
-            if active_modal().finish_install(&download, error) {
+            let shown = active_modal().finish_install(&download, error);
+            if shown {
                refresh_overlays();
             }
-            if let Ok(installed) = result {
-               phoenix_ui_desktop::toast(&installed.to_string());
+            match result {
+               Ok(installed) => phoenix_ui_desktop::toast(&installed.to_string()),
+               // The error can hold the address, and toasts are logged.
+               Err(_) if !shown => phoenix_ui_desktop::toast("Could not install the plugin"),
+               Err(_) => {},
             }
          });
       },
@@ -2710,7 +2945,6 @@ fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bo
    /// Held from the swap of the close slot to the page going on screen: a
    /// page opened between the two would free one that then ends up shown.
    static OPENING: Mutex<()> = Mutex::new(());
-   resolve_pending_choice();
    let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
    let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
    let replaced = std::mem::replace(
@@ -2762,8 +2996,16 @@ pub fn rendered() -> bool {
 }
 
 fn set_active(modal: ActiveModal) {
+   set_active_over(|_| modal);
+}
+
+/// Opens the modal `make` builds from the page it covers, read under the same
+/// lock that opens it so a page closed or replaced meanwhile isn't brought
+/// back.
+fn set_active_over(make: impl FnOnce(Option<(u64, PageModalSpec)>) -> ActiveModal) {
    clear_modal_selects();
    let mut guard = active_modal();
+   let modal = make(page_kept(&guard));
    guard.open(modal, Instant::now());
    drop(guard);
    refresh_overlays();
@@ -2783,16 +3025,6 @@ pub fn open_choice(
       choice.pick(-1);
       return choice;
    }
-   resolve_pending_choice();
-   let under = match active_modal().active.as_ref() {
-      Some(ActiveModal::Page { id, spec }) => Some((*id, spec.clone())),
-      Some(
-         ActiveModal::Choice { under, .. }
-         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
-         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
-      ) => under.clone(),
-      _ => None,
-   };
 
    let mut sections = Vec::with_capacity(2);
    if let Some(body) = body {
@@ -2821,14 +3053,16 @@ pub fn open_choice(
          buttons,
       });
    }
-   set_active(ActiveModal::Choice {
-      spec: PageModalSpec {
-         title,
-         sections,
-         frames: Vec::new(),
-      },
-      choice: Arc::clone(&choice),
-      under,
+   set_active_over(|under| {
+      ActiveModal::Choice {
+         spec: PageModalSpec {
+            title,
+            sections,
+            frames: Vec::new(),
+         },
+         choice: Arc::clone(&choice),
+         under,
+      }
    });
    choice
 }
@@ -2871,14 +3105,6 @@ fn finish_choice(choice: &Arc<Choice>, index: i32) {
    }
 }
 
-/// Answers any open choose dialog with -1 before it is replaced.
-fn resolve_pending_choice() {
-   let guard = active_modal();
-   if let Some(ActiveModal::Choice { choice, .. }) = guard.active.as_ref() {
-      choice.pick(-1);
-   }
-}
-
 /// The page a closing modal leaves on screen.
 fn uncover(closing: &ActiveModal) -> Option<ActiveModal> {
    match closing {
@@ -2903,35 +3129,14 @@ fn uncover(closing: &ActiveModal) -> Option<ActiveModal> {
    }
 }
 
-/// Swaps the sections of page `id`, on screen or under a choose dialog.
-/// False when that page is gone.
-pub fn replace_page(id: u64, mut spec: PageModalSpec) -> bool {
-   let mut guard = active_modal();
-   let slot = match guard.active.as_mut() {
-      Some(
-         ActiveModal::Page { id: cur, spec }
-         | ActiveModal::Choice {
-            under: Some((cur, spec)),
-            ..
-         },
-      ) if *cur == id => spec,
-      _ => return false,
-   };
-   // Keep a draft through a switch press or an async settings redefinition.
-   if let Some((key, pending)) = secret_editor(slot) {
-      for section in &mut spec.sections {
-         if let ModalSection::Secret { field, editor, .. } = section
-            && field.key == key
-         {
-            *editor = Some(Arc::clone(pending));
-            break;
-         }
-      }
+/// Swaps the sections of page `id`, on screen or under a dialog. False when
+/// that page is gone.
+pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
+   let replaced = active_modal().replace_page(id, spec);
+   if replaced {
+      refresh_overlays();
    }
-   *slot = spec;
-   drop(guard);
-   refresh_overlays();
-   true
+   replaced
 }
 
 #[cfg(windows)]
@@ -2969,33 +3174,33 @@ pub fn close_page(id: u64) -> bool {
 
 /// Opens a native GPUI multiline code editor modal for `plugin`.
 pub fn open_code_editor(plugin: String, initial_source: String) {
-   resolve_pending_choice();
-   let under = page_shown();
-   set_active(ActiveModal::CodeEditor(CodeEditorModal {
-      plugin,
-      pending_init: Some(initial_source),
-      status: FieldStatus::Idle,
-      excerpt: None,
-      preview: None,
-      under,
-   }));
+   set_active_over(|under| {
+      ActiveModal::CodeEditor(CodeEditorModal {
+         plugin,
+         pending_init: Some(initial_source),
+         status: FieldStatus::Idle,
+         excerpt: None,
+         preview: None,
+         under,
+      })
+   });
 }
 
 /// Opens a native GPUI single-line URL installer modal.
 pub fn open_install_url() {
-   resolve_pending_choice();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      target:       FieldTarget::Install,
-      pending_init: Some(String::new()),
-      status:       FieldStatus::Idle,
-      under:        None,
-   }));
+   open_field(FieldTarget::Install, String::new());
 }
 
-/// The page on screen, which a field opened over it returns to.
-fn page_shown() -> Option<(u64, PageModalSpec)> {
-   match active_modal().active.as_ref() {
+/// The page on screen, or the one under the modal on screen, which a modal
+/// replacing it returns to.
+fn page_kept(state: &ModalState) -> Option<(u64, PageModalSpec)> {
+   match state.active.as_ref() {
       Some(ActiveModal::Page { id, spec }) => Some((*id, spec.clone())),
+      Some(
+         ActiveModal::Choice { under, .. }
+         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
+         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
+      ) => under.clone(),
       _ => None,
    }
 }
@@ -3003,13 +3208,71 @@ fn page_shown() -> Option<(u64, PageModalSpec)> {
 /// Opens the one-line field for `prompt`, which gets the text when it is
 /// submitted.
 pub fn open_prompt(prompt: Prompt) {
-   resolve_pending_choice();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      target:       FieldTarget::Prompt(prompt),
-      pending_init: Some(String::new()),
-      status:       FieldStatus::Idle,
-      under:        None,
-   }));
+   open_field(FieldTarget::Prompt(prompt), String::new());
+}
+
+/// Opens the one-line field holding `initial` for `target`, over the page on
+/// screen or the one under the modal it replaces.
+fn open_field(target: FieldTarget, initial: String) {
+   set_active_over(|under| {
+      ActiveModal::InstallUrl(InstallUrlModal {
+         target,
+         pending_init: Some(initial),
+         status: FieldStatus::Idle,
+         under,
+      })
+   });
+}
+
+/// Ids for [`ask_text`] prompts.
+static NEXT_FIELD: AtomicU64 = AtomicU64::new(1);
+
+/// Opens the one-line field titled `title` holding `initial`, and calls
+/// `reply` once with the submitted text, trimmed and never empty, or `None`
+/// when the field is dismissed, replaced or closed by [`close_text`]. `reply`
+/// may run with the modal state locked, so it should only hand the text over.
+/// Returns the prompt's id, or `None` without calling `reply` when the field
+/// can't be drawn, or not over an open Settings, which would hide it.
+pub fn ask_text(title: String, initial: String, reply: PromptReply) -> Option<u64> {
+   if !hooked() || !has_entities() || ORIG_SETTINGS_LAYER.get().is_none() {
+      return None;
+   }
+   let id = NEXT_FIELD.fetch_add(1, Ordering::Relaxed);
+   let answer = Arc::new(TextAnswer {
+      id,
+      title,
+      reply: Mutex::new(Some(reply)),
+   });
+   open_field(FieldTarget::Ask(answer), initial);
+   Some(id)
+}
+
+/// Closes prompt `id` from [`ask_text`] if it's still on screen, answering it
+/// `None`.
+pub fn close_text(id: u64) {
+   finish_ask(id, None);
+}
+
+/// Answers prompt `id` with `text` and closes it if it's still on screen,
+/// leaving any modal that replaced it open. One that left the screen was
+/// answered then.
+fn finish_ask(id: u64, text: Option<String>) {
+   let mut guard = active_modal();
+   let answer = match guard.active.as_ref() {
+      Some(ActiveModal::InstallUrl(InstallUrlModal {
+         target: FieldTarget::Ask(answer),
+         ..
+      })) if answer.id == id => Arc::clone(answer),
+      _ => return,
+   };
+   // Before the close, which would answer it `None`.
+   answer.give(text);
+   let changed = guard.close(Instant::now());
+   drop(guard);
+   clear_modal_selects();
+   if changed {
+      refresh_overlays();
+   }
 }
 
 #[derive(Clone, Copy)]
@@ -3095,9 +3358,18 @@ fn edit_secret(page: u64, key: &str, action: SecretAction, app: *mut c_void) {
    refresh_overlays();
 }
 
-fn close_active() {
-   resolve_pending_choice();
+/// Closes the active modal for a press on the one on screen, which leaves a
+/// modal that took its place and isn't drawn yet open.
+fn dismiss_active() {
+   close_active_if(|state| !state.active_undrawn());
+}
+
+/// Closes the active modal if `still` holds for the state it closes from.
+fn close_active_if(still: impl FnOnce(&ModalState) -> bool) {
    let mut guard = active_modal();
+   if !still(&guard) {
+      return;
+   }
    let on_close = match guard.active.as_ref() {
       Some(ActiveModal::Page { id, .. }) => take_on_close(*id),
       _ => None,
@@ -3185,9 +3457,13 @@ fn save_code(plugin: &str, code: &str) {
    set_editor_failure(FieldStatus::Failed(message), excerpt);
 }
 
-fn set_install_status(status: FieldStatus) {
+/// Sets the status of the field modal made active as `shown`, unless another
+/// modal took its place.
+fn set_install_status(shown: u64, status: FieldStatus) {
    let mut guard = active_modal();
-   if let Some(ActiveModal::InstallUrl(inst)) = guard.active.as_mut() {
+   if guard.shown == shown
+      && let Some(ActiveModal::InstallUrl(inst)) = guard.active.as_mut()
+   {
       inst.status = status;
    }
    drop(guard);
@@ -3507,7 +3783,8 @@ fn install_transitions(ix: &LazyIndex<'_>) {
 // ---------------------------------------------------------------------------
 
 /// Lazily initializes a single-line or multi-line `Entity<FieldState>` on the
-/// GPUI main thread and writes its static placeholder.
+/// GPUI main thread and writes its static placeholder, on a reused entity too,
+/// since one field serves modals with different hints.
 unsafe fn ensure_field_entity(
    app: *mut c_void,
    window: *mut c_void,
@@ -3520,6 +3797,9 @@ unsafe fn ensure_field_entity(
       .unwrap_or_else(PoisonError::into_inner);
    let slot = guard.slot(which);
    if let Some(ent) = *slot {
+      drop(guard);
+      // SAFETY: as this function's; `ent` is still in the entity map.
+      unsafe { write_placeholder(app, &ent, placeholder) };
       return Some(ent);
    }
    // SAFETY: as this function's.
@@ -3852,6 +4132,27 @@ unsafe fn decode_shared_string(ss: &SharedString) -> String {
    String::new()
 }
 
+/// Whether field `which` still holds a value it was given but doesn't show
+/// yet, so reading it returns the text before.
+fn field_pending(app: *mut c_void, which: FieldSlot) -> bool {
+   let Some(tf) = FIELD_SYM.get() else {
+      return false;
+   };
+   let Some(ent) = FIELD_ENTITIES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .slot(which)
+      .as_ref()
+      .copied()
+   else {
+      return false;
+   };
+   // SAFETY: called from a GPUI button callback with live `app`; `field_ptr`
+   // returns null or a sentinel for a field no longer mapped, which
+   // `field_has_pending` rejects.
+   unsafe { field_has_pending(tf, field_ptr(app, &ent)) }
+}
+
 fn read_field(app: *mut c_void, which: FieldSlot) -> Option<String> {
    let ent = FIELD_ENTITIES
       .lock()
@@ -3934,6 +4235,11 @@ unsafe extern "C" fn overlay_render_detour(
       return out;
    }
    gpui::with_app(app, || {
+      if IN_SETTINGS.load(Ordering::Acquire) && settings_closed(app) {
+         // Settings won't draw the modal again, so this frame does, now.
+         SETTINGS_AT.store(0, Ordering::Release);
+         IN_SETTINGS.store(false, Ordering::Release);
+      }
       if !IN_SETTINGS.load(Ordering::Acquire) || !MODAL_OPEN.load(Ordering::Acquire) {
          start_frame();
       }
@@ -4024,9 +4330,9 @@ fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
       flush_recycles();
       return;
    }
-   // ponytail: closing Settings under an open modal hides the modal until
-   // Settings opens again or the modal is replaced; nothing tells this render
-   // apart from one where Settings only replays its last frame.
+   // ponytail: where GPUI's entity map or update queue isn't located, and on
+   // arm64 Windows and arm64 Linux, which don't build `redraw`, closing
+   // Settings under an open modal hides the modal until Settings opens again.
    if IN_SETTINGS.load(Ordering::Acquire) || sret.is_null() || cx.is_null() {
       return;
    }
@@ -4042,12 +4348,99 @@ fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
    let _ = std::panic::catch_unwind(|| {
       // SAFETY: `[cx]` is `*mut App` inside `Context<Workspace>`.
       let app = unsafe { *(cx.cast::<*mut c_void>()) };
-      if let Some(scrim) = build_overlay(window, app) {
+      if let Some((scrim, shown)) = build_overlay(window, app) {
          push_overlay(sret, scrim);
+         mark_drawn(shown);
          register_dismiss("sunbird-modal", window, app);
          MODAL_RENDERED.store(true, Ordering::Release);
       }
    });
+}
+
+/// While a modal is drawn over Settings, looks on GPUI's thread for Settings
+/// closing, and redraws the workspace when it has: closing Settings doesn't
+/// render the workspace, which keeps replaying its last frame, without the
+/// modal, until something else redraws it.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+fn watch_settings_close() {
+   let watching = || IN_SETTINGS.load(Ordering::Acquire) && MODAL_OPEN.load(Ordering::Acquire);
+   if SETTINGS_WATCH.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   let spawned = std::thread::Builder::new().spawn(move || {
+      loop {
+         std::thread::sleep(SETTINGS_WATCH_EVERY);
+         if !watching() {
+            SETTINGS_WATCH.store(false, Ordering::Release);
+            // A modal opened over Settings again as this one stopped.
+            if watching() && !SETTINGS_WATCH.swap(true, Ordering::AcqRel) {
+               continue;
+            }
+            return;
+         }
+         // One check at a time, so a stalled UI thread doesn't pile them up.
+         if SETTINGS_CHECK_QUEUED.swap(true, Ordering::AcqRel) {
+            continue;
+         }
+         // Cleared when the check runs or is dropped unrun.
+         let queued = CheckQueued;
+         let task: crate::redraw::Task = Box::new(move |app| {
+            drop(queued);
+            if settings_closed(app) {
+               refresh_overlays();
+            }
+         });
+         if !crate::redraw::with_app(task) {
+            SETTINGS_WATCH.store(false, Ordering::Release);
+            log::warn!(
+               "desktop modal: can't check for Settings closing, so a modal over it shows when \
+                Settings opens again"
+            );
+            return;
+         }
+      }
+   });
+   if let Err(err) = spawned {
+      SETTINGS_WATCH.store(false, Ordering::Release);
+      log::warn!("desktop modal: Settings watcher: {err}");
+   }
+}
+
+/// Holds [`SETTINGS_CHECK_QUEUED`] for one queued check.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+struct CheckQueued;
+
+#[cfg(any(x86_desktop, target_os = "macos"))]
+impl Drop for CheckQueued {
+   fn drop(&mut self) {
+      SETTINGS_CHECK_QUEUED.store(false, Ordering::Release);
+   }
+}
+
+/// Whether the Settings layer that last rendered is gone from `app`.
+fn settings_closed(app: *mut c_void) -> bool {
+   settings_live(app) == Some(false)
+}
+
+/// Whether the Settings layer that last rendered is still in `app`, or
+/// `None` when that can't be told.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+fn settings_live(app: *mut c_void) -> Option<bool> {
+   let held = *SETTINGS_ENTITY
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let id = held?;
+   if app.is_null() || !crate::redraw::available() {
+      return None;
+   }
+   // SAFETY: `app` is the live App of the workspace render on the UI thread.
+   Some(unsafe { crate::redraw::is_entity_live(app, &raw const id) })
+}
+
+/// Never known without `redraw`, which these targets don't build.
+#[cfg(not(any(x86_desktop, target_os = "macos")))]
+const fn settings_live(_app: *mut c_void) -> Option<bool> {
+   None
 }
 
 unsafe extern "C" fn settings_layer_detour(
@@ -4075,6 +4468,20 @@ unsafe extern "C" fn settings_layer_detour(
    let out = unsafe { orig(sret, layer, window, cx) };
    SETTINGS_AT.store(gpui::now_ms().max(1), Ordering::Release);
    #[cfg(any(x86_desktop, target_os = "macos"))]
+   if !cx.is_null() {
+      // SAFETY: the layer's `Context` holds its entity's id right after the
+      // App pointer, as every GPUI `Context` does; `read_state` reads a
+      // `Context<Workspace>` the same way.
+      let id = unsafe {
+         cx.cast::<crate::redraw::EntityId>()
+            .byte_add(size_of::<usize>())
+            .read()
+      };
+      *SETTINGS_ENTITY
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner) = Some(id);
+   }
+   #[cfg(any(x86_desktop, target_os = "macos"))]
    // SAFETY: the Settings layer's live Window and App, on GPUI's UI thread.
    unsafe {
       crate::gpui_actions::deliver(window, app);
@@ -4090,22 +4497,25 @@ unsafe extern "C" fn settings_layer_detour(
    }
    if modal {
       IN_SETTINGS.store(true, Ordering::Release);
+      #[cfg(any(x86_desktop, target_os = "macos"))]
+      watch_settings_close();
    }
    let _ = std::panic::catch_unwind(|| {
-      let (scrim, notices) = gpui::with_app(app, || {
+      let (scrim, shown, notices) = gpui::with_app(app, || {
          start_frame();
          let scrim = if modal {
             build_overlay(window, app)
          } else {
             None
          };
+         let (scrim, shown) = scrim.unzip();
          if scrim.is_some() {
             register_dismiss("sunbird-modal-over-settings", window, app);
          }
          // Settings draws over the workspace's overlays, so banners go on it too.
          // SAFETY: Discord's live window and app during the Settings render.
          let notices = unsafe { crate::notices::build(window, app) };
-         (scrim, notices)
+         (scrim, shown.flatten(), notices)
       });
       if scrim.is_none() && notices.is_none() {
          return;
@@ -4133,6 +4543,7 @@ unsafe extern "C" fn settings_layer_detour(
          over = gpui::push_div(over, layer);
       }
       gpui::write_any(over, sret);
+      mark_drawn(shown);
    });
    out
 }
@@ -6713,11 +7124,13 @@ unsafe fn field_element(
    unsafe { any.assume_init() }
 }
 
+/// The active modal over its scrim, with the frame's [`RenderFrame::shown`]
+/// for [`mark_drawn`] once Discord's frame holds it.
 #[expect(
    clippy::too_many_lines,
    reason = "assembles the single active native Mana Modal and scrim overlay"
 )]
-fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
+fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<(RawDiv, Option<u64>)> {
    let msym = MODAL_SYM.get()?;
 
    let RenderFrame {
@@ -6726,7 +7139,16 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       animating,
       interactive,
       instance_id,
+      shown,
    } = active_modal().render_frame(Instant::now())?;
+   let mut keep_init = KeepInit(
+      match &modal_snapshot {
+         Snapshot::CodeEditor(ed) => ed.pending_init.clone(),
+         Snapshot::InstallUrl(inst) => inst.pending_init.clone(),
+         _ => None,
+      }
+      .map(|init| (instance_id, init)),
+   );
    if animating {
       schedule_next_frame(window, app);
    }
@@ -6969,7 +7391,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             gpui::style_div(b, |s| s.length(s.at.size[0], W_FULL));
             let placeholder = match &inst.target {
                FieldTarget::Install => "https://example.com/plugin.js",
-               FieldTarget::Prompt(_) => "",
+               FieldTarget::Prompt(_) | FieldTarget::Ask(_) => "",
             };
             if let Some(tf) = FIELD_SYM.get()
                && let Some(ent) =
@@ -7010,7 +7432,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          if !matches!(inst.status, FieldStatus::Working(_)) {
             let submit = match inst.target {
                FieldTarget::Install => "Install Plugin",
-               FieldTarget::Prompt(_) => "Send",
+               FieldTarget::Prompt(_) | FieldTarget::Ask(_) => "Send",
             };
             footer.extend(footer_button(
                "sunbird-url-install",
@@ -7021,6 +7443,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          }
          let (title, subtitle) = match &inst.target {
             FieldTarget::Prompt(prompt) => (prompt.title.clone(), None),
+            FieldTarget::Ask(answer) => (answer.title.clone(), None),
             FieldTarget::Install => {
                (
                   "Install Plugin from URL".to_owned(),
@@ -7107,11 +7530,58 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    if let Some(menu) = panes::take_menu(false) {
       scrim = gpui::push_div(scrim, menu);
    }
-   Some(scrim)
+   keep_init.0 = None;
+   Some((scrim, shown))
+}
+
+/// Records that the overlay [`build_overlay`] made is part of the frame.
+fn mark_drawn(shown: Option<u64>) {
+   if let Some(shown) = shown {
+      active_modal().mark_drawn(shown);
+   }
+}
+
+/// Gives a field modal's starting text back when the frame that took it
+/// isn't built, so the next frame still writes it over the shared field's
+/// old text.
+struct KeepInit(Option<(u64, String)>);
+
+impl Drop for KeepInit {
+   fn drop(&mut self) {
+      let Some((instance_id, text)) = self.0.take() else {
+         return;
+      };
+      let mut state = active_modal();
+      // A modal that replaced this one keeps its own text.
+      if state.instance_id == instance_id {
+         match state.active.as_mut() {
+            Some(ActiveModal::CodeEditor(editor)) => {
+               editor.pending_init.get_or_insert(text);
+            },
+            Some(ActiveModal::InstallUrl(install)) => {
+               install.pending_init.get_or_insert(text);
+            },
+            _ => {},
+         }
+      }
+      drop(state);
+   }
 }
 
 #[cfg(test)]
 mod tests {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[test]
+   fn a_held_enter_stays_with_the_modal_when_a_modifier_joins() {
+      use std::sync::atomic::Ordering;
+
+      super::ENTER_TAKEN.store(true, Ordering::Relaxed);
+      assert!(super::submit_on_enter(std::ptr::null_mut(), true, true));
+      assert!(super::submit_on_enter(std::ptr::null_mut(), false, true));
+      assert!(!super::submit_on_enter(std::ptr::null_mut(), false, false));
+      assert!(!super::submit_on_enter(std::ptr::null_mut(), false, true));
+   }
+
    #[test]
    fn an_update_retires_only_the_sliders_it_dropped() {
       use phoenix_runtime::{
@@ -7399,5 +7869,215 @@ mod tests {
       assert!(!state.finish_install(&second, None));
       assert!(matches!(state.active, Some(ActiveModal::Choice { .. })));
       assert_eq!(choice.wait(Duration::ZERO), None);
+   }
+
+   #[test]
+   fn a_prompt_answers_once_and_gives_back_its_page() {
+      use std::{
+         sync::{
+            Arc,
+            Mutex,
+            mpsc,
+         },
+         time::Instant,
+      };
+
+      use super::{
+         ActiveModal,
+         FieldStatus,
+         FieldTarget,
+         InstallUrlModal,
+         ModalState,
+         PageModalSpec,
+         TextAnswer,
+      };
+
+      let (tx, rx) = mpsc::channel();
+      let ask = |id: u64| {
+         let tx = tx.clone();
+         Arc::new(TextAnswer {
+            id,
+            title: String::new(),
+            reply: Mutex::new(Some(Box::new(move |text| {
+               let _ = tx.send((id, text));
+            }))),
+         })
+      };
+      let page = PageModalSpec {
+         title:    String::new(),
+         sections: Vec::new(),
+         frames:   Vec::new(),
+      };
+      let field = |answer: &Arc<TextAnswer>| {
+         ActiveModal::InstallUrl(InstallUrlModal {
+            target:       FieldTarget::Ask(Arc::clone(answer)),
+            pending_init: None,
+            status:       FieldStatus::Idle,
+            under:        Some((7, page.clone())),
+         })
+      };
+      let now = Instant::now();
+      let mut state = ModalState::empty();
+      let (first, second) = (ask(1), ask(2));
+      state.open(field(&first), now);
+      state.open(field(&second), now);
+      // Replacing the first prompt answers it, once.
+      first.give(Some("late".to_owned()));
+      assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(1, None)]);
+
+      // A submit answers before the close, which then answers nothing, and
+      // the page under it comes back.
+      second.give(Some("hello".to_owned()));
+      assert!(state.close(now));
+      assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(
+         2,
+         Some("hello".to_owned())
+      )]);
+      assert!(matches!(
+         state.active,
+         Some(ActiveModal::Page { id: 7, .. })
+      ));
+   }
+
+   #[test]
+   fn enter_needs_settings_known_open() {
+      use super::hidden_with_settings;
+
+      assert!(!hidden_with_settings(Some(true)));
+      assert!(hidden_with_settings(Some(false)));
+      assert!(hidden_with_settings(None));
+   }
+
+   #[test]
+   fn a_modal_is_undrawn_from_taking_the_screen_until_a_frame_draws_it() {
+      use std::{
+         sync::{
+            Arc,
+            Mutex,
+         },
+         time::Instant,
+      };
+
+      use super::{
+         ActiveModal,
+         FieldStatus,
+         FieldTarget,
+         InstallUrlModal,
+         ModalState,
+         PageModalSpec,
+         TextAnswer,
+      };
+
+      let page = PageModalSpec {
+         title:    String::new(),
+         sections: Vec::new(),
+         frames:   Vec::new(),
+      };
+      let prompt = |id| {
+         ActiveModal::InstallUrl(InstallUrlModal {
+            target:       FieldTarget::Ask(Arc::new(TextAnswer {
+               id,
+               title: String::new(),
+               reply: Mutex::new(None),
+            })),
+            pending_init: None,
+            status:       FieldStatus::Idle,
+            under:        Some((7, page.clone())),
+         })
+      };
+      let now = Instant::now();
+      let mut state = ModalState::empty();
+      assert!(!state.active_undrawn());
+      state.open(prompt(1), now);
+      assert!(state.active_undrawn());
+      // A frame that fails to build leaves it undrawn.
+      let first = state.render_frame(now).and_then(|frame| frame.shown);
+      assert!(state.active_undrawn());
+      // Nor does a frame built for the prompt another then replaced count.
+      state.open(prompt(2), now);
+      state.mark_drawn(first.unwrap());
+      assert!(state.active_undrawn());
+      let shown = state.render_frame(now).and_then(|frame| frame.shown);
+      state.mark_drawn(shown.unwrap());
+      assert!(!state.active_undrawn());
+      // The page the prompt gives back is not on screen until the next frame.
+      assert!(state.close(now));
+      assert!(state.active_undrawn());
+      let shown = state.render_frame(now).and_then(|frame| frame.shown);
+      state.mark_drawn(shown.unwrap());
+      assert!(!state.active_undrawn());
+      // Nor are new sections for it, but they are for a page under a prompt.
+      assert!(state.replace_page(7, page.clone()));
+      assert!(state.active_undrawn());
+      let shown = state.render_frame(now).and_then(|frame| frame.shown);
+      state.mark_drawn(shown.unwrap());
+      state.open(prompt(3), now);
+      let shown = state.render_frame(now).and_then(|frame| frame.shown);
+      state.mark_drawn(shown.unwrap());
+      assert!(state.replace_page(7, page.clone()));
+      assert!(!state.active_undrawn());
+      // One no frame draws, as under a closed Settings, stops holding Enter
+      // once its frame is overdue.
+      state.open(prompt(4), now);
+      assert!(state.awaiting_draw(now));
+      assert!(!state.awaiting_draw(now + super::DRAW_DUE));
+      let shown = state.render_frame(now).and_then(|frame| frame.shown);
+      state.mark_drawn(shown.unwrap());
+      assert!(!state.awaiting_draw(now));
+   }
+
+   #[test]
+   fn a_choice_leaving_the_screen_unpicked_answers_minus_one() {
+      use std::{
+         sync::Arc,
+         time::{
+            Duration,
+            Instant,
+         },
+      };
+
+      use super::{
+         ActiveModal,
+         Choice,
+         ModalState,
+         PageModalSpec,
+      };
+
+      let spec = || {
+         PageModalSpec {
+            title:    String::new(),
+            sections: Vec::new(),
+            frames:   Vec::new(),
+         }
+      };
+      let choice = |c: &Arc<Choice>| {
+         ActiveModal::Choice {
+            spec:   spec(),
+            choice: Arc::clone(c),
+            under:  None,
+         }
+      };
+      let now = Instant::now();
+      let mut state = ModalState::empty();
+      let (first, second) = (Arc::new(Choice::new()), Arc::new(Choice::new()));
+      state.open(choice(&first), now);
+      state.open(choice(&second), now);
+      assert_eq!(first.wait(Duration::ZERO), Some(-1));
+
+      // A pick made before the close survives it.
+      second.pick(1);
+      assert!(state.close(now));
+      assert_eq!(second.wait(Duration::ZERO), Some(1));
+
+      let third = Arc::new(Choice::new());
+      state.open(choice(&third), now);
+      state.open(
+         ActiveModal::Page {
+            id:   3,
+            spec: spec(),
+         },
+         now,
+      );
+      assert_eq!(third.wait(Duration::ZERO), Some(-1));
    }
 }

@@ -572,6 +572,11 @@ interface ui {
    /// with the text and up to three buttons, the first the main one. The index picked, or
    /// `none` when dismissed.
    choose: async func(title: option<string>, message: option<string>, options: list<choice>) -> option<u32>;
+   /// A one-line text field titled `title`, filled with `text`. The trimmed text submitted, or
+   /// `none` when dismissed or replaced by another dialog; an empty field can't be submitted.
+   /// Desktop only for now; phones answer `none`. Like `choose`, it answers `none` from a blocking
+   /// hook, so ask for text from an async callback.
+   prompt: async func(title: string, text: option<string>) -> option<string>;
 
    /// The channel open on screen, which composer and header buttons act on.
    current-place: func() -> place;
