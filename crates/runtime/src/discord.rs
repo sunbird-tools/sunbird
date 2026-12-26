@@ -668,6 +668,14 @@ pub struct InFlight {
    spotify: SpotifyAnswer,
 }
 
+impl InFlight {
+   /// Whether [`run_response_hooks`] may change the response.
+   #[must_use]
+   pub fn answers(&self) -> bool {
+      !self.hooks.is_empty() || self.spotify != SpotifyAnswer::Untouched
+   }
+}
+
 /// What Free Listen Along does to the answer of one of Discord's Spotify
 /// requests.
 #[derive(Clone, Copy, PartialEq, Eq)]
