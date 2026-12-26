@@ -126,6 +126,20 @@ interface discord-write {
    use types.{snowflake};
    use discord.{interceptor, request-error, response, route};
 
+   use entities.{sticker-format};
+
+   record sticker-upload {
+      name: string,
+      description: string,
+      tags: string,
+      format: sticker-format,
+      bytes: list<u8>,
+   }
+
+   /// Creates one guild sticker with multipart/form-data. The host fixes the route and
+   /// file headers. Discord checks permissions, guild slots and accepted sticker formats.
+   create-guild-sticker: async func(guild: snowflake, sticker: sticker-upload) -> result<response, string>;
+
    enum write-method { post, put, patch, delete }
    enum voice-action { toggle-mute, toggle-deafen, leave }
 

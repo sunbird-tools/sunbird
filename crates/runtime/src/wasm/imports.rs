@@ -1883,20 +1883,18 @@ async fn api(
    plugin: &Arc<Shared>,
    method: &'static str,
    path: String,
-   body: Option<String>,
+   body: Option<(&'static str, Vec<u8>)>,
 ) -> Result<discord::Response, discord::RequestError> {
    if !path.starts_with('/') {
       return Err(discord::RequestError::BadPath);
    }
    let sent = off_thread(plugin, move || {
       let platform = crate::platform().ok_or(discord::RequestError::NoSessionYet)?;
-      let headers = body
-         .is_some()
-         .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
-         .into_iter()
-         .collect();
+      let (headers, bytes) = body.map_or_default(|(kind, bytes)| {
+         (vec![("Content-Type".to_owned(), kind.to_owned())], bytes)
+      });
       platform
-         .discord(method, &path, headers, body.map_or_default(String::into_bytes))
+         .discord(method, &path, headers, bytes)
          .map_err(|err| {
             match err {
                crate::discord::DiscordError::NoSession => discord::RequestError::NoSessionYet,
@@ -1994,6 +1992,49 @@ async fn voice_action<T: Send>(
    .ok_or("no thread")?
 }
 
+/// One file, with a fixed filename so a guest supplies no header values. Refuse a
+/// delimiter in any part rather than interpreting it as an extra form field.
+fn sticker_form(sticker: &discord_write::StickerUpload) -> Result<Vec<u8>, String> {
+   use super::bindings::sunbird::plugin::entities::StickerFormat;
+
+   let fields = [
+      ("name", &sticker.name, 30),
+      ("description", &sticker.description, 100),
+      ("tags", &sticker.tags, 200),
+   ];
+   if sticker.bytes.is_empty() || sticker.bytes.len() > 512 * 1024 {
+      return Err("expected a sticker file up to 512 KiB".to_owned());
+   }
+   let boundary = b"--sunbird-guild-sticker";
+   let collides = |part: &[u8]| part.windows(boundary.len()).any(|bytes| bytes == boundary);
+   if collides(&sticker.bytes) {
+      return Err("multipart delimiter in sticker".to_owned());
+   }
+   let mut body = Vec::with_capacity(sticker.bytes.len() + 1024);
+   for (name, value, limit) in fields {
+      if value.chars().take(limit + 1).count() > limit || collides(value.as_bytes()) {
+         return Err(format!("invalid sticker {name}"));
+      }
+      body.extend(boundary);
+      body.extend(format!("\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes());
+      body.extend(value.as_bytes());
+      body.extend(b"\r\n");
+   }
+   let (ext, mime) = match sticker.format {
+      StickerFormat::Png | StickerFormat::Apng => ("png", "image/png"),
+      StickerFormat::Gif => ("gif", "image/gif"),
+      StickerFormat::Lottie => ("json", "application/json"),
+   };
+   body.extend(boundary);
+   body.extend(b"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sticker.");
+   body.extend(format!("{ext}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
+   body.extend(&sticker.bytes);
+   body.extend(b"\r\n");
+   body.extend(boundary);
+   body.extend(b"--\r\n");
+   Ok(body)
+}
+
 impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    async fn send(
       accessor: &Accessor<T, Self>,
@@ -2005,7 +2046,26 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
          discord_write::WriteMethod::Patch => "PATCH",
          discord_write::WriteMethod::Delete => "DELETE",
       };
-      api(&owner(accessor), method, request.path, request.body).await
+      let body = request
+         .body
+         .map(|text| ("application/json", text.into_bytes()));
+      api(&owner(accessor), method, request.path, body).await
+   }
+
+   async fn create_guild_sticker(
+      accessor: &Accessor<T, Self>,
+      guild: u64,
+      sticker: discord_write::StickerUpload,
+   ) -> Result<discord::Response, String> {
+      let body = sticker_form(&sticker)?;
+      api(
+         &owner(accessor),
+         "POST",
+         format!("/guilds/{guild}/stickers"),
+         Some(("multipart/form-data; boundary=sunbird-guild-sticker", body)),
+      )
+      .await
+      .map_err(|error| format!("{error:?}"))
    }
 
    #[expect(clippy::unused_async_trait_impl, reason = "the generated trait declares it async")]
@@ -4204,6 +4264,37 @@ mod tests {
       Later,
       Verdict,
    };
+
+   #[test]
+   fn sticker_multipart_preserves_file_and_utf8_fields() {
+      use crate::wasm::bindings::sunbird::plugin::{
+         discord_write::StickerUpload,
+         entities::StickerFormat,
+      };
+
+      let mut sticker = StickerUpload {
+         name:        "Bon été".to_owned(),
+         description: String::new(),
+         tags:        "summer".to_owned(),
+         format:      StickerFormat::Png,
+         bytes:       b"\x89PNG\r\n\0\xff".to_vec(),
+      };
+      let body = super::sticker_form(&sticker).unwrap();
+      let prefix = String::from_utf8_lossy(&body);
+      assert!(prefix.contains("name=\"name\"\r\n\r\nBon été\r\n"));
+      assert!(prefix.contains("name=\"description\"\r\n\r\n\r\n"));
+      assert!(prefix.contains("name=\"tags\"\r\n\r\nsummer\r\n"));
+      assert!(
+         body.ends_with(b"image/png\r\n\r\n\x89PNG\r\n\0\xff\r\n--sunbird-guild-sticker--\r\n")
+      );
+      sticker.name = "--sunbird-guild-sticker".to_owned();
+      assert!(super::sticker_form(&sticker).is_err());
+      sticker.name = "short".to_owned();
+      sticker.bytes = b"\r\n--sunbird-guild-sticker".to_vec();
+      assert!(super::sticker_form(&sticker).is_err());
+      sticker.bytes = vec![0; 512 * 1024 + 1];
+      assert!(super::sticker_form(&sticker).is_err());
+   }
 
    #[test]
    fn a_hold_nothing_waits_on_is_forgotten() {
