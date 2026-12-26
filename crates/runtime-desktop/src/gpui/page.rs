@@ -77,6 +77,13 @@ pub(super) fn render(
    };
 
    page = b.push_div(page, column);
+   if crate::settings::take_swapped() {
+      // Discord scrolls to the top as its own page changes, which it doesn't
+      // here. One draw with nothing to scroll does it. The page still shows,
+      // out of the one pixel.
+      b.style_div(&mut page, |s| s.length(s.at.size[1], gpui_px(1.0)));
+      crate::settings::refresh();
+   }
    b.write_any(page, sret);
 }
 
