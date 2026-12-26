@@ -71,6 +71,7 @@ members  = [
   "send-and-forget",
   "send-timestamps",
   "server-list-indicators",
+  "server-time-limit",
   "session-notifier",
   "shortcut-screenshare",
   "show-me-your-name",

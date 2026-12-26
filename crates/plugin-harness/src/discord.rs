@@ -223,6 +223,13 @@ impl Discord {
       self.open
    }
 
+   /// The server of the channel on screen, none in a direct message.
+   pub fn open_server(&self) -> Option<u64> {
+      let open = self.open?;
+      let holds = |(_, server): &&(u64, Server)| server.channels.contains(&open);
+      self.servers.iter().find(holds).map(|&(id, _)| id)
+   }
+
    /// Makes `user` a friend who is online.
    pub fn befriend(&mut self, user: u64) {
       self.online.push(user);

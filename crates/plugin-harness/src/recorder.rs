@@ -452,6 +452,12 @@ impl Recorder {
       self.with(|state| state.page.clone())
    }
 
+   /// Takes page `id` off the screen, as Discord does when it is dismissed.
+   pub fn dismiss_page(&self, id: u64) {
+      self.free(&format!("page {id}"));
+      self.with(|state| state.page.take_if(|(open, _)| *open == id));
+   }
+
    pub fn voice_status(&self) -> Option<String> {
       self.with(|state| state.voice_status.values().next().cloned())
    }
@@ -890,10 +896,13 @@ impl Platform for Recorder {
    fn started(&self, _first_run: bool, _plugins: &[String]) {}
 
    fn here(&self) -> Here {
-      Here {
-         channel: self.with(|state| state.discord.open().map(|channel| channel.to_string())),
-         ..Here::default()
-      }
+      self.with(|state| {
+         Here {
+            channel: state.discord.open().map(|channel| channel.to_string()),
+            guild: state.discord.open_server().map(|server| server.to_string()),
+            ..Here::default()
+         }
+      })
    }
 
    fn refresh(&self) {}
