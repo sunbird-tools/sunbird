@@ -77,6 +77,7 @@ pub enum Hold {
    NativeTitlebar,
    NoMessageFade,
    RoleColors(RoleColorPlace),
+   NoUnblockToJump,
    CtrlEnterSend,
    GifPaste,
    ExpandedMessageToolbar,
@@ -126,6 +127,7 @@ impl Hold {
          Self::RoleColors(RoleColorPlace::VoiceUsers) => "voice user role colors",
          Self::RoleColors(RoleColorPlace::Reactors) => "reactor role colors",
          Self::RoleColors(RoleColorPlace::PollVoters) => "poll voter role colors",
+         Self::NoUnblockToJump => "jump prompt",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
          Self::ExpandedMessageToolbar => "expanded message toolbar",
@@ -213,6 +215,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::RoleColors(place) => crate::role_colors::ready(place),
       #[cfg(not(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64"))))]
       Hold::RoleColors(_) => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::NoUnblockToJump => crate::jump_gate::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::NoUnblockToJump => false,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       Hold::CtrlEnterSend => crate::ctrl_enter::ready(),
       #[cfg(not(any(x86_desktop, target_os = "macos")))]
@@ -310,6 +316,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HorizontalServers(_)
          | Hold::NoMessageFade
          | Hold::RoleColors(_)
+         | Hold::NoUnblockToJump
          | Hold::NoDeleteConfirm
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
@@ -380,6 +387,8 @@ fn apply(held: &[Held]) {
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
+   #[cfg(all(windows, x86_desktop))]
+   crate::jump_gate::enable(held.iter().any(|entry| entry.hold == Hold::NoUnblockToJump));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]

@@ -230,6 +230,9 @@ pub enum Tweak {
    NoAnimationMessageFade,
    /// Use a member or role's color in an otherwise plain label.
    RoleColors(RoleColorPlace),
+   /// Jump goes straight to a blocked or ignored person's message without
+   /// asking to unblock or unignore them. Windows x86-64 only.
+   NoUnblockToJump,
    /// In a message box Enter starts a new line and Ctrl+Enter sends.
    CtrlEnterSend,
    /// A GIF chosen in the picker goes into the message box instead of being
@@ -365,6 +368,7 @@ impl FromStr for Tweak {
          "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),
          "role-color-reactors" => Self::RoleColors(RoleColorPlace::Reactors),
          "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
+         "no-unblock-to-jump" => Self::NoUnblockToJump,
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
          "expanded-message-toolbar" => Self::ExpandedMessageToolbar,

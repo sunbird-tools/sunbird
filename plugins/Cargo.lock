@@ -529,6 +529,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "no-unblock-to-jump"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "notification-volume"
 version = "0.2.0"
 dependencies = [

@@ -57,6 +57,7 @@ members  = [
   "no-haptics",
   "no-pending-count",
   "no-telemetry",
+  "no-unblock-to-jump",
   "no-profile-themes",
   "no-reply-mention",
   "notification-volume",
