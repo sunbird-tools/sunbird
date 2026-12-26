@@ -37,6 +37,7 @@ use super::{
    Quad,
 };
 use crate::{
+   accessories,
    elements::{
       Call,
       FOUND,
@@ -154,8 +155,12 @@ unsafe extern "C" fn read(
          let frames = out.add(FRAMES).cast::<usize>().read_unaligned();
          slice::from_raw_parts(samples, len.min(2 * frames))
       };
-      if lock(&PLAYED).keep(block, 4) {
-         redraw::invalidate(&[Target::VoiceMessage]);
+      if lock(&PLAYED).keep(block, 4)
+         && !redraw::invalidate(&[Target::VoiceMessage])
+         && redraw::has_target(Target::VoiceMessage)
+      {
+         // On screen, but this build can't wake GPUI for it alone.
+         accessories::invalidate_discord_windows();
       }
    }
    result
