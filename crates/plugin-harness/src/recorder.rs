@@ -54,11 +54,13 @@ use phoenix_runtime::{
    Picker,
    Platform,
    SecretError,
+   PointerPlace,
    Share,
    ShareSources,
    ShortcutSpec,
    ShortcutWait,
    SoundSource,
+   SpriteSheet,
    ThemeInfo,
    Tweak,
    UiRefusal,
@@ -108,6 +110,9 @@ use crate::{
 /// The signed-in user every run sees.
 pub const ACCOUNT: u64 = 1;
 
+/// A sprite's corner, and the column and row it shows.
+pub type Sprite = ((f32, f32), (u32, u32));
+
 type Delivery = Box<dyn FnOnce() + Send>;
 
 /// Where a menu row was put: on `side` of Discord's own `row`.
@@ -150,6 +155,10 @@ struct State {
    drafts:   BTreeMap<u64, String>,
    /// The banners the plugins showed.
    banners:  Vec<app::Banner>,
+   /// Where the user left the pointer.
+   pointer:  Option<PointerPlace>,
+   /// Where the last sprite placed is, and the cell it shows.
+   sprite:   Option<Sprite>,
    /// The themes and fonts the plugins have on.
    looks:    Vec<(u64, Look)>,
    sounds:   Vec<(u64, String, SoundSource)>,
@@ -349,6 +358,8 @@ impl Recorder {
             composed: Vec::new(),
             drafts:   BTreeMap::new(),
             banners:  Vec::new(),
+            pointer:  None,
+            sprite:   None,
             looks:    Vec::new(),
             sounds:   Vec::new(),
             imported: Vec::new(),
@@ -584,6 +595,14 @@ impl Recorder {
 
    pub fn banners(&self) -> Vec<app::Banner> {
       self.with(|state| state.banners.clone())
+   }
+
+   pub fn point_at(&self, pointer: PointerPlace) {
+      self.with(|state| state.pointer = Some(pointer));
+   }
+
+   pub fn sprite(&self) -> Option<Sprite> {
+      self.with(|state| state.sprite)
    }
 
    pub fn recorders(&self) -> Vec<u64> {
@@ -1106,6 +1125,26 @@ impl Platform for Recorder {
    fn remove_shortcut(&self, id: u64) {
       record(format!("remove_shortcut {id:?}"));
       self.free(&format!("shortcut {id}"));
+   }
+
+   fn pointer(&self) -> Option<PointerPlace> {
+      self.with(|state| state.pointer)
+   }
+
+   fn add_sprite(&self, id: u64, sheet: &SpriteSheet) -> Result<(), UiRefusal> {
+      self.asked(format!("add_sprite {}", sheet.url), Host::desktop_ui)?;
+      self.keep(format!("sprite {id}"));
+      Ok(())
+   }
+
+   fn place_sprite(&self, id: u64, at: (f32, f32), cell: (u32, u32)) {
+      record(format!("place_sprite {id}"));
+      self.with(|state| state.sprite = Some((at, cell)));
+   }
+
+   fn remove_sprite(&self, id: u64) {
+      self.free(&format!("sprite {id}"));
+      self.with(|state| state.sprite = None);
    }
 
    fn voice_status(&self) -> Result<(), UiRefusal> {

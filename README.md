@@ -158,6 +158,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`custom-sounds`](plugins/custom-sounds) | Silences or replaces individual Discord sounds (Desktop) |
 | [`notification-volume`](plugins/notification-volume) | Plays notification, call and other app sounds quieter (Desktop) |
 | [`one-ping-per-dm`](plugins/one-ping-per-dm) | Pings only for the first unread message of a DM, until you read it (Windows x86-64, off by default) |
+| [`oneko`](plugins/oneko) | A cat that chases your pointer around Discord and naps when you stop (Windows and Linux, off by default). The cat is [oneko.js](https://github.com/adryd325/oneko.js) by adryd |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |
 | [`taptap`](plugins/taptap) | Double-tap a message to reply, or your own to edit |
 
