@@ -940,7 +940,10 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
          Action::CheckUpdates => update::check_now(),
-         Action::ApplyUpdates => update::apply(),
+         Action::ApplyUpdates => {
+            crate::notices::dismiss_update();
+            update::apply();
+         },
          Action::RestartSunbird => crate::restart_after_update(),
          // Restarting exits the process, so it runs off Discord's UI thread.
          Action::RestartWithoutPlugins => {

@@ -1989,7 +1989,7 @@ impl Platform for Desktop {
                   notices::wait_ready(channel_gate::BANNER_WAIT);
                   let pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner).take();
                   if let Some((notice, body)) = pending
-                     && notices::show(notice).is_none()
+                     && notices::show_update(notice).is_none()
                   {
                      phoenix_ui_desktop::notify("Sunbird update available", Some(&body));
                   }
