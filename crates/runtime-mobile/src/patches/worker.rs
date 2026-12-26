@@ -68,6 +68,7 @@ use crate::{
       pages::PageSection,
       patches,
       profile,
+      send_hold,
       targets::Target,
       tree,
       wasm,
@@ -177,6 +178,11 @@ pub enum Job {
    },
    /// Reconcile `hidden: true` across live nodes matching `self.hidden`.
    RefreshHidden,
+   /// Have Send report long presses, or stop it, as the `send-hold` slot
+   /// filled or emptied.
+   RefreshSendHold,
+   /// Press wasm button `0`, which has the hold on Send.
+   HoldSend(u64),
    /// A press on custom emoji `id` in the picker, held for the `onEmojiPick`
    /// handlers.
    Emoji {
@@ -299,6 +305,7 @@ pub fn try_queue(job: Job) -> bool {
 
 /// Runs `job`'s plugin calls, then returns the ops it leaves for the screen.
 /// The engine and the patch state are never held together.
+#[expect(clippy::too_many_lines, reason = "one arm per job")]
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().refreshed(target),
@@ -343,6 +350,8 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
       Job::RefreshHidden => patches().refresh_hidden(),
+      Job::RefreshSendHold => patches().reconcile_send_hold(),
+      Job::HoldSend(button) => send_hold::press(button),
       Job::Block {
          contribution,
          place,

@@ -84,7 +84,7 @@ const PAGE_EVENTS: [Key; 3] = [
    prop!("pageScroll").key(),
 ];
 const LAYOUT: Key = Prop::named("layout").key();
-const LONG_PRESS: Key = Prop::named("longPress").key();
+pub(super) const LONG_PRESS: Key = Prop::named("longPress").key();
 
 impl Patches {
    /// Takes presses on plugin nodes, long presses, and sends out of a
@@ -137,7 +137,8 @@ impl Patches {
       }
    }
 
-   fn take_view(
+   #[expect(clippy::too_many_lines, reason = "one arm per kind of event")]
+   pub(super) fn take_view(
       &mut self,
       node: i32,
       event: Key,
@@ -171,6 +172,9 @@ impl Patches {
          && self.shown.contains_key(&pager)
       {
          queue(Job::Leave { pager, index });
+      }
+      if event == LONG_PRESS && self.hold_send(node, frames) {
+         return true;
       }
       self.hold_before_menu(node, event, payload);
       if (double_tap::clicks(event) || self.event_hooks.iter().any(|hook| hook.event == event))
@@ -470,7 +474,7 @@ impl Patches {
       }
       let (input, _) = self.mirror.composer()?;
       let submit = event == Prop::SUBMIT.key() && self.mirror.is_composer(node);
-      let send = event == Prop::PRESS.key() && self.mirror.accessibility_id(node) == Some("send");
+      let send = event == Prop::PRESS.key() && self.mirror.is_send(node);
       (submit || send).then_some(input)
    }
 

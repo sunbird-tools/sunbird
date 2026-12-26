@@ -18,6 +18,7 @@ use crate::{
    locate::{
       CodePatch,
       clears,
+      modal,
    },
    one,
 };
@@ -74,6 +75,12 @@ pub fn composer_emoji(ix: &Index<'_>, bar: usize) -> Found<Option<usize>> {
       .and(&labels)
       .one("composer emoji button")
       .map(|func| Some(func.start))
+}
+
+/// The chat bar's Send button, the one element named `send`. A press on Send
+/// is told by that name, so a build that lost it has no Send to hold.
+pub fn send_button(ix: &Index<'_>) -> Found<usize> {
+   modal::names(ix, b"send")
 }
 
 /// The branch that leaves the composer's Nitro gift button out, and the

@@ -6,9 +6,14 @@ use std::cell::{
 use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
    host::current_user,
+   log::{
+      Level,
+      write,
+   },
    messages::{
       LocalMessage,
-      composer_text,
+      PreviewError,
+      composer_draft,
       sent_as,
       show_local,
    },
@@ -40,37 +45,101 @@ const GLYPH: &str = concat!(
    r##""/></svg>"##,
 );
 
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "show_with",
+      title = "Show preview with",
+      description = "Holding Send for half a second shows the preview, and letting go sends nothing. Desktop has a Send once Show send message button is on in Discord's settings. iPhones have the button only.",
+      default = ShowWith::Button
+   )]
+   show_with: ShowWith,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
+enum ShowWith {
+   #[choice(value = "button", label = "Button")]
+   Button,
+   #[choice(value = "hold", label = "Holding Send")]
+   Hold,
+   #[choice(value = "both", label = "Both")]
+   Both,
+}
+
 thread_local! {
-   static BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
+   static PLACED: RefCell<Vec<(Node, Mounted)>> = const { RefCell::new(Vec::new()) };
    static PRESS: Cell<u64> = const { Cell::new(0) };
    static PREVIEW: RefCell<Option<LocalMessage>> = const { RefCell::new(None) };
+}
+
+fn place_in(slot: Slot) -> Result<(), String> {
+   let button = Node::create(
+      0,
+      &Component::Button(Button {
+         label:    "Preview message".to_owned(),
+         icon:     Some(Icon::Svg(GLYPH.to_owned())),
+         style:    ButtonStyle::Icon,
+         active:   false,
+         disabled: false,
+      }),
+   )?;
+   let mounted =
+      mount(slot.name(), &button).map_err(|err| format!("{}: {}", slot.name(), err.name()))?;
+   PLACED.with_borrow_mut(|placed| placed.push((button, mounted)));
+   Ok(())
+}
+
+/// Puts the preview where `wanted` has it. The button stands in where Send
+/// takes no holds.
+fn place(wanted: ShowWith) -> Result<(), String> {
+   drop(PLACED.take());
+   let held = wanted != ShowWith::Button
+      && place_in(Slot::SendHold)
+         .inspect_err(|err| write(Level::Info, err))
+         .is_ok();
+   if held && wanted == ShowWith::Hold {
+      return Ok(());
+   }
+   place_in(Slot::ComposerActions)
+}
+
+/// Shows `text` as a made-up bot's message, for builds where Discord would hear
+/// of one of the user's own. A bot's never counts as read by them. `current`
+/// says whether the press still counts, which slow hooks can outlast.
+async fn as_a_bot(
+   place: Place,
+   text: String,
+   current: impl Fn() -> bool,
+) -> Result<LocalMessage, PreviewError> {
+   if !current() {
+      return Err(PreviewError::Unavailable);
+   }
+   let sent = sent_as(place, text).await.ok_or(PreviewError::KeptBack)?;
+   if !current() {
+      return Err(PreviewError::Unavailable);
+   }
+   show_local(place, &sent, "Preview").ok_or(PreviewError::Unavailable)
 }
 
 struct PreviewMessage;
 
 #[sunbird_sdk::plugin(
+   settings: Options,
    grants: [messages],
-   description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
-   version: "1.0.0",
-   min_sunbird: "2026.12.21.2048",
+   description: "Shows how the message you are typing will look, as your other plugins would send it, from a button or by holding Send",
+   version: "1.2.0",
+   min_sunbird: "2026.12.25.2239",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {
    async fn init() -> Result<(), String> {
-      let button = Node::create(
-         0,
-         &Component::Button(Button {
-            label:    "Preview message".to_owned(),
-            icon:     Some(Icon::Svg(GLYPH.to_owned())),
-            style:    ButtonStyle::Icon,
-            active:   false,
-            disabled: false,
-         }),
-      )?;
-      let mounted = mount(Slot::ComposerActions.name(), &button)
-         .map_err(|err| format!("no composer button: {}", err.name()))?;
-      BUTTON.set(Some((button, mounted)));
-      Ok(())
+      place(Options::load().show_with)
+   }
+
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      if let Err(err) = place(options.show_with) {
+         write(Level::Error, &err);
+      }
    }
 
    async fn ui_event(_tag: u32, event: Event, place: Place) {
@@ -79,35 +148,53 @@ impl Plugin for PreviewMessage {
       }
       let user = current_user();
       let here = || place.channel == current_place().channel && current_user() == user;
-      if !here() {
-         return;
-      }
       let press = PRESS.get().wrapping_add(1);
       PRESS.set(press);
       drop(PREVIEW.take());
-      let Some(text) = composer_text() else {
+      let Some(draft) = composer_draft() else {
          toast("No message box to preview");
          return;
       };
-      if text.trim().is_empty() {
-         toast("Nothing to preview yet");
+      if draft.text().trim().is_empty() {
+         toast(match draft.has_files() {
+            Some(true) => "Files can't be previewed",
+            Some(false) => "Nothing to preview yet",
+            None => "No text to preview, and files can't be",
+         });
          return;
       }
-      if !here() {
-         return;
-      }
-      let sent = sent_as(place, text).await;
-      // Slow hooks can finish after a newer press or a channel switch.
-      if PRESS.get() != press || !here() {
-         return;
-      }
-      let Some(sent) = sent else {
-         toast("A plugin would keep this message from being sent");
-         return;
+      // A press can wait while another channel opens, whose draft this is then.
+      let from_here = here();
+      let preview = match draft.preview().await {
+         Err(PreviewError::Unavailable) if from_here => {
+            as_a_bot(place, draft.text(), || PRESS.get() == press && here()).await
+         },
+         preview => preview,
       };
-      match show_local(place, &sent, "Preview") {
-         Some(message) => PREVIEW.set(Some(message)),
-         None => toast("Could not preview here"),
+      // Slow hooks can finish after a newer press, which has its own preview.
+      if PRESS.get() != press {
+         return;
+      }
+      match preview {
+         Ok(message) => {
+            PREVIEW.set(Some(message));
+            match draft.has_files() {
+               Some(true) => toast("Previewed without your files"),
+               Some(false) => {},
+               None => toast("Any files you added aren't in the preview"),
+            }
+         },
+         Err(PreviewError::KeptBack) => {
+            toast("A plugin would keep this message from being sent");
+         },
+         Err(PreviewError::NoMessage) => {
+            toast(if draft.text().trim_start().starts_with('/') {
+               "Commands can't be previewed"
+            } else {
+               "Can't preview this, it wouldn't be sent as a message"
+            });
+         },
+         Err(PreviewError::Unavailable) => toast("Could not preview here"),
       }
    }
 }

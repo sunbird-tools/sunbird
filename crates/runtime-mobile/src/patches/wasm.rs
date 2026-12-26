@@ -46,6 +46,7 @@ use crate::patches::{
    },
    remove,
    retarget,
+   send_hold,
    targets::Target,
    update,
    update_button,
@@ -349,6 +350,15 @@ pub fn mount_button(
       MobileSlot::Composer => Target::Composer,
       MobileSlot::Header => Target::Header,
       MobileSlot::GifPicker => Target::GifPicker,
+      // Whether iOS ends a touch at its long press is not known, and one that
+      // goes on would send the message too.
+      MobileSlot::SendHold if cfg!(target_os = "ios") => {
+         return Err(UiRefusal::NotOnThisPlatform);
+      },
+      MobileSlot::SendHold => {
+         send_hold::mount(id);
+         return Ok(());
+      },
    };
 
    stand_in(Owned::Button(id), Contribution {
@@ -385,6 +395,7 @@ pub fn update_mounted(id: u64, button: &ButtonSpec) {
 }
 
 pub fn unmount(id: u64) {
+   send_hold::unmount(id);
    take_down(Owned::Button(id));
 }
 

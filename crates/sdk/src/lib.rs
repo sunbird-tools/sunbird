@@ -350,6 +350,10 @@ names! {
       HeaderActions = "header-actions",
       ServerList = "server-list",
       GifPicker = "gif-picker",
+      /// Holding Discord's Send for half a second, on Desktop and Android. The node is not
+      /// drawn. It gets `press` in place of the send, and letting go sends nothing. The node
+      /// mounted first has the hold, the next one when that is gone.
+      SendHold = "send-hold",
       SettingsPage = "settings-page",
    }
 }

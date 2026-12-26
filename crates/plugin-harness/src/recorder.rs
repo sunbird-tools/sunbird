@@ -33,8 +33,10 @@ use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
    CommandRefusal,
+   ComposerDraft,
    Decoration,
    DmListLayoutSpec,
+   DraftReply,
    Face,
    Gesture,
    HeldKeys,
@@ -46,9 +48,11 @@ use phoenix_runtime::{
    MenuTarget,
    MountSlot,
    Notice,
+   Outgoing,
    PageControl,
    PageSpec,
    PanelSpec,
+   PendingReply,
    Picker,
    Platform,
    Share,
@@ -130,8 +134,10 @@ struct State {
    copied:   Vec<String>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
-   /// What the user typed into the open channel's message box and has not sent.
-   draft:    String,
+   /// The channels whose message box has files waiting.
+   files:    BTreeSet<u64>,
+   /// Whether Discord would hear of a message only this device has.
+   tells:    bool,
    /// The banners the plugins showed, as title and body.
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
@@ -314,7 +320,8 @@ impl Recorder {
             voice:    Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
-            draft:    String::new(),
+            files:    BTreeSet::new(),
+            tells:    false,
             banners:  Vec::new(),
             looks:    Vec::new(),
             sounds:   Vec::new(),
@@ -553,7 +560,23 @@ impl Recorder {
    }
 
    pub fn type_message(&self, text: &str) {
-      self.with(|state| text.clone_into(&mut state.draft));
+      self.with(|state| {
+         if let Some(channel) = state.discord.open() {
+            state.discord.drafts.insert(channel, text.to_owned());
+         }
+      });
+   }
+
+   pub fn attach_file(&self) {
+      self.with(|state| {
+         if let Some(channel) = state.discord.open() {
+            state.files.insert(channel);
+         }
+      });
+   }
+
+   pub fn tells_of_local(&self) {
+      self.with(|state| state.tells = true);
    }
 
    /// Whether a picker or a recording has an answer waiting.
@@ -628,6 +651,15 @@ impl Recorder {
 
    pub fn trace(&self) -> Vec<String> {
       self.with(|state| state.trace.clone())
+   }
+}
+
+/// What the harness's Discord does with a text sent from its message box.
+fn posted(text: &str) -> Outgoing {
+   if text.trim_start().starts_with('/') {
+      Outgoing::Other
+   } else {
+      Outgoing::posting(&text.replace(":)", "🙂"))
    }
 }
 
@@ -1137,7 +1169,10 @@ impl Platform for Recorder {
          format!("mount_button {plugin:?} {slot:?} {id:?} {button:?}"),
          |host| {
             if !host.desktop() {
-               MobileSlot::try_from(slot)?;
+               let slot = MobileSlot::try_from(slot)?;
+               if matches!((host, slot), (Host::Ios, MobileSlot::SendHold)) {
+                  return Err(UiRefusal::NotOnThisPlatform);
+               }
             }
 
             Ok(())
@@ -1219,7 +1254,59 @@ impl Platform for Recorder {
 
    fn composer_text(&self) -> Option<String> {
       record("composer_text".to_owned());
-      self.with(|state| state.discord.open().map(|_| state.draft.clone()))
+      self.with(|state| {
+         let channel = state.discord.open()?;
+         Some(
+            state
+               .discord
+               .drafts
+               .get(&channel)
+               .cloned()
+               .unwrap_or_default(),
+         )
+      })
+   }
+
+   fn composer_draft(&self) -> Option<ComposerDraft> {
+      record("composer_draft".to_owned());
+      self.with(|state| {
+         let desktop = state.host.desktop();
+         let channel = state.discord.open()?;
+         let text = state
+            .discord
+            .drafts
+            .get(&channel)
+            .cloned()
+            .unwrap_or_default();
+         Some(ComposerDraft {
+            account: Some(state.front),
+            channel,
+            reply: match state.discord.replies.get(&channel) {
+               None => DraftReply::None,
+               Some(reply) if desktop => {
+                  DraftReply::To(PendingReply {
+                     message_id:     reply.message_id.clone(),
+                     author_id:      reply.author_id.clone(),
+                     should_mention: reply.should_mention,
+                  })
+               },
+               // A phone shows that there is one, not which.
+               Some(_) => DraftReply::Stored,
+            },
+            files: desktop.then(|| state.files.contains(&channel)),
+            // A phone's send hooks get the text ahead of Discord.
+            sent: desktop.then(|| posted(&text)),
+            text,
+         })
+      })
+   }
+
+   fn outgoing(&self, _channel: u64, text: &str) -> Option<Outgoing> {
+      Some(posted(text))
+   }
+
+   fn hides_local(&self) -> bool {
+      self.with(|state| !state.tells)
    }
 
    fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {

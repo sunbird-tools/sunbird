@@ -237,7 +237,7 @@ impl Sink for PatchSink {
 impl Patches {
    /// Mirrors `ops` and splices plugin nodes in. `None` leaves the batch as
    /// it was.
-   fn rewrite(&mut self, ops: Vec<Op>, restored: bool) -> Option<Vec<Op>> {
+   pub(super) fn rewrite(&mut self, ops: Vec<Op>, restored: bool) -> Option<Vec<Op>> {
       let mut mine = Vec::new();
       let mut touched = HashSet::new();
       let mut patch_ops: HashMap<i32, (Props, Vec<String>)> = HashMap::new();
@@ -284,7 +284,8 @@ impl Patches {
          self.suggest(&mut extra);
       }
 
-      let settled = self.refresh_hidden();
+      let mut settled = self.refresh_hidden();
+      settled.extend(self.reconcile_send_hold());
       let slot_parents = self
          .slots
          .iter()
@@ -312,7 +313,8 @@ impl Patches {
          recolor: Vec::new(),
       };
       let mut out = mine;
-      for op in ops {
+      for mut op in ops {
+         self.keep_send_hold(&mut op);
          self.splice(op, &mut splice, &mut out);
       }
       for list_id in splice.list_updates {
@@ -490,6 +492,9 @@ impl Patches {
       let (mut orphans, parents) = self.drop_deleted(deleted);
       touched.extend(parents);
       self.drop_held(deleted);
+      self
+         .send_held
+         .retain(|id| !deleted.contains(id) && !created.contains_key(id));
       // A replacement modal may reuse the hidden one's id.
       self.confirmations
          .retain(|_, q| !deleted.contains(&q.modal) && !created.contains_key(&q.modal));
@@ -592,6 +597,7 @@ impl Patches {
          );
       unhides_hidden
          || held
+         || ops.iter().any(|op| self.resets_send_hold(op))
          || updates_list_on
          || rewrites_children
          || recolors

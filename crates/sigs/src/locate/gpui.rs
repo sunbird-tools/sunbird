@@ -1188,8 +1188,9 @@ pub struct PointerInput {
    pub scroll_position: usize,
    pub source:          usize,
    pub touch_phase:     usize,
-   /// `MouseButton::Middle`, past the two `Navigate` niches, `Left` and
-   /// `Right`.
+   /// `MouseButton::Left`, past the two `Navigate` niches.
+   pub left:            u8,
+   /// `MouseButton::Middle`, past `Left` and `Right`.
    pub middle:          u8,
 }
 
@@ -1205,6 +1206,7 @@ pub const POINTER_INPUT: PointerInput = PointerInput {
    scroll_position: 0x10,
    source:          0x1D,
    touch_phase:     0x1E,
+   left:            2,
    middle:          4,
 };
 

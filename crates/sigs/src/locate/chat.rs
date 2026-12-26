@@ -1,5 +1,6 @@
 //! The chat pane's message commands (reply, edit, delete), which the message
-//! menu's items and the row's hover buttons run.
+//! menu's items and the row's hover buttons run, and the reply a message box
+//! holds.
 
 use phoenix_hook::arm64::Insn;
 
@@ -22,6 +23,32 @@ use crate::{
    },
    one,
 };
+
+/// `Client::pending_reply(&self, channel: u64) -> Option<PendingReply>`, the
+/// reply a channel's message box holds, changes its draft store has yet to save
+/// among them.
+///
+/// The store keeps it under `{channel}:reply`. The functions that change it
+/// read the old one first, so of those naming that key the reader is the one
+/// another calls.
+pub fn pending_reply(ix: &Index<'_>) -> Found<usize> {
+   /// The key as `format_args!` keeps it: a placeholder, then the text after it
+   /// with its length.
+   const KEY: &[u8] = b"\xC0\x06:reply\0";
+   /// The runtime reads the fields at the places six of them take.
+   const FIELDS: &[u8] = b"struct PendingReply with 6 elements";
+   if ix.text(FIELDS).is_empty() {
+      return Err("a pending reply no longer has six fields".to_owned());
+   }
+   let named = ix.literal(KEY);
+   let called = named.iter().flat_map(Func::calls).collect::<Vec<_>>();
+   let read = named
+      .iter()
+      .map(|func| func.start)
+      .filter(|start| called.contains(start))
+      .collect::<Vec<_>>();
+   one("pending reply reader", &read)
+}
 
 /// The menu items' handlers for one command each, and the pane's type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

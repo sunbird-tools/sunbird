@@ -155,6 +155,14 @@ fn keep(names: &[&str], numbers: Vec<Option<u16>>) {
    let _ = TABLE.set(Table(numbers));
 }
 
+/// Gives every name a number of its own, as reading an APK would.
+#[cfg(test)]
+pub fn number_for_tests() {
+   let names = phoenix_wire::names::all();
+   let numbers = (1..).take(names.len()).map(Some).collect();
+   keep(&names, numbers);
+}
+
 /// The path of the APK the app runs from, found through the mapping that
 /// holds the host library's code (or this library's before startup finishes),
 /// since Play services' `base.apk` can be mapped ahead of it.

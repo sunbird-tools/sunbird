@@ -9,6 +9,7 @@ use phoenix_runtime::{
       self,
       Input,
    },
+   discord,
    js::{
       commands::{
          Declared,
@@ -39,7 +40,6 @@ use crate::{
       self,
       Entry,
    },
-   discord,
    js::{
       Desktop,
       ui,

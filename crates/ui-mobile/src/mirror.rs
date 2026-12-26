@@ -52,6 +52,8 @@ pub struct Mirror {
    firsts:       HashMap<i32, i32>,
    /// Original `on` event list of each virtualized/row-gesture list.
    list_on:      HashMap<i32, Vec<Value>>,
+   /// Original `on` event list of each node that is or was Send.
+   send_on:      HashMap<i32, Vec<Value>>,
    /// The message box inputs and their text, newest last.
    composer:     Vec<(i32, String)>,
 }
@@ -127,6 +129,7 @@ impl Mirror {
       if let Some(Value::Str(aid)) = get_prop(props, Prop::ACCESSIBILITY_ID) {
          self.name(id, aid);
       }
+      self.keep_send_on(id, props);
       if let Some(text) = composer_text(props) {
          self.set_composer_text(id, text.to_owned());
       }
@@ -174,8 +177,21 @@ impl Mirror {
       {
          self.list_on.insert(id, on.clone());
       }
+      self.keep_send_on(id, props);
       if let Some(text) = composer_text(props) {
          self.set_composer_text(id, text.to_owned());
+      }
+   }
+
+   fn keep_send_on(&mut self, id: i32, props: &Props) {
+      if (self.is_send(id) || self.send_on.contains_key(&id))
+         && let Some(on) = get_prop(props, Prop::ON)
+      {
+         let on = match on {
+            Value::Arr(on) => on.clone(),
+            _ => Vec::new(),
+         };
+         self.send_on.insert(id, on);
       }
    }
 
@@ -201,6 +217,7 @@ impl Mirror {
       self.navigators.retain(|nav| *nav != id);
       self.firsts.remove(&id);
       self.list_on.remove(&id);
+      self.send_on.remove(&id);
       self.composer.retain(|(input, _)| *input != id);
    }
 
@@ -226,6 +243,28 @@ impl Mirror {
    #[must_use]
    pub fn list_on(&self, id: i32) -> &[Value] {
       self.list_on.get(&id).map_or(&[], Vec::as_slice)
+   }
+
+   /// Whether `id` is the button that sends the message.
+   #[must_use]
+   pub fn is_send(&self, id: i32) -> bool {
+      self.accessibility_id(id) == Some("send")
+   }
+
+   /// The events Rust has Send `id` report, kept when the node turns into
+   /// another button. `None` for a node that never was Send or is gone.
+   #[must_use]
+   pub fn send_on(&self, id: i32) -> Option<&[Value]> {
+      self.send_on.get(&id).map(Vec::as_slice)
+   }
+
+   /// Every live Send with the events Rust has it report.
+   pub fn sends(&self) -> impl Iterator<Item = (i32, &[Value])> {
+      self
+         .send_on
+         .iter()
+         .filter(|(id, _)| self.is_send(**id))
+         .map(|(id, on)| (*id, on.as_slice()))
    }
 
    #[must_use]

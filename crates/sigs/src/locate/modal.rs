@@ -573,25 +573,44 @@ fn pushers(ix: &Index<'_>, element_into_any: usize, size: usize) -> Vec<(usize, 
       .collect()
 }
 
-/// `Div::id(out, div, id, len)`, called with `game-server-shop-carousel`.
-fn div_id(ix: &Index<'_>) -> Found<usize> {
-   const ID: &[u8] = b"game-server-shop-carousel";
+/// The calls that take `id` as `Div::id(out, div, id, len)` does, as the
+/// function making each and the one it calls.
+fn naming_calls(ix: &Index<'_>, id: &[u8]) -> Found<BTreeSet<(usize, usize)>> {
    let (Some(id_arg), Some(len_arg)) = (ix.isa.slot_arg(1), ix.isa.slot_arg(2)) else {
       return Err("no argument registers".to_owned());
    };
    let mut calls = BTreeSet::new();
-   for hit in ix.text(ID) {
+   for hit in ix.text(id) {
       for func in ix.loaders(hit..hit + 1) {
          walk(ix.isa, &func.flat_steps(), |_, step, regs| {
             if let Op::Call(callee) = step.op
                && regs[usize::from(id_arg)] == Val::Addr(hit)
-               && regs[usize::from(len_arg)] == Val::Imm(ID.len() as u64)
+               && regs[usize::from(len_arg)] == Val::Imm(id.len() as u64)
             {
-               calls.insert(callee);
+               calls.insert((func.start, callee));
             }
          });
       }
    }
+   Ok(calls)
+}
+
+/// The one function that names an element `id` through [`div_id`].
+pub fn names(ix: &Index<'_>, id: &[u8]) -> Found<usize> {
+   let div_id = div_id(ix)?;
+   let named = naming_calls(ix, id)?
+      .into_iter()
+      .filter_map(|(func, callee)| (callee == div_id).then_some(func))
+      .collect::<Vec<_>>();
+   one(&format!("element {}", id.escape_ascii()), &named)
+}
+
+/// `Div::id(out, div, id, len)`, called with `game-server-shop-carousel`.
+fn div_id(ix: &Index<'_>) -> Found<usize> {
+   let calls = naming_calls(ix, b"game-server-shop-carousel")?
+      .into_iter()
+      .map(|(_, callee)| callee)
+      .collect::<BTreeSet<_>>();
    let div_id = one(
       "Div::id call with the carousel id",
       &calls.into_iter().collect::<Vec<_>>(),

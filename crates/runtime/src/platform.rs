@@ -103,6 +103,10 @@ pub enum MountSlot {
    ServerList,
    /// Beside the search bar in the GIF picker.
    GifPicker,
+   /// Not drawn: holding Discord's Send for half a second presses it, and
+   /// letting go then sends nothing. The button mounted first has the hold.
+   /// Not on iOS.
+   SendHold,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1236,6 +1240,74 @@ pub struct Here {
    pub me:      Option<String>,
 }
 
+/// A message box's unsent message, read in one go so its parts belong together.
+#[derive(Clone, Debug)]
+pub struct ComposerDraft {
+   /// The account typing it, which is the one in front. `None` when no one can
+   /// name that one.
+   pub account: Option<u64>,
+   pub channel: u64,
+   /// The text as the box shows it. A phone's shows names where the message
+   /// has mentions and custom emoji.
+   pub text:    String,
+   pub reply:   DraftReply,
+   /// Whether files wait in the box with it. `None` on phones, where nothing
+   /// tells.
+   pub files:   Option<bool>,
+   /// What sending it does. `None` where the send hooks get the text ahead of
+   /// Discord, which [`Platform::outgoing`] asks after them.
+   pub sent:    Option<Outgoing>,
+}
+
+/// What Discord does with a text sent from a message box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outgoing {
+   /// Posts a message with this content and these flags.
+   Message { content: String, flags: u64 },
+   /// Runs a command, changes another message or posts nothing.
+   Other,
+   /// This build can't ask Discord.
+   Unknown,
+}
+
+impl Outgoing {
+   /// The message `text` posts, with `@silent` as the flag it stands for.
+   #[must_use]
+   pub fn posting(text: &str) -> Self {
+      const SILENT: u64 = 1 << 12;
+      let text = text.trim();
+      let quiet = text
+         .strip_prefix("@silent")
+         .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+      let (content, flags) = quiet.map_or((text, 0), |rest| (rest.trim_start(), SILENT));
+      if content.is_empty() {
+         return Self::Other;
+      }
+      Self::Message {
+         content: content.to_owned(),
+         flags,
+      }
+   }
+}
+
+/// The message a draft answers.
+#[derive(Clone, Debug)]
+pub enum DraftReply {
+   None,
+   To(PendingReply),
+   /// The box can't tell, so Discord's draft store has to.
+   Stored,
+}
+
+/// A reply as Discord's draft store keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PendingReply {
+   pub message_id:     String,
+   pub author_id:      String,
+   /// Whether it pings the author.
+   pub should_mention: bool,
+}
+
 /// Something the user should hear about outside the settings page.
 pub enum Notice<'a> {
    /// The site has a newer loader or newer plugins.
@@ -1652,6 +1724,26 @@ pub trait Platform: Sync {
    /// and when it may be another account's than the one in front.
    fn composer_text(&self) -> Option<String> {
       None
+   }
+
+   /// [`Self::composer_text`] with all that goes out with it.
+   fn composer_draft(&self) -> Option<ComposerDraft> {
+      None
+   }
+
+   /// What Discord does with `text` sent from `channel`'s message box. Blocks
+   /// until Discord ran, so call it off its threads. `None` where this build
+   /// can't be asked.
+   fn outgoing(&self, _channel: u64, _text: &str) -> Option<Outgoing> {
+      None
+   }
+
+   /// Whether Discord hears nothing of a message only this device has: the
+   /// client's requests pass [`crate::discord::observe_request`], which keeps
+   /// back those about one, and [`crate::marks`] keeps it out of what the
+   /// client tells of a channel.
+   fn hides_local(&self) -> bool {
+      false
    }
 
    /// Starts `gesture` on `message` as a double tap that picked it would.

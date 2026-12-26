@@ -21,6 +21,8 @@ mod emoji;
 pub mod events;
 pub mod held;
 pub mod hidden;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+mod marks;
 pub mod menu;
 pub mod mentions;
 pub mod mount;
@@ -30,6 +32,7 @@ pub mod pages;
 mod pending_delete;
 mod profile;
 pub mod props;
+mod send_hold;
 mod sink;
 mod slots;
 mod tabs;
@@ -522,6 +525,11 @@ struct Patches {
    /// `"Record Voice Message"` -> `"send"` inside the same wrapper) restore
    /// visibility automatically.
    hidden_nodes:   HashSet<i32>,
+   /// Wasm buttons in the `send-hold` slot, oldest first. The first one has
+   /// the hold.
+   send_holds:     Vec<u64>,
+   /// The Sends made to report long presses for them.
+   send_held:      HashSet<i32>,
    /// Banners waiting for the root view / cold-start settle delay.
    banner_queue:   BannerQueue,
    /// Tap actions for currently visible in-app notification banners, by id.
@@ -578,6 +586,27 @@ pub fn here() -> phoenix_runtime::Here {
    }
 }
 
+/// Points the client's function at `target` to `detour`, which has its ABI,
+/// and returns its trampoline, or logs why it could not.
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+fn attach(target: usize, detour: usize) -> Option<usize> {
+   use std::ptr::NonNull;
+
+   use phoenix_hook::{
+      Hook,
+      Inline,
+   };
+
+   let target = NonNull::new(target as *mut _)?;
+   let detour = NonNull::new(detour as *mut _)?;
+   // SAFETY: the index found the start of the function, and the detour has
+   // its ABI.
+   unsafe { Inline::attach(target, detour) }
+      .inspect_err(|err| log::warn!("patches: {err}"))
+      .ok()
+      .map(|hook| hook.original().as_ptr() as usize)
+}
+
 /// Hooks the UI bridge and starts the worker that runs plugin callbacks.
 pub fn start() {
    let Some(receiver) = take_jobs() else {
@@ -586,7 +615,10 @@ pub fn start() {
    };
    emoji::install();
    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-   pending_delete::install();
+   {
+      pending_delete::install();
+      marks::install();
+   }
    bridge::install(Box::new(PatchSink));
    // The chat header and message box are built once, before the first
    // gateway event would attach the bridge.
