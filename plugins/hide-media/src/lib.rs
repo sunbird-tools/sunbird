@@ -70,6 +70,8 @@ use sunbird::plugin::{
       ClickSpot,
       clicked_on,
       Decorator,
+      Glyph,
+      GlyphArt,
       MediaAction,
       MessageAction,
       Mounted,
@@ -138,6 +140,8 @@ struct Options {
 
 const SHOW: u32 = 1;
 const HIDE: u32 = 2;
+/// A framed picture, ahead of the note in place of hidden media.
+const PICTURE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M5 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V6a3 3 0 0 0-3-3zM8 6.5a2 2 0 1 1 0 4a2 2 0 1 1 0-4zM4.5 18l4.5-5.5l3 3L16 10l3.5 8z"/></svg>"#;
 /// The Hide media button on the media itself.
 const MEDIA: u32 = 8;
 /// `deferred` tag: show the media of a clicked message.
@@ -1372,7 +1376,7 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.6",
+   version: "1.0.7",
    min_sunbird: "2026.12.22.1140",
    author: "DarkPhilosophy",
 )]
@@ -1549,7 +1553,12 @@ impl Plugin for HideMedia {
          pieces: vec![Piece {
             text:  text.to_owned(),
             color: None,
-            icons: vec![],
+            icons: vec![Glyph {
+               art:   GlyphArt::Svg(PICTURE.to_owned()),
+               color: None,
+               uri:   matches!(running_on(), Platform::Android)
+                  .then(|| "res://ic_mana_image".to_owned()),
+            }],
          }],
          tint:   None,
       })

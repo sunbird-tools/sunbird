@@ -818,7 +818,10 @@ impl Templates {
             if contribution.target == Target::Content
                && let Some(mut row) = decoration(piece, false)
             {
-               row.kids.extend(label);
+               if let Some(label) = label {
+                  color_icons(&mut row, &label);
+                  row.kids.push(label);
+               }
                row
             } else if let Some(label) = label {
                label
@@ -1143,6 +1146,22 @@ fn decoration(rendered: &Piece, text: bool) -> Option<Draft> {
       })
       .collect();
    Some(row)
+}
+
+/// Gives the app's own icons in `row` the color of `label` beside them, unless
+/// they have one. They come in a single color, which a theme can hide.
+fn color_icons(row: &mut Draft, label: &Draft) {
+   let Some(color) = get_prop(&label.props, Prop::COLOR) else {
+      return;
+   };
+   for icon in &mut row.kids {
+      let own = get_prop(&icon.props, Prop::URI)
+         .and_then(Value::as_str)
+         .is_some_and(|uri| uri.starts_with("res://"));
+      if own && get_prop(&icon.props, Prop::TINT).is_none() {
+         icon.set(Prop::TINT, Some(color.clone()));
+      }
+   }
 }
 
 /// Where the lines under a message's text go in message row `row` when the
@@ -1571,6 +1590,42 @@ mod tests {
             target == Target::Mark
          );
       }
+   }
+
+   #[test]
+   fn an_icon_of_the_app_takes_the_color_of_the_text_beside_it() {
+      use crate::patches::ContributionId;
+
+      let contribution = Contribution {
+         id: ContributionId::next(),
+         plugin: "test".to_owned(),
+         target: Target::Content,
+         label: String::new(),
+         icon: None,
+         tint: None,
+         danger: false,
+         priority: 0,
+         conditional: false,
+      };
+      let tint = |uri: &str, own: Option<i64>, color: Option<i64>| {
+         let mut nodes = Vec::new();
+         let piece = Piece {
+            text: "Media hidden".to_owned(),
+            color,
+            icons: vec![(uri.to_owned(), own)],
+            ..Piece::default()
+         };
+         let place = Place::Message("123".to_owned());
+         Templates::default().message_pieces(&mut nodes, &contribution, &place, &[piece], false);
+         match get_prop(&nodes[0].kids[0].props, Prop::TINT) {
+            Some(Value::I64(tint)) => Some(*tint),
+            _ => None,
+         }
+      };
+      assert_eq!(tint("res://ic_mana_image", None, None), Some(MUTED));
+      assert_eq!(tint("res://ic_mana_image", None, Some(7)), Some(7));
+      assert_eq!(tint("res://ic_mana_image", Some(42), Some(7)), Some(42));
+      assert_eq!(tint("https://cdn.discordapp.com/a.png", None, Some(7)), None);
    }
 
    #[test]

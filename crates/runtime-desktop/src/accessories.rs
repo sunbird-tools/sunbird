@@ -1103,6 +1103,45 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    double_click::wrap_row(sret, message_id);
 }
 
+/// Whether the message in `json` shows nothing but its header.
+fn bodiless(json: &str) -> bool {
+   const SHOWN: [&str; 11] = [
+      "attachments",
+      "embeds",
+      "sticker_items",
+      "stickers",
+      "components",
+      "reactions",
+      "message_snapshots",
+      "poll",
+      "thread",
+      "activity",
+      "call",
+   ];
+   let Ok(message) = serde_json::from_str::<serde_json::Value>(json) else {
+      return false;
+   };
+   // Others are system messages, whose text is Discord's, or replies, which
+   // leave their text no room.
+   let plain = matches!(
+      message.get("type").and_then(serde_json::Value::as_u64),
+      None | Some(0)
+   );
+   let empty = |key: &str| {
+      match message.get(key) {
+         None | Some(serde_json::Value::Null) => true,
+         Some(serde_json::Value::Array(items)) => items.is_empty(),
+         Some(_) => false,
+      }
+   };
+   plain
+      && message
+         .get("content")
+         .and_then(serde_json::Value::as_str)
+         .is_none_or(str::is_empty)
+      && SHOWN.into_iter().all(empty)
+}
+
 fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    if !active() {
       return;
@@ -1135,9 +1174,14 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
       return;
    }
 
+   // Discord leaves a line's room for the text of a message that shows
+   // nothing, which the lines take.
+   let raised = crate::rows::json(message_id).is_some_and(|json| bodiless(&json));
    let _ = std::panic::catch_unwind(|| {
       gpui::with_app(render.app, || {
-         gpui::wrap_with_accessories(sret, &header, &marks, message_id, &lines, tint, row);
+         gpui::wrap_with_accessories(
+            sret, &header, &marks, message_id, &lines, tint, row, raised,
+         );
       });
    });
 }
@@ -1300,6 +1344,23 @@ unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn only_a_message_with_nothing_to_show_is_bodiless() {
+      assert!(bodiless(r#"{"type":0,"content":"","attachments":[],"embeds":[],"poll":null}"#));
+      assert!(bodiless(r#"{"content":""}"#));
+      for shown in [
+         r#"{"type":0,"content":"hi"}"#,
+         r#"{"type":0,"content":"","attachments":[{"id":"1"}]}"#,
+         r#"{"type":0,"content":"","reactions":[{"count":1}]}"#,
+         r#"{"type":0,"content":"","poll":{"question":{}}}"#,
+         r#"{"type":7,"content":""}"#,
+         r#"{"type":19,"content":""}"#,
+         "not json",
+      ] {
+         assert!(!bodiless(shown), "{shown}");
+      }
+   }
 
    #[test]
    fn message_pieces_keep_their_original_hits_and_styles() {

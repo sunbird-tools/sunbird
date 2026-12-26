@@ -609,6 +609,10 @@ scenario!(says_where_show_is_once_clicks_are_off, |app| {
       notes[0].text(),
       "Media hidden. Show media is in the message menu."
    );
+   assert!(
+      !notes[0].pieces[0].icons.is_empty(),
+      "a picture comes before the text"
+   );
 });
 
 scenario!(
