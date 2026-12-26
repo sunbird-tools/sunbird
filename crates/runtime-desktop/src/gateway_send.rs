@@ -124,7 +124,8 @@ struct VoiceInstalled {
 }
 
 static VOICE: OnceLock<VoiceInstalled> = OnceLock::new();
-// Tracks `(this, ptr, len)` for frames whose poll returned Pending so retries do not re-run hooks.
+// Tracks `(this, ptr, len)` for frames whose poll returned Pending so retries
+// do not re-run hooks.
 static VOICE_IN_FLIGHT: Mutex<Option<HashSet<(usize, usize, usize)>>> = Mutex::new(None);
 const MAX_VOICE_MSG_SIZE: usize = 128;
 const MAX_VOICE_IN_FLIGHT: usize = 64;
@@ -600,8 +601,8 @@ unsafe extern "C" fn voice_send_poll_detour(
       if tag != layout.text_tag {
          return;
       }
-      // SAFETY: `layout.ptr_offset` and `layout.len_offset` are verified offsets
-      // inside `Message::Text(Utf8Bytes)` within `layout.msg_size`.
+      // SAFETY: `layout.ptr_offset` and `layout.len_offset` are verified
+      // offsets inside `Message::Text(Utf8Bytes)` within `layout.msg_size`.
       let (mut ptr, mut len) = unsafe {
          (
             this.byte_add(layout.ptr_offset).cast::<*const u8>().read(),
@@ -632,7 +633,8 @@ unsafe extern "C" fn voice_send_poll_detour(
       match observe_voice_send(text) {
          SendAction::Pass => {},
          SendAction::Drop => {
-            // SAFETY: drops the live `Message::Text` and replaces it with `None`.
+            // SAFETY: drops the live `Message::Text` and replaces it with
+            // `None`.
             unsafe {
                (voice.drop_msg)(this);
                this.cast::<u64>().write(layout.none_tag);
@@ -702,10 +704,11 @@ unsafe fn replace_voice_message(
       log::warn!("gateway.onVoiceSend: cannot replace payload without host allocator");
       return false;
    };
-   if new_bytes.is_empty() || new_bytes.len() > MAX_FRAME_LEN {
+   let new_len = new_bytes.len();
+   if new_len == 0 || new_len > MAX_FRAME_LEN {
+      log::warn!("gateway.onVoiceSend: replacement of {new_len} bytes refused, original sent");
       return false;
    }
-   let new_len = new_bytes.len();
    // SAFETY: host `__rust_alloc(new_len, 1)`.
    let new_ptr = unsafe { alloc(new_len, 1) };
    if new_ptr.is_null() {
@@ -732,4 +735,3 @@ unsafe fn replace_voice_message(
    }
    true
 }
-

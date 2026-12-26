@@ -302,7 +302,8 @@ fn marked(data: &str) -> Option<u64> {
 
 // identify (2) and resume (6) carry session creds, never expose them to plugins
 pub const BLOCKED_SEND_OPS: [u32; 2] = [2, 6];
-// voice identify (0) and resume (7) carry voice session tokens, never expose them to plugins
+// voice identify (0) and resume (7) carry voice session tokens, never expose
+// them to plugins
 pub const BLOCKED_VOICE_SEND_OPS: [u32; 2] = [0, 7];
 
 /// Which outgoing WebSocket a send hook intercepts.

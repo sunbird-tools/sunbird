@@ -1221,7 +1221,8 @@ const fn arm64_writes(word: u32) -> u32 {
    let rs = bit((word >> 16) & 0x1F);
    let load = word & 0x40_0000 != 0;
    match (word >> 25) & 0xF {
-      // Data processing, immediate and register; `ccmn`/`ccmp` write only flags.
+      // Data processing, immediate and register; `ccmn`/`ccmp` write only
+      // flags.
       0b1000 | 0b1001 | 0b0101 | 0b1101 => {
          if word & 0x3FE0_0410 == 0x3A40_0000 {
             0

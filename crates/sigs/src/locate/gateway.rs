@@ -442,11 +442,16 @@ pub fn voice_send(ix: &Index<'_>) -> Found<VoiceGatewaySend> {
    let (send_poll, feed_poll) = locate_voice_feed_poll(ix, send_loop)?;
    entry_hookable(ix, send_poll.start)?;
 
-   let (msg_size, none_tag, start_send_fn, ok_tag, pending_tag) =
-      decode_feed_poll(ix, feed_poll)?;
+   let (msg_size, none_tag, start_send_fn, ok_tag, pending_tag) = decode_feed_poll(ix, feed_poll)?;
    let (drop_msg, ptr_offset, len_offset) = decode_message_drop(ix, start_send_fn, msg_size)?;
-   let (bytes_from_vec, bytes_offset, text_tag) =
-      locate_bytes_from_vec(ix, send_loop, send_poll.start, msg_size, ptr_offset, len_offset)?;
+   let (bytes_from_vec, bytes_offset, text_tag) = locate_bytes_from_vec(
+      ix,
+      send_loop,
+      send_poll.start,
+      msg_size,
+      ptr_offset,
+      len_offset,
+   )?;
 
    Ok(VoiceGatewaySend {
       send_poll: send_poll.start,
@@ -474,7 +479,11 @@ fn locate_voice_send_loop<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    let mut arrows = exact(VOICE_SEND_ARROW);
    let mut failed = exact(VOICE_SEND_FAILED);
    if arrows.is_empty() {
-      arrows = ix.literal(VOICE_SEND_ARROW).iter().map(|f| f.start).collect();
+      arrows = ix
+         .literal(VOICE_SEND_ARROW)
+         .iter()
+         .map(|f| f.start)
+         .collect();
    }
    if failed.is_empty() {
       failed = ix
@@ -523,13 +532,13 @@ fn locate_voice_feed_poll<'ix>(
       let mut inner = callee.calls();
       inner.sort_unstable();
       inner.dedup();
-      if let Some(feed) = inner
-         .into_iter()
-         .filter_map(|addr| ix.func(addr).ok())
-         .find(|&f| loads_panic(f))
-      {
-         matches.push((callee, feed));
-      }
+      matches.extend(
+         inner
+            .into_iter()
+            .filter_map(|addr| ix.func(addr).ok())
+            .filter(|&func| loads_panic(func))
+            .map(|feed| (callee, feed)),
+      );
    }
    match matches.as_slice() {
       [only] => Ok(*only),
@@ -537,10 +546,7 @@ fn locate_voice_feed_poll<'ix>(
    }
 }
 
-fn decode_feed_poll(
-   ix: &Index<'_>,
-   feed_poll: Func<'_>,
-) -> Found<(usize, u64, usize, u8, u8)> {
+fn decode_feed_poll(ix: &Index<'_>, feed_poll: Func<'_>) -> Found<(usize, u64, usize, u8, u8)> {
    let this_reg = ix
       .isa
       .slot_arg(0)
@@ -660,11 +666,13 @@ fn decode_message_drop(
       }
       let steps = callee.flat_steps();
       let has_indirect = steps.iter().any(|step| {
-         matches!(step.native, Native::Arm64(Insn::Br { .. } | Insn::Blr { .. }))
-            || matches!(
-               step.native,
-               Native::X86(iced_x86::Mnemonic::Jmp | iced_x86::Mnemonic::Call)
-            ) && step.op == Op::Other
+         matches!(
+            step.native,
+            Native::Arm64(Insn::Br { .. } | Insn::Blr { .. })
+         ) || matches!(
+            step.native,
+            Native::X86(iced_x86::Mnemonic::Jmp | iced_x86::Mnemonic::Call)
+         ) && step.op == Op::Other
       });
       let has_close_check = steps.iter().any(|step| {
          matches!(
@@ -759,7 +767,7 @@ fn locate_bytes_from_vec(
 
    let mut wrapper_info = None;
    let mut candidates = Vec::new();
-   let mut visited = Vec::new();
+   let mut visited = HashMap::new();
    for target in near_calls {
       if wrapper_info.is_none()
          && let Some(info) = inspect_msg_from_string(ix, target)
@@ -772,7 +780,8 @@ fn locate_bytes_from_vec(
    candidates.dedup();
    let bytes_from_vec = one("Bytes::from(Vec<u8>)", &candidates)?;
 
-   let (bytes_offset, text_tag) = wrapper_info.unwrap_or((8, 0));
+   let (bytes_offset, text_tag) =
+      wrapper_info.ok_or_else(|| "could not decode the Message::Text wrapper".to_owned())?;
    if bytes_offset + 32 > msg_size || bytes_offset > ptr_offset.min(len_offset) {
       return Err(format!(
          "invalid Bytes offset {bytes_offset:#x} for msg_size {msg_size:#x} (ptr {ptr_offset:#x}, \
@@ -796,11 +805,9 @@ fn inspect_msg_from_string(ix: &Index<'_>, target: usize) -> Option<(usize, u64)
    let mut zero_tag = false;
    flow::follow(ix.isa, &steps, sret, |step, holds| {
       match step.op {
-         Op::Offset {
-            reg,
-            base,
-            offset,
-         } if reg == sret && holds(base) && (8..=32).contains(&offset) => {
+         Op::Offset { reg, base, offset }
+            if reg == sret && holds(base) && (8..=32).contains(&offset) =>
+         {
             bytes_offset = usize::try_from(offset).ok();
          },
          Op::Store {
@@ -827,13 +834,16 @@ fn collect_bytes_from_vec_candidates(
    ix: &Index<'_>,
    addr: usize,
    depth: u8,
-   visited: &mut Vec<usize>,
+   visited: &mut HashMap<usize, u8>,
    out: &mut Vec<usize>,
 ) {
-   if visited.contains(&addr) {
+   if visited
+      .get(&addr)
+      .is_some_and(|&searched| searched >= depth)
+   {
       return;
    }
-   visited.push(addr);
+   visited.insert(addr, depth);
    let Ok(func) = ix.func(addr) else {
       return;
    };

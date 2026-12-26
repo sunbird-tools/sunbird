@@ -271,7 +271,7 @@ Declare only what a plugin uses. Settings, storage, logging, commands, and high-
 - `http`: `fetch` to any host, and images and links from any host
 - `files`: writing new files where the user says, through `files` (desktop)
 - `messages`: reading and rewriting message and composer text through `messages`
-- `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`
+- `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`, and voice gateway frames through `gateway.onVoiceSend`
 - `global-shortcuts`: shortcuts pressed in any app through `ui.addGlobalShortcut`, and recording one with `ui.recordShortcut` while the plugin's settings page is open (Windows only)
 - `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `files` and `global-shortcuts`.
 

@@ -1607,7 +1607,10 @@ pub(crate) fn intercept_gateway_send(
          Some(FrameVerdict::Drop) => return SendAction::Drop,
          Some(FrameVerdict::Replace(d)) => {
             let Ok(d) = RawValue::from_string(d) else {
-               log::warn!("[{}] a {label} hook's `d` is not JSON, frame kept", hook.plugin);
+               log::warn!(
+                  "[{}] a {label} hook's `d` is not JSON, frame kept",
+                  hook.plugin
+               );
                continue;
             };
             changed |= fields.get("d").is_none_or(|current| current.get() != d.get());

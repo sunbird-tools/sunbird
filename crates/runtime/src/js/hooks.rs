@@ -368,8 +368,20 @@ pub fn add_gateway_send_api<'js>(
    gateway_obj: &Object<'js>,
    permissions: &Arc<Permissions>,
 ) -> rquickjs::Result<()> {
-   define_send_method(ctx, plugin, gateway_obj, permissions, gateway::SendTarget::Gateway)?;
-   define_send_method(ctx, plugin, gateway_obj, permissions, gateway::SendTarget::Voice)?;
+   define_send_method(
+      ctx,
+      plugin,
+      gateway_obj,
+      permissions,
+      gateway::SendTarget::Gateway,
+   )?;
+   define_send_method(
+      ctx,
+      plugin,
+      gateway_obj,
+      permissions,
+      gateway::SendTarget::Voice,
+   )?;
    Ok(())
 }
 
@@ -381,16 +393,20 @@ fn define_send_method<'js>(
    target: gateway::SendTarget,
 ) -> rquickjs::Result<()> {
    let (prop, bad_op_msg, blocked_msg) = match target {
-      gateway::SendTarget::Gateway => (
-         "onSend",
-         "gateway.onSend expects a non-negative integer opcode",
-         "Identify (2) and Resume (6) carry credentials and cannot be hooked",
-      ),
-      gateway::SendTarget::Voice => (
-         "onVoiceSend",
-         "gateway.onVoiceSend expects a non-negative integer opcode",
-         "Voice Identify (0) and Resume (7) carry credentials and cannot be hooked",
-      ),
+      gateway::SendTarget::Gateway => {
+         (
+            "onSend",
+            "gateway.onSend expects a non-negative integer opcode",
+            "Identify (2) and Resume (6) carry credentials and cannot be hooked",
+         )
+      },
+      gateway::SendTarget::Voice => {
+         (
+            "onVoiceSend",
+            "gateway.onVoiceSend expects a non-negative integer opcode",
+            "Voice Identify (0) and Resume (7) carry credentials and cannot be hooked",
+         )
+      },
    };
    let name = plugin.to_owned();
    let granted = Arc::clone(permissions);
@@ -416,6 +432,10 @@ fn define_send_method<'js>(
                "add gateway-send to the plugin's // @permissions line",
             ));
          }
+         // A promise the plugin left queued can run after its unload.
+         if !super::granted(&ctx, &name).is_some_and(|live| Arc::ptr_eq(&live, &granted)) {
+            return Err(Exception::throw_type(&ctx, "the plugin is unloaded"));
+         }
          let id = gateway::register_send_hook(target, &name, op, gateway::SendHandler::Js)
             .ok_or_else(|| Exception::throw_type(&ctx, blocked_msg))?;
          ctx.userdata::<Registry<'js>>()
@@ -432,7 +452,8 @@ fn define_send_method<'js>(
          })
       },
    )?;
-   // keep send helpers non-enumerable so Object.keys(phoenix.gateway) stays just event handles
+   // keep send helpers non-enumerable so Object.keys(phoenix.gateway) stays
+   // just event handles
    let desc = Object::new(ctx.clone())?;
    desc.set("value", handler_fn)?;
    desc.set("enumerable", false)?;
@@ -460,10 +481,20 @@ mod tests {
    // SEND_HOOKS is process-global, so serialize these tests
    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+   fn granted_gateway<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
+      let permissions = Arc::new(Permissions::Console);
+      ctx.userdata::<Registry<'js>>()
+         .expect("engine stores its registry")
+         .granted
+         .borrow_mut()
+         .insert(plugin.to_owned(), Arc::clone(&permissions));
+      gateway_object(ctx, plugin, &permissions)
+   }
+
    fn run_plugin(engine: &Engine, plugin: &str, code: &str) -> Result<bool, String> {
       engine.with(|ctx| {
          let run = || -> rquickjs::Result<bool> {
-            let gw = gateway_object(&ctx, plugin, &Arc::new(Permissions::Console))?;
+            let gw = granted_gateway(&ctx, plugin)?;
             let wrapped = format!("(function (gateway) {{\n{code}\n}})");
             let val: Value<'_> = ctx.eval::<Function<'_>, _>(wrapped)?.call((gw,))?;
             Ok(val.as_bool().unwrap_or(true))
@@ -523,20 +554,33 @@ mod tests {
       // pure observer returns Pass
       run_plugin(&engine, "obs", "gateway.onSend(3, () => {});").unwrap();
       assert_eq!(
-         dispatch_send(&engine, SendTarget::Gateway, 3, r#"{"op":3,"d":{"status":"online"}}"#),
+         dispatch_send(
+            &engine,
+            SendTarget::Gateway,
+            3,
+            r#"{"op":3,"d":{"status":"online"}}"#
+         ),
          SendAction::Pass
       );
 
       // non-JSON return falls back to Pass instead of stripping d
       run_plugin(&engine, "bad", "gateway.onSend(3, () => () => {});").unwrap();
       assert_eq!(
-         dispatch_send(&engine, SendTarget::Gateway, 3, r#"{"op":3,"d":{"status":"online"}}"#),
+         dispatch_send(
+            &engine,
+            SendTarget::Gateway,
+            3,
+            r#"{"op":3,"d":{"status":"online"}}"#
+         ),
          SendAction::Pass
       );
 
       // returning false drops the frame
       run_plugin(&engine, "dropper", "gateway.onSend(4, () => false);").unwrap();
-      assert_eq!(dispatch_send(&engine, SendTarget::Gateway, 4, frame), SendAction::Drop);
+      assert_eq!(
+         dispatch_send(&engine, SendTarget::Gateway, 4, frame),
+         SendAction::Drop
+      );
 
       // unload cleans up plugin hooks
       engine.unload("dropper");
@@ -559,7 +603,9 @@ mod tests {
 
    #[test]
    fn voice_rewrites_isolates_drops_and_cleans_up() {
-      let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+      let _guard = TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
       let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
 
       assert!(run_plugin(&engine, "t", "gateway.onVoiceSend(0, () => {});").is_err());
@@ -567,12 +613,15 @@ mod tests {
       assert!(run_plugin(&engine, "t", "gateway.onVoiceSend(-1, () => {});").is_err());
       assert!(run_plugin(&engine, "t", "gateway.onVoiceSend(1.5, () => {});").is_err());
       assert_eq!(
-         run_plugin(&engine, "t", "return Object.keys(gateway).includes('onVoiceSend');"),
+         run_plugin(
+            &engine,
+            "t",
+            "return Object.keys(gateway).includes('onVoiceSend');"
+         ),
          Ok(false)
       );
 
-      let voice_frame =
-         r#"{"op":1,"d":{"protocol":"udp","data":{"address":"192.0.2.1","port":50000,"mode":"xsalsa20_poly1305"}}}"#;
+      let voice_frame = r#"{"op":1,"d":{"protocol":"udp","data":{"address":"192.0.2.1","port":50000,"mode":"xsalsa20_poly1305"}}}"#;
       run_plugin(
          &engine,
          "va",
@@ -597,7 +646,12 @@ mod tests {
       // main gateway op 3 does not match voice op 3 and vice versa
       run_plugin(&engine, "v3", "gateway.onVoiceSend(3, () => false);").unwrap();
       assert_eq!(
-         dispatch_send(&engine, SendTarget::Gateway, 3, r#"{"op":3,"d":{"status":"online"}}"#),
+         dispatch_send(
+            &engine,
+            SendTarget::Gateway,
+            3,
+            r#"{"op":3,"d":{"status":"online"}}"#
+         ),
          SendAction::Pass
       );
       assert_eq!(
@@ -621,8 +675,12 @@ mod tests {
          dispatch_send(&engine, SendTarget::Voice, 1, voice_frame),
          SendAction::Replace(_)
       ));
-      run_plugin(&engine, "vrem", "const off = gateway.onVoiceSend(1, () => false); off();")
-         .unwrap();
+      run_plugin(
+         &engine,
+         "vrem",
+         "const off = gateway.onVoiceSend(1, () => false); off();",
+      )
+      .unwrap();
       assert!(matches!(
          dispatch_send(&engine, SendTarget::Voice, 1, voice_frame),
          SendAction::Replace(_)
@@ -631,5 +689,36 @@ mod tests {
       for plugin in ["t", "va", "vb", "v3", "g3", "vdrop", "vrem"] {
          gateway::forget_send_hooks(plugin);
       }
+   }
+
+   #[test]
+   fn queued_registration_after_unload_is_refused() {
+      let _guard = TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+      engine.with(|ctx| {
+         let cleanup = ctx
+            .eval::<Function<'_>, _>(
+               "(gateway => () => {
+                  Promise.resolve().then(() => gateway.onSend(4, () => false));
+                  Promise.resolve().then(() => gateway.onVoiceSend(5, () => false));
+               })",
+            )
+            .unwrap()
+            .call::<_, Function<'_>>((granted_gateway(&ctx, "late").unwrap(),))
+            .unwrap();
+         ctx.userdata::<Registry<'_>>()
+            .unwrap()
+            .unloads
+            .borrow_mut()
+            .insert("late".to_owned(), vec![cleanup]);
+      });
+      engine.unload("late");
+
+      let gateway = dispatch_send(&engine, SendTarget::Gateway, 4, r#"{"op":4,"d":{}}"#);
+      let voice = dispatch_send(&engine, SendTarget::Voice, 5, r#"{"op":5,"d":{}}"#);
+      gateway::forget_send_hooks("late");
+      assert_eq!((gateway, voice), (SendAction::Pass, SendAction::Pass));
    }
 }

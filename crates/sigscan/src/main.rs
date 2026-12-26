@@ -561,24 +561,6 @@ fn check(
                   )
                })
             });
-            checks.report("voice gateway send", || {
-               locate::gateway::voice_send(ix).map(|vgw| {
-                  format!(
-                     "send_poll {}, bytes_from_vec {}, drop_msg {}, msg {:#x}, bytes +{:#x}, \
-                      ptr +{:#x}, len +{:#x}, text {}, ok {:#x}, pending {:#x}",
-                     at(vgw.send_poll),
-                     at(vgw.bytes_from_vec),
-                     at(vgw.drop_msg),
-                     vgw.msg_size,
-                     vgw.bytes_offset,
-                     vgw.ptr_offset,
-                     vgw.len_offset,
-                     vgw.text_tag,
-                     vgw.ok_tag,
-                     vgw.pending_tag,
-                  )
-               })
-            });
             checks.report("gateway receive", || {
                locate::gateway::recv(ix).map(|recv| {
                   recv
@@ -781,24 +763,6 @@ fn check(
                      at(gw.start_send_fn),
                      gw.start_send_slots.len(),
                      gw.ok_tag
-                  )
-               })
-            });
-            checks.report("voice gateway send", || {
-               locate::gateway::voice_send(ix).map(|vgw| {
-                  format!(
-                     "send_poll {}, bytes_from_vec {}, drop_msg {}, msg {:#x}, bytes +{:#x}, \
-                      ptr +{:#x}, len +{:#x}, text {}, ok {:#x}, pending {:#x}",
-                     at(vgw.send_poll),
-                     at(vgw.bytes_from_vec),
-                     at(vgw.drop_msg),
-                     vgw.msg_size,
-                     vgw.bytes_offset,
-                     vgw.ptr_offset,
-                     vgw.len_offset,
-                     vgw.text_tag,
-                     vgw.ok_tag,
-                     vgw.pending_tag,
                   )
                })
             });

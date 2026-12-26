@@ -1067,6 +1067,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       .into_iter()
       .filter(|handler| {
          (handler.export == "settings-handler" && plugin.settings.is_some())
+            // `voice-send-handler` takes its verdict type from this interface.
+            || (handler.export == "gateway-send-handler"
+               && implemented.iter().any(|name| name == "voice_send"))
             || handler
                .methods
                .iter()
