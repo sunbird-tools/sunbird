@@ -1182,6 +1182,22 @@ pub struct TapModifiers {
    pub shift: bool,
 }
 
+/// Where the pointer is in Discord's main window, and the window's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerPlace {
+   pub x:      f32,
+   pub y:      f32,
+   pub window: Option<(f32, f32)>,
+}
+
+/// A picture of equal cells, which a sprite shows one of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteSheet {
+   pub url:  String,
+   pub size: (f32, f32),
+   pub cell: (f32, f32),
+}
+
 /// The lens over the media viewer's picture while it is pressed, as each
 /// press starts it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1584,6 +1600,22 @@ pub trait Platform: Sync {
 
    /// Ends the recording plugin `owner` started, which then takes no key.
    fn cancel_shortcut_recording(&self, _owner: &str) {}
+
+   fn pointer(&self) -> Option<PointerPlace> {
+      None
+   }
+
+   /// Keeps a sprite of `sheet` under `id`, which shows from its first
+   /// [`place_sprite`](Self::place_sprite) on.
+   fn add_sprite(&self, _id: u64, _sheet: &SpriteSheet) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Shows the column and row `cell` of sprite `id` with its top-left corner
+   /// at `at`.
+   fn place_sprite(&self, _id: u64, _at: (f32, f32), _cell: (u32, u32)) {}
+
+   fn remove_sprite(&self, _id: u64) {}
 
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {

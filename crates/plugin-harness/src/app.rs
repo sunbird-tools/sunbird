@@ -2156,6 +2156,22 @@ impl App {
       RECORDER.recorders()
    }
 
+   /// Moves the pointer to `at` in a window of 1000 by 800 pixels.
+   pub fn point_at(&self, at: (f32, f32)) {
+      RECORDER.point_at(phoenix_runtime::PointerPlace {
+         x:      at.0,
+         y:      at.1,
+         window: Some((1000.0, 800.0)),
+      });
+   }
+
+   /// Where the plugin's sprite is, and the column and row of the cell it
+   /// shows.
+   #[must_use]
+   pub fn sprite(&self) -> Option<((f32, f32), (u32, u32))> {
+      RECORDER.sprite()
+   }
+
    /// The links the plugin opened in the browser.
    #[must_use]
    pub fn opened(&self) -> Vec<String> {

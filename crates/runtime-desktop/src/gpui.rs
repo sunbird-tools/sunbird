@@ -2969,6 +2969,11 @@ fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<Raw
    }
 }
 
+/// Whether images can be drawn.
+pub fn images_ready() -> bool {
+   IMG.get().is_some() && SYMBOLS.get().is_some()
+}
+
 /// Whether icons can be drawn.
 pub fn svg_ready() -> bool {
    SVG.get().is_some() && SYMBOLS.get().is_some()

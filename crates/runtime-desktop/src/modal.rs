@@ -3950,6 +3950,9 @@ unsafe extern "C" fn overlay_render_detour(
             if let Some(panels) = unsafe { crate::floating_panels::build(window, app) } {
                push_overlay(sret, panels);
             }
+            for sprite in crate::sprites::build() {
+               push_overlay(sret, sprite);
+            }
          });
       }
       // Banners go here even while Settings is open and draws its own copy over
