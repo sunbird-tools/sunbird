@@ -143,6 +143,8 @@ pub mod titlebar;
 #[cfg(desktop_locators)]
 pub mod tokio;
 #[cfg(desktop_locators)]
+pub mod typing_dots;
+#[cfg(desktop_locators)]
 pub mod wheel;
 
 #[cfg(desktop_locators)]
@@ -2052,6 +2054,21 @@ pub const LOCATORS: &[Locator] = &[
          sounds::play(ix)
             .and_then(|play| hookable(ix, play))
             .map(|play| format!("play {play}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "typing dots",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::MachO {
+            Ok(typing_dots::NOT_ON_MAC.to_owned())
+         } else if ix.isa == crate::index::Isa::Aarch64 {
+            Ok(typing_dots::X86_ONLY.to_owned())
+         } else {
+            typing_dots::typing_dots(ix)
+               .map(|found| format!("call {:#x} still {}", found.call, found.still))
+         }
       },
    },
    #[cfg(desktop_locators)]

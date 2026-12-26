@@ -138,6 +138,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`no-pending-count`](plugins/no-pending-count) | Hides the badge counts of incoming friend requests and message requests (Desktop) |
 | [`no-telemetry`](plugins/no-telemetry) | Blocks Discord's analytics events and client metrics |
 | [`no-profile-themes`](plugins/no-profile-themes) | Strips profile themes, effects, avatar decorations, and name styles |
+| [`no-typing-animation`](plugins/no-typing-animation) | Keeps the typing dots still, and shows them in place of people's custom typing emojis (Windows and Linux, off by default) |
 | [`custom-sounds`](plugins/custom-sounds) | Silences or replaces individual Discord sounds (Desktop) |
 | [`notification-volume`](plugins/notification-volume) | Plays notification, call and other app sounds quieter (Desktop) |
 | [`scroll-speed-fix`](plugins/scroll-speed-fix) | Fixes slow mouse wheel scrolling in messages and DMs when Discord is zoomed in (Linux desktop) |

@@ -529,6 +529,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "no-typing-animation"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "notification-volume"
 version = "0.2.0"
 dependencies = [

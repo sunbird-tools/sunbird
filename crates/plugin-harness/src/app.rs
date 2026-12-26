@@ -724,6 +724,7 @@ pub enum Event {
    MessageDelete,
    GuildMemberUpdate,
    VoiceStateUpdate,
+   TypingStart,
 }
 
 impl Event {
@@ -740,6 +741,7 @@ impl Event {
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
+         Self::TypingStart => "TYPING_START",
       }
    }
 }
@@ -2439,6 +2441,22 @@ impl App {
       self.session.receive(&frame).expect("the plugin settles");
       let taken = self.session.taken()?;
       Some(serde_json::from_str(&taken).expect("the plugin leaves a message"))
+   }
+
+   /// [`App::receive`] for an event that carries no message, as JSON.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a payload that is not JSON.
+   #[must_use]
+   pub fn receive_json(&self, event: Event, json: &str) -> Option<serde_json::Value> {
+      while self.session.taken().is_some() {}
+      self
+         .session
+         .receive(&frame(event, json))
+         .expect("the plugin settles");
+      let taken = self.session.taken()?;
+      Some(serde_json::from_str(&taken).expect("the plugin leaves JSON"))
    }
 
    /// Flush queued updates on another signed-in account that lacks the channel.

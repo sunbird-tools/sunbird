@@ -141,6 +141,8 @@ mod timestamps;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
+#[cfg(x86_desktop)]
+mod typing_dots;
 mod unread_badge;
 mod user_link;
 mod user_panel;
@@ -688,6 +690,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("typing_dots", || typing_dots::install(&image, &ix));
    feature("custom_sounds", || custom_sounds::install(&image, &ix));
    #[cfg(windows)]
    feature("idle_timeout", idle_timeout::windows::install);
@@ -1464,6 +1468,7 @@ impl Platform for Desktop {
          Tweak::MiddleClickAutoscroll => Hold::Autoscroll,
          Tweak::NoAnimationMessageFade => Hold::NoMessageFade,
          Tweak::RoleColors(place) => Hold::RoleColors(place),
+         Tweak::NoAnimationTypingDots => Hold::NoTypingDots,
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
          Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,

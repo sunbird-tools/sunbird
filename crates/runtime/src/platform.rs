@@ -230,6 +230,8 @@ pub enum Tweak {
    NoAnimationMessageFade,
    /// Use a member or role's color in an otherwise plain label.
    RoleColors(RoleColorPlace),
+   /// The typing indicator's dots stay still. x86-64 Windows and Linux only.
+   NoAnimationTypingDots,
    /// In a message box Enter starts a new line and Ctrl+Enter sends.
    CtrlEnterSend,
    /// A GIF chosen in the picker goes into the message box instead of being
@@ -365,6 +367,7 @@ impl FromStr for Tweak {
          "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),
          "role-color-reactors" => Self::RoleColors(RoleColorPlace::Reactors),
          "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
+         "no-animation-typing-dots" => Self::NoAnimationTypingDots,
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
          "expanded-message-toolbar" => Self::ExpandedMessageToolbar,

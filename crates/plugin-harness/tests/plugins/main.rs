@@ -65,6 +65,7 @@ mod no_pending_count;
 mod no_profile_themes;
 mod no_reply_mention;
 mod no_telemetry;
+mod no_typing_animation;
 mod notification_volume;
 mod pin_dms;
 mod preview_message;

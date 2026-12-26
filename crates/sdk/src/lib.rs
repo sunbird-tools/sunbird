@@ -199,6 +199,9 @@ names! {
       RoleColorReactors = "role-color-reactors",
       /// People in the dialog of who voted in a poll take their role color. x86-64 and macOS.
       RoleColorPollVoters = "role-color-poll-voters",
+      /// The typing indicator's three dots stay still in place of pulsing. x86-64 Windows and
+      /// Linux only.
+      NoAnimationTypingDots = "no-animation-typing-dots",
       /// In a message box Enter starts a new line and Ctrl+Enter (Command+Enter on macOS)
       /// sends. x86-64 and macOS.
       CtrlEnterSend = "ctrl-enter-send",
