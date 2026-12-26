@@ -80,6 +80,7 @@ names! {
       TypingStart = "TYPING_START",
       VoiceStateUpdate = "VOICE_STATE_UPDATE",
       VoiceStateUpdateBatch = "VOICE_STATE_UPDATE_BATCH",
+      VoiceServerUpdate = "VOICE_SERVER_UPDATE",
       StreamCreate = "STREAM_CREATE",
       StreamDelete = "STREAM_DELETE",
       PassiveUpdateV2 = "PASSIVE_UPDATE_V2",
