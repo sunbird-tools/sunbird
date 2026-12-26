@@ -162,6 +162,8 @@ use phoenix_themes::{
    },
 };
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub use self::paint::voice_message;
 use crate::{
    gpui_font::Handed,
    mana_theme::color_to_hsla,
@@ -358,6 +360,16 @@ const fn lensing() -> bool {
    false
 }
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+fn voicing() -> bool {
+   voice_message::wanted() && supported()
+}
+
+#[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+const fn voicing() -> bool {
+   false
+}
+
 /// Whether the debug shell or voice panel needs the layout hook.
 fn inspecting() -> bool {
    (debugging() || VOICE_ACTIVE.load(Ordering::Acquire))
@@ -462,6 +474,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
          {
             lens::install(image, ix);
+            voice_message::install(image, ix);
             #[cfg(windows)]
             sharp::install(image, ix);
          }
@@ -527,7 +540,7 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
       // Header icons and the message box measure their bounds here.
       (
          quad,
-         ending(Target::Box) || lens || row || measure_icons() || measure_composer(),
+         ending(Target::Box) || lens || row || measure_icons() || measure_composer() || voicing(),
       ),
    ]
 }
@@ -711,7 +724,7 @@ struct Flushed {
    /// Whether the hooks went in for the debug shell.
    recording:  bool,
    /// Extra paints needed outside a theme.
-   paints:     (bool, bool, bool, bool, bool),
+   paints:     (bool, bool, bool, bool, bool, bool),
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -772,6 +785,7 @@ impl Flushed {
          gradient::wanted(),
          measure_icons(),
          measure_composer(),
+         voicing(),
       );
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
       let padding = padding();

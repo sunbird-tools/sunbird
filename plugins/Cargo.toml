@@ -4,6 +4,7 @@ members  = [
   "always-expand-roles",
   "always-super",
   "anonymise-file-names",
+  "audio-spectrum",
   "better-folders",
   "bigger-stream-preview",
   "block-keywords",

@@ -251,6 +251,10 @@ pub enum Tweak {
    StreamCodecs(crate::codecs::Preferences),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
+   /// The bars of a voice message that plays are as tall as each pitch is loud.
+   VoiceMessageSpectrum,
+   /// The wave of a voice message that plays is a line over its bars.
+   VoiceMessageWave,
 }
 
 /// What a [`Tweak::Folders`] does to server folders.
@@ -377,6 +381,8 @@ impl FromStr for Tweak {
          "folder-close-others" => Self::Folders(FolderAct::CloseOthers),
          "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
          "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
+         "voice-message-spectrum" => Self::VoiceMessageSpectrum,
+         "voice-message-wave" => Self::VoiceMessageWave,
          _ => {
             if let Some(look) = name.strip_prefix(HORIZONTAL_SERVERS) {
                return look.parse().map(Self::HorizontalServers);

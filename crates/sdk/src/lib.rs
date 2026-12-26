@@ -225,6 +225,11 @@ names! {
       /// Selecting a server in a closed folder, as switching channels does, opens that folder.
       /// Desktop.
       FolderForceOpen = "folder-force-open",
+      /// The bars of a voice message that plays are as tall as each pitch is loud, low ones on the
+      /// left. x86-64 Windows and Linux.
+      VoiceMessageSpectrum = "voice-message-spectrum",
+      /// The wave of a voice message that plays is a line over its bars. x86-64 Windows and Linux.
+      VoiceMessageWave = "voice-message-wave",
    }
 }
 

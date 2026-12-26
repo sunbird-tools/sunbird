@@ -8,6 +8,9 @@
 //! The window's ID stack is as valid while painting as during layout, so a
 //! selector is matched against the names on it.
 
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub mod voice_message;
+
 use std::cell::{
    Cell,
    LazyCell,
@@ -123,8 +126,8 @@ unsafe fn paint_with<const KIND: usize>(
    {
       let mut done = false;
       // SAFETY: the caller's call, of `KIND`.
-      guard("painting a lens", || {
-         done = unsafe { super::lens::paint(KIND, &call) }
+      guard("painting a lens or a voice message", || unsafe {
+         done = super::lens::paint(KIND, &call) || (KIND == QUAD && voice_message::hold(call));
       });
       if done {
          return 0;

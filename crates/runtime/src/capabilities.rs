@@ -117,7 +117,9 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::FolderColumn
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons
-         | Tweak::Folders(_) => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::Folders(_)
+         | Tweak::VoiceMessageSpectrum
+         | Tweak::VoiceMessageWave => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -142,6 +144,11 @@ impl Tweak {
                (os, arch),
                ("windows" | "linux", "x86_64") | ("macos", "aarch64")
             ) =>
+         {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
+         Self::VoiceMessageSpectrum | Self::VoiceMessageWave
+            if arch != "x86_64" || !matches!(os, "windows" | "linux") =>
          {
             Err(UiRefusal::NotOnThisPlatform)
          },
