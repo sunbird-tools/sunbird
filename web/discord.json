@@ -1,6 +1,6 @@
 {
   "desktop": {
-    "linux": "2.0.101652",
+    "linux": "2.0.102204",
     "macos": "2.0.101652",
     "windows": "2.0.101652"
   },
@@ -54,15 +54,15 @@
       }
     },
     "linux-x86_64": {
-      "version": "2.0.101652",
-      "url": "https://stable.dl2.discordapp.net/distro/phoenix/stable/linux/x64/2.0.101652/full.distro",
-      "sha256": "517779a5488151314e0a28b02376509be896c05ecbfe235fd062693bf91a64dd",
-      "size": 327182545,
+      "version": "2.0.102204",
+      "url": "https://stable.dl2.discordapp.net/distro/phoenix/stable/linux/x64/2.0.102204/full.distro",
+      "sha256": "5c07dec9a82f8b5510b1d90e95fb71ce053b2c0067a0a7b23f3b4768f601a46b",
+      "size": 336526502,
       "previous": {
-        "version": "2.0.101321",
-        "url": "https://stable.dl2.discordapp.net/distro/phoenix/stable/linux/x64/2.0.101321/full.distro",
-        "sha256": "50cbc79631bd1f426f01b775333c0c2d579aa4e565c227d8bbb5fe38c6128577",
-        "size": 319987307
+        "version": "2.0.101652",
+        "url": "https://stable.dl2.discordapp.net/distro/phoenix/stable/linux/x64/2.0.101652/full.distro",
+        "sha256": "517779a5488151314e0a28b02376509be896c05ecbfe235fd062693bf91a64dd",
+        "size": 327182545
       }
     },
     "linux-aarch64": {
