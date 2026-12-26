@@ -64,6 +64,7 @@ pub enum Hold {
    SuperReactions,
    QuickReactions(u8),
    SoundVolume(u8),
+   SilentAlert(u64),
    Sound(u16, Clip),
    IdleTimeout(u16),
    HiddenGift,
@@ -109,6 +110,7 @@ impl Hold {
          Self::SuperReactions => "super reactions",
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
+         Self::SilentAlert(_) => "message alerts",
          Self::Sound(..) => "sounds",
          Self::IdleTimeout(_) => "idle timeout",
          Self::HiddenGift => "gift button",
@@ -229,6 +231,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::Folders(_) => crate::folder_toggle::ready(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
+      #[cfg(all(windows, x86_desktop))]
+      Hold::SilentAlert(_) => crate::message_alerts::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::SilentAlert(_) => false,
       Hold::Sound(..) => crate::custom_sounds::ready(),
       Hold::IdleTimeout(_) => idle_timeout::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
@@ -324,6 +330,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenRow(_)
          | Hold::NoF1
          | Hold::SoundVolume(_)
+         | Hold::SilentAlert(_)
          | Hold::Sound(..)
          | Hold::IdleTimeout(_)
          | Hold::HiddenCount(_)
@@ -354,6 +361,10 @@ fn apply(held: &[Held]) {
    }));
    sound_volume::set(held.iter().filter_map(|entry| {
       if let Hold::SoundVolume(percent) = entry.hold { Some(percent) } else { None }
+   }));
+   #[cfg(all(windows, x86_desktop))]
+   crate::message_alerts::silence(held.iter().filter_map(|entry| {
+      if let Hold::SilentAlert(message) = entry.hold { Some(message) } else { None }
    }));
    crate::custom_sounds::set(held.iter().filter_map(|entry| {
       match entry.hold {

@@ -101,6 +101,7 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::NativeTitlebar
          | Tweak::QuickReactions(_)
          | Tweak::SoundVolume(_)
+         | Tweak::SilenceAlert(_)
          | Tweak::IdleTimeout(_)
          | Tweak::SpotifyKeepPlayingInVoice
          | Tweak::SpotifyKeepActivityWhenIdle
@@ -144,7 +145,7 @@ impl Tweak {
          {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::ExpandedMessageToolbar if (os, arch) != ("windows", "x86_64") => {
+         Self::ExpandedMessageToolbar | Self::SilenceAlert(_) if (os, arch) != ("windows", "x86_64") => {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),

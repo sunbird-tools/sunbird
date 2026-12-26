@@ -80,6 +80,8 @@ pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;
 #[cfg(desktop_locators)]
+pub mod message_alert;
+#[cfg(desktop_locators)]
 pub mod message_fade;
 #[cfg(desktop_locators)]
 pub mod message_toolbar;
@@ -2042,6 +2044,19 @@ pub const LOCATORS: &[Locator] = &[
                ))
             },
          }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message alert",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format != phoenix_hook::image::Format::Pe
+            || ix.isa == crate::index::Isa::Aarch64
+         {
+            return Ok("Windows x86-64 only".to_owned());
+         }
+         message_alert::message_alert(ix).and_then(|func| hookable(ix, func))
       },
    },
    #[cfg(desktop_locators)]

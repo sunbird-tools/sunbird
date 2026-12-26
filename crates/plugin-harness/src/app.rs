@@ -401,6 +401,8 @@ pub enum Change {
    },
    /// `user` starts typing in `channel`.
    Typing { user: u64, channel: u64 },
+   /// The account read `channel` up to `message` on another device.
+   Read { channel: u64, message: u64 },
    /// The account blocks `user`.
    Blocked { user: u64 },
    /// The account ignores `user`.
@@ -641,6 +643,14 @@ impl Change {
             };
             ("MESSAGE_UPDATE", serde_json::to_string(&update))
          },
+         Self::Read { channel, message } => {
+            (
+               "MESSAGE_ACK",
+               Ok(format!(
+                  r#"{{"channel_id":"{channel}","message_id":"{message}","version":1}}"#
+               )),
+            )
+         },
          Self::Typing { user, channel } => {
             let typing = TypingStart {
                user:    user.to_string(),
@@ -861,7 +871,7 @@ struct ReceivedSnapshot {
    message: Received,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Mentioned {
    id: String,
 }
@@ -1120,6 +1130,13 @@ pub struct Message {
    stickers:   Vec<Sticker>,
    #[serde(rename = "message_snapshots", skip_serializing_if = "Vec::is_empty")]
    forwards:   Vec<Snapshot>,
+   /// The type of the channel it is in.
+   #[serde(skip_serializing_if = "Option::is_none")]
+   channel_type: Option<u8>,
+   #[serde(skip_serializing_if = "Vec::is_empty")]
+   mentions:   Vec<Mentioned>,
+   #[serde(skip_serializing_if = "std::ops::Not::not")]
+   mention_everyone: bool,
 }
 
 impl Message {
@@ -1145,6 +1162,9 @@ impl Message {
          files:      Vec::new(),
          stickers:   Vec::new(),
          forwards:   Vec::new(),
+         channel_type: None,
+         mentions:   Vec::new(),
+         mention_everyone: false,
       }
    }
 
@@ -1163,6 +1183,29 @@ impl Message {
    #[must_use]
    pub fn in_channel(mut self, channel: u64) -> Self {
       self.channel_id = channel.to_string();
+      self
+   }
+
+   /// In group DM `channel`.
+   #[must_use]
+   pub fn in_group_dm(mut self, channel: u64) -> Self {
+      self.channel_type = Some(3);
+      self.in_channel(channel)
+   }
+
+   /// Mentioning the account.
+   #[must_use]
+   pub fn mentioning_you(mut self) -> Self {
+      self.mentions = vec![Mentioned {
+         id: ACCOUNT.to_string(),
+      }];
+      self
+   }
+
+   /// Mentioning everyone in its channel.
+   #[must_use]
+   pub const fn mentioning_everyone(mut self) -> Self {
+      self.mention_everyone = true;
       self
    }
 

@@ -60,6 +60,7 @@ members  = [
   "no-profile-themes",
   "no-reply-mention",
   "notification-volume",
+  "one-ping-per-dm",
   "pin-dms",
   "preview-message",
   "questify",

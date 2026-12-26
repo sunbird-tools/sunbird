@@ -246,6 +246,9 @@ pub enum Tweak {
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
    SoundVolume(u8),
+   /// The message with this id arrives without a sound, a desktop notification
+   /// or a taskbar flash. Windows x86-64 only.
+   SilenceAlert(u64),
    StreamCodecs(crate::codecs::Preferences),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
@@ -329,6 +332,8 @@ pub enum RoleColorPlace {
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
+/// The name of [`Tweak::SilenceAlert`] before its message's id.
+const SILENCE_ALERT: &str = "silence-alert-";
 const IDLE_TIMEOUT: &str = "idle-timeout-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
@@ -383,6 +388,9 @@ impl FromStr for Tweak {
             }
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
+            }
+            if let Some(message) = name.strip_prefix(SILENCE_ALERT) {
+               return message.parse().map(Self::SilenceAlert).map_err(drop);
             }
             if let Some(minutes) = name.strip_prefix(IDLE_TIMEOUT) {
                return minutes.parse().map(Self::IdleTimeout).map_err(drop);
