@@ -2717,6 +2717,17 @@ impl Page<'_> {
          .collect()
    }
 
+   /// Closes it as its X, Esc or a click outside does.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn dismiss(&self) {
+      RECORDER.dismiss_page(self.id);
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Dismissed);
+      self.app.settle();
+   }
+
    fn buttons_with_keys(&self) -> Vec<(u32, &str)> {
       self
          .nodes()
@@ -3081,6 +3092,12 @@ impl ServerAction<'_> {
    /// Presses the row in the menu on `server` and waits for the plugin to finish.
    pub fn press(&self, server: Server) {
       phoenix_runtime::wasm_menu_press(self.id, None, MenuTarget::Guild, server.0);
+      self.app.settle();
+   }
+
+   /// Presses submenu `row` in this action's menu on `server` and waits.
+   pub fn press_row(&self, row: u32, server: Server) {
+      phoenix_runtime::wasm_menu_press(self.id, Some(row), MenuTarget::Guild, server.0);
       self.app.settle();
    }
 }
