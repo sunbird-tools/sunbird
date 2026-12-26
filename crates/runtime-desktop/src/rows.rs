@@ -57,10 +57,21 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
    }
    // SAFETY: the caller's guarantee.
    let json: Option<Arc<str>> = unsafe { crate::message::json(message, id) }.map(Into::into);
-   LIVE.write()
-      .unwrap_or_else(PoisonError::into_inner)
-      .insert(id, (at, json.clone()));
+   note(id, at, json.clone());
    crate::headers::rendered(id, json.as_deref());
+}
+
+/// Keeps the `json` of the allocation `at` that message `id`'s row shows, in
+/// place of what a menu opened on it before held.
+pub fn note(id: u64, at: usize, json: Option<Arc<str>>) {
+   let known = json.is_some();
+   LIVE
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(id, (at, json));
+   if known {
+      crate::context_menu::forget_message(id);
+   }
 }
 
 /// The channel of message `id`, whose row renders or did.

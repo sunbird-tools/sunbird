@@ -77,6 +77,7 @@ use sunbird::plugin::{
       Rendered,
       add_media_action,
       add_message_action,
+      add_message_button,
       add_message_click,
       decorate,
    },
@@ -134,6 +135,14 @@ struct Options {
       default = true
    )]
    click:       bool,
+   #[setting(
+      key = "quickButton",
+      title = "Quick button",
+      description = "Show or Hide media in the bar over a message you point at. Phones have no \
+                     such bar",
+      default = true
+   )]
+   quick:       bool,
 }
 
 const SHOW: u32 = 1;
@@ -200,6 +209,8 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static RESPONSES: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
    static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+   /// The same two in the bar over a message.
+   static QUICK: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
    static MEDIA_BUTTON: RefCell<Option<MediaAction>> = const { RefCell::new(None) };
    static CLICKS: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    /// Clicked hidden messages, until `deferred` shows their media.
@@ -1299,18 +1310,41 @@ async fn hide(message: &Message, from_media_button: bool) {
    }
 }
 
-fn action(label: &str, tag: u32) -> Result<Action, String> {
-   add_message_action(tag, &MessageAction {
+fn action(label: &str, icon: Option<&str>) -> MessageAction {
+   MessageAction {
       row:         Row {
          label:  label.to_owned(),
-         icon:   None,
+         icon:   icon.map(|name| Icon::Mana(name.to_owned())),
          danger: false,
       },
       priority:    0,
       conditional: true,
       children:    vec![],
-   })
-   .map_err(|err| err.name().to_owned())
+   }
+}
+
+/// Puts Show and Hide media in the bar over a message, or takes them off.
+fn sync_quick_button(options: &Options) {
+   let mut buttons = Vec::new();
+   if options.quick {
+      for (label, icon, tag) in [
+         ("Show media", "Eye", SHOW),
+         ("Hide media", "EyeSlash", HIDE),
+      ] {
+         match add_message_button(tag, &action(label, Some(icon))) {
+            Ok(button) => buttons.push(button),
+            Err(err) => {
+               // Phones have no such bar.
+               write(
+                  Level::Info,
+                  &format!("hide-media: no quick button: {}", err.name()),
+               );
+               break;
+            },
+         }
+      }
+   }
+   QUICK.set(buttons);
 }
 
 /// Asks about clicks only while Click to show is on, since Discord waits on
@@ -1372,7 +1406,7 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.6",
+   version: "1.0.7",
    min_sunbird: "2026.12.22.1140",
    author: "DarkPhilosophy",
 )]
@@ -1404,11 +1438,14 @@ impl Plugin for HideMedia {
       ]);
       DECORATOR.set(Some(decorate(0, Decoration::MessageContent.name(), 0)?));
       ACTIONS.set(vec![
-         action("Show media", SHOW)?,
-         action("Hide media", HIDE)?,
+         add_message_action(SHOW, &action("Show media", None))
+            .map_err(|err| err.name().to_owned())?,
+         add_message_action(HIDE, &action("Hide media", None))
+            .map_err(|err| err.name().to_owned())?,
       ]);
       let options = Options::load();
       sync_media_button(&options);
+      sync_quick_button(&options);
       sync_clicks(&options);
       defer(RECHECK, 0);
       cleanse(false).await;
@@ -1418,6 +1455,8 @@ impl Plugin for HideMedia {
    async fn setting_changed(key: OptionsKey, options: Options) {
       if matches!(key, OptionsKey::Click) {
          sync_clicks(&options);
+      } else if matches!(key, OptionsKey::Quick) {
+         sync_quick_button(&options);
       } else {
          if matches!(key, OptionsKey::Attachments | OptionsKey::Previews) {
             sync_media_button(&options);

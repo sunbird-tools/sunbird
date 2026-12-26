@@ -835,3 +835,40 @@ scenario!(the_button_on_the_media_hides_it, |app| {
    let hidden = app.edited().expect("the media goes away");
    assert!(hidden.files().is_empty());
 });
+
+scenario!(hides_and_shows_from_the_bar_over_a_message, |app| {
+   app.setting("hideAutomatically").switch(false);
+   let shown = app
+      .receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   assert_eq!(shown.files(), ["photo.png"]);
+   let button = |label: &str| {
+      app.message_buttons()
+         .into_iter()
+         .find(|button| button.label() == label)
+   };
+   let (Some(hide), Some(show)) = (button("Hide media"), button("Show media")) else {
+      assert!(matches!(app.host(), Host::Android | Host::Ios));
+      return;
+   };
+   let offered = |message: &Message| (hide.shown_on(message), show.shown_on(message));
+   assert_eq!(offered(&post()), (true, false));
+   assert_eq!(
+      offered(&Message::new(901).saying("no media")),
+      (false, false)
+   );
+
+   hide.press(&post());
+   let hidden = app.edited().expect("the media goes away");
+   assert!(hidden.files().is_empty());
+   let bare = Message::new(900).in_channel(500).saying("look");
+   assert_eq!(offered(&bare), (false, true));
+
+   show.press(&bare);
+   let shown = app.edited().expect("the media comes back");
+   assert_eq!(shown.files(), ["photo.png"]);
+   assert_eq!(offered(&post()), (true, false));
+
+   app.setting("quickButton").switch(false);
+   assert!(button("Hide media").is_none());
+});
