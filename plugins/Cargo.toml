@@ -66,6 +66,7 @@ members  = [
   "quick-delete",
   "quick-mention",
   "read-all",
+  "reply-timestamp",
   "reverse-image-search",
   "scroll-speed-fix",
   "send-and-forget",
