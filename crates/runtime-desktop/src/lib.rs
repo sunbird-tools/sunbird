@@ -731,7 +731,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       );
       feature("gateway_send", || gateway_send::install(&image, &ix));
       feature("voice_gateway_send", || {
-         gateway_send::install_voice(&image, &ix)
+         gateway_send::install_voice(&image, &ix);
       });
       feature("dispatch_observers", || observers::install(&image, &ix));
       feature("optimistic_delete", || {

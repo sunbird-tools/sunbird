@@ -33,6 +33,7 @@ const START_SEND_PANIC: &[u8] = b"assertion failed: this.state.is_none()";
 const DISPATCH_OBSERVER_PANIC: &[u8] = b"dispatch observer panicked";
 const VOICE_SEND_ARROW: &[u8] = b"voice gateway ->";
 const VOICE_SEND_FAILED: &[u8] = b"voice: gateway send failed";
+const VOICE_DRIVER: &str = "voice/src/call/driver.rs";
 const FEED_AFTER_COMPLETION: &[u8] = b"polled Feed after completion";
 const START_SEND_SLOT: usize = 32;
 const POLL_NEXT_SLOT: usize = 24;
@@ -441,6 +442,14 @@ pub fn voice_send(ix: &Index<'_>) -> Found<VoiceGatewaySend> {
    let send_loop = locate_voice_send_loop(ix)?;
    let (send_poll, feed_poll) = locate_voice_feed_poll(ix, send_loop)?;
    entry_hookable(ix, send_poll.start)?;
+   let driver = ix.source(VOICE_DRIVER);
+   if let Some(other) = send_poll
+      .callers()
+      .iter()
+      .find(|caller| !driver.iter().any(|func| func.start == caller.start))
+   {
+      return Err(format!("voice Send::poll is shared with {other:?}"));
+   }
 
    let (msg_size, none_tag, start_send_fn, ok_tag, pending_tag) = decode_feed_poll(ix, feed_poll)?;
    let (drop_msg, ptr_offset, len_offset) = decode_message_drop(ix, start_send_fn, msg_size)?;
@@ -765,23 +774,20 @@ fn locate_bytes_from_vec(
    near_calls.sort_unstable();
    near_calls.dedup();
 
-   let mut wrapper_info = None;
+   let mut wrappers = Vec::new();
    let mut candidates = Vec::new();
    let mut visited = HashMap::new();
    for target in near_calls {
-      if wrapper_info.is_none()
-         && let Some(info) = inspect_msg_from_string(ix, target)
-      {
-         wrapper_info = Some(info);
-      }
+      wrappers.extend(inspect_msg_from_string(ix, target));
       collect_bytes_from_vec_candidates(ix, target, 2, &mut visited, &mut candidates);
    }
    candidates.sort_unstable();
    candidates.dedup();
    let bytes_from_vec = one("Bytes::from(Vec<u8>)", &candidates)?;
 
-   let (bytes_offset, text_tag) =
-      wrapper_info.ok_or_else(|| "could not decode the Message::Text wrapper".to_owned())?;
+   wrappers.sort_unstable();
+   wrappers.dedup();
+   let (bytes_offset, text_tag) = one("Message::Text wrapper", &wrappers)?;
    if bytes_offset + 32 > msg_size || bytes_offset > ptr_offset.min(len_offset) {
       return Err(format!(
          "invalid Bytes offset {bytes_offset:#x} for msg_size {msg_size:#x} (ptr {ptr_offset:#x}, \
@@ -904,17 +910,11 @@ fn is_bytes_from_vec(ix: &Index<'_>, func: Func<'_>) -> bool {
    let (Some(arg0), Some(arg1)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
       return false;
    };
-   let mut has_size_24 = false;
-   let mut has_align_8 = false;
-   for step in &steps {
-      match step.op {
-         Op::Imm { reg, value: 24 } if reg == arg0 => has_size_24 = true,
-         Op::Imm { reg, value: 8 } if reg == arg1 => has_align_8 = true,
-         Op::Call(_) if has_size_24 && has_align_8 => return true,
-         _ => {},
-      }
-   }
-   false
+   steps.iter().zip(regs_of(ix, &steps)).any(|(step, regs)| {
+      matches!(step.op, Op::Call(_))
+         && matches!(regs[usize::from(arg0)], Val::Imm(24))
+         && matches!(regs[usize::from(arg1)], Val::Imm(8))
+   })
 }
 
 /// Like [`flow::follow`], but resets register state across early-return
