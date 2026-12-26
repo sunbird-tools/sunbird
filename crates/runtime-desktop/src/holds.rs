@@ -83,6 +83,8 @@ pub enum Hold {
    ActiveAccountBadge,
    PlainFolders,
    Folders(FolderAct),
+   VoiceSpectrum,
+   VoiceWave,
 }
 
 struct Held {
@@ -133,6 +135,7 @@ impl Hold {
          Self::ExpandedMessageToolbar => "expanded message toolbar",
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
+         Self::VoiceSpectrum | Self::VoiceWave => "voice messages",
       }
    }
 }
@@ -153,12 +156,18 @@ pub fn missing(owner: &str) -> Vec<&'static str> {
       .filter_map(|(known, what)| (known == owner).then_some(*what))
       .collect::<Vec<_>>();
    let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-   // The row's layout hook goes in at the flush after `take`, so it can still
+   // The hooks of these go in at the flush after `take`, so they can still
    // fail once the hold is taken.
    let lost = held.iter().filter(|entry| {
       entry.owner == owner
-         && matches!(entry.hold, Hold::HorizontalServers(_))
-         && !crate::rail_row::ready()
+         && match entry.hold {
+            Hold::HorizontalServers(_) => !crate::rail_row::ready(),
+            #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+            Hold::VoiceSpectrum | Hold::VoiceWave => {
+               !crate::elements::voice_message::ready()
+            },
+            _ => false,
+         }
    });
    for what in lost.map(|entry| entry.hold.what()) {
       // A retake that failed noted the same feature already.
@@ -231,6 +240,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::ActiveAccountBadge | Hold::ExpandedMessageToolbar => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      Hold::VoiceSpectrum | Hold::VoiceWave => crate::elements::voice_message::ready(),
+      #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+      Hold::VoiceSpectrum | Hold::VoiceWave => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::Sound(..) => crate::custom_sounds::ready(),
@@ -322,6 +335,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::ExpandedMessageToolbar
          | Hold::PlainFolders
          | Hold::Folders(_)
+         | Hold::VoiceSpectrum
+         | Hold::VoiceWave
          | Hold::StreamQuality
          | Hold::SpotifyPremium
          | Hold::SuperReactions
@@ -404,6 +419,11 @@ fn apply(held: &[Held]) {
    crate::role_colors::show(held.iter().filter_map(|entry| {
       if let Hold::RoleColors(place) = entry.hold { Some(place) } else { None }
    }));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   crate::elements::voice_message::show(
+      held.iter().any(|entry| entry.hold == Hold::VoiceSpectrum),
+      held.iter().any(|entry| entry.hold == Hold::VoiceWave),
+   );
    folder_icons::show_plain(held.iter().any(|entry| entry.hold == Hold::PlainFolders));
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    phoenix_runtime::discord::premium_spotify(

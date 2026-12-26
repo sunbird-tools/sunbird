@@ -2056,6 +2056,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "voice message samples",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || hookable(ix, sounds::voice_read(ix)?)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "bundled sounds",
       families: DESKTOP,
       run:      |ix| {

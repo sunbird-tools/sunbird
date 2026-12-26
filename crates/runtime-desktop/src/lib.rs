@@ -156,6 +156,8 @@ mod views;
 mod voice;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod voice_recorder;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 #[cfg(all(target_os = "linux", x86_desktop))] mod window_track;
 
@@ -1487,6 +1489,8 @@ impl Platform for Desktop {
          Tweak::ExpandedMessageToolbar => Hold::ExpandedMessageToolbar,
          Tweak::PlainFolderIcons => Hold::PlainFolders,
          Tweak::Folders(act) => Hold::Folders(act),
+         Tweak::VoiceMessageSpectrum => Hold::VoiceSpectrum,
+         Tweak::VoiceMessageWave => Hold::VoiceWave,
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
          Tweak::StreamCodecs(options) => return phoenix_runtime::codecs::take(options),
          Tweak::SoundVolume(percent) => Hold::SoundVolume(percent),

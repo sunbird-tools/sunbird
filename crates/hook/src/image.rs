@@ -1356,10 +1356,16 @@ impl Image<'static> {
             }
             free_exec(got, code.len());
             None
-         })
-         .ok_or_else(|| refuse("no memory within reach of the call"))?;
-      // SAFETY: `island` holds `code.len()` writable bytes.
-      unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), island as *mut u8, code.len()) };
+         });
+      let island = if let Some(island) = island {
+         // SAFETY: `island` holds `code.len()` writable bytes.
+         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), island as *mut u8, code.len()) };
+         island
+      } else {
+         self
+            .add_code(&code)
+            .ok_or_else(|| refuse("no memory within reach of the call"))?
+      };
       let rel = rel_to(island).ok_or_else(|| refuse("the island is out of reach"))?;
       let mut patch = vec![CALL];
       patch.extend(rel.to_le_bytes());
@@ -1367,6 +1373,50 @@ impl Image<'static> {
       // SAFETY: forwarded from the caller.
       unsafe { self.write_code(site, &patch) }?;
       Ok(target)
+   }
+
+   /// Puts `code` behind this module's own, in the rest of its last page, which
+   /// nothing uses. A plugin's memory is a large reservation, and a few dozen
+   /// of them take every address a library's calls reach.
+   #[cfg(x86_desktop)]
+   fn add_code(&self, code: &[u8]) -> Option<usize> {
+      use std::{
+         collections::BTreeMap,
+         sync::Mutex,
+      };
+
+      const PAGE: usize = 0x1000;
+      const WORD: usize = size_of::<usize>();
+      /// Where the next code goes, by the end of each module's own.
+      static NEXT: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+
+      let end = self
+         .segments
+         .iter()
+         .filter(|segment| segment.executable)
+         .map(|segment| segment.addr + segment.bytes.len())
+         .max()?;
+      let mut next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
+      let at = next.get(&end).copied().unwrap_or(end).next_multiple_of(WORD);
+      let words = (at..)
+         .step_by(WORD)
+         .zip(code.chunks(WORD))
+         .map(|(slot, bytes)| {
+            let mut word = [0; WORD];
+            word[..bytes.len()].copy_from_slice(bytes);
+            (slot, usize::from_ne_bytes(word))
+         })
+         .collect::<Vec<_>>();
+      let after = at + words.len() * WORD;
+      if after > end.next_multiple_of(PAGE) {
+         return None;
+      }
+      // SAFETY: aligned words in a page mapped for the module's code, past the
+      // last byte it uses.
+      unsafe { self.swap_words(&words) }.ok()?;
+      next.insert(end, after);
+      drop(next);
+      Some(at)
    }
 }
 
@@ -2422,6 +2472,70 @@ mod tests {
       unsafe { image.write_code(addr, &TWO) }.expect("write_code");
       // SAFETY: the bytes just written.
       assert_eq!(unsafe { call() }, 2);
+   }
+
+   #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+   #[test]
+   fn hooks_a_call_where_no_memory_is_free_in_reach() {
+      const REACH: usize = 1 << 31;
+      const PAGE: usize = 0x1000;
+      extern "C" fn two() -> u32 {
+         2
+      }
+      // SAFETY: a fresh reservation, of which one page in the middle is used.
+      let page = unsafe {
+         let space = libc::mmap(
+            std::ptr::null_mut(),
+            2 * REACH + PAGE,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+         );
+         assert_ne!(space, libc::MAP_FAILED);
+         let page = space.byte_add(REACH);
+         let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+         assert_eq!(libc::mprotect(page, PAGE, all), 0);
+         page.cast::<u8>()
+      };
+      let code = [
+         0x48, 0x83, 0xEC, 0x08, // sub rsp, 8
+         0xE8, 0x07, 0x00, 0x00, 0x00, // call the function 16 bytes in
+         0x48, 0x83, 0xC4, 0x08, // add rsp, 8
+         0xC3, 0xCC, 0xCC, // ret
+         0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+         0xC3, // ret
+      ];
+      // SAFETY: the page is writable and longer than the code.
+      let bytes = unsafe {
+         std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+         slice::from_raw_parts(page, code.len())
+      };
+      let image = Image {
+         path:            String::new(),
+         format:          Format::Elf,
+         build_id:        None,
+         segments:        vec![Segment {
+            addr:       page as usize,
+            bytes:      Cow::Borrowed(bytes),
+            executable: true,
+            writable:   false,
+         }],
+         eh_frame_hdr:    None,
+         arm_exidx:       None,
+         pdata:           None,
+         guard_dispatch:  None,
+         pointer_width:   8,
+         function_starts: None,
+         data_hits:       DataHits::default(),
+      };
+      // SAFETY: the code just written, which returns what it calls returns.
+      let call = unsafe { std::mem::transmute::<*mut u8, extern "C" fn() -> u32>(page) };
+      assert_eq!(call(), 1);
+      // SAFETY: `two` takes nothing either, and nothing else runs the call.
+      let original = unsafe { image.hook_call(page as usize + 4, &[], two as *const () as usize) };
+      assert_eq!(original.expect("hook_call"), page as usize + 16);
+      assert_eq!(call(), 2);
    }
 
    #[test]

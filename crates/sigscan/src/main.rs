@@ -965,6 +965,13 @@ fn check_build(
 ) -> misstep::Result<()> {
    let image = parsed.image();
    let machine = parsed.machine();
+   if machine == Machine::X86_64 && image.find_data(DESKTOP_GATE).is_empty() {
+      // Desktop's media engine, a library of its own.
+      let ix = Index::new(image, isa_of(image, machine));
+      let calls = locate::sounds::voice_encodes(&ix).map_err(misstep::Report::msg)?;
+      println!("ok    {:<20} {calls:x?}", "voice recording");
+      return Ok(());
+   }
    let family = if machine == Machine::X86_64
       || machine == Machine::Aarch64 && !image.find_data(DESKTOP_GATE).is_empty()
    {
