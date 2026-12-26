@@ -808,6 +808,59 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "refused-files-handler",
+         grant:   None,
+         methods: &["takes_refused_files", "refused_files"],
+         items:   quote! {
+            /// Whether this plugin takes files of `sizes` bytes that Discord
+            /// refuses for being over `limit`, after
+            /// `commands::on_refused_files`. True keeps Discord's own dialog
+            /// away.
+            fn takes_refused_files(
+               _tag: Tag,
+               _why: #imports::commands::Refusal,
+               _sizes: Vec<u64>,
+               _limit: u64,
+            ) -> bool {
+               false
+            }
+
+            /// The files it took, added to a message in `place`. Each closes
+            /// when dropped.
+            async fn refused_files(
+               _tag: Tag,
+               _files: Vec<#imports::commands::PickedFile>,
+               _place: #imports::types::Place,
+            ) {
+            }
+         },
+         forward: quote! {
+            impl #handlers::refused_files_handler::Guest for SunbirdExports {
+               fn takes_refused_files(
+                  tag: u32,
+                  why: #imports::commands::Refusal,
+                  sizes: Vec<u64>,
+                  limit: u64,
+               ) -> bool {
+                  Tag::try_from(tag).is_ok_and(|tag| {
+                     <#ty as Plugin>::takes_refused_files(tag, why, sizes, limit)
+                  })
+               }
+
+               async fn refused_files(
+                  tag: u32,
+                  files: Vec<#imports::commands::PickedFile>,
+                  place: #imports::types::Place,
+               ) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::refused_files(tag, files, place).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "gateway-handler",
          grant:   Some(("gateway", gateway)),
          methods: &["gateway_event"],

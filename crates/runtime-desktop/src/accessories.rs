@@ -1104,13 +1104,22 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
 }
 
 fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
-   if !active() {
+   // Where the body has them in it, they are drawn already.
+   let (progress, action) = if crate::edits::extended(message_id) {
+      (None, None)
+   } else {
+      (
+         phoenix_runtime::local::progress(message_id),
+         phoenix_runtime::local::action(message_id),
+      )
+   };
+   let items = active()
+      .then(|| lookup_cached(message_id, render))
+      .flatten()
+      .unwrap_or_default();
+   if items.is_empty() && progress.is_none() && action.is_none() {
       return;
    }
-
-   let Some(items) = lookup_cached(message_id, render) else {
-      return;
-   };
 
    let tint = items.iter().rev().find_map(|item| item.tint);
    let row = items.iter().rev().find_map(|item| item.row);
@@ -1131,13 +1140,30 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
    };
    let (header, marks) = (pieces(&header), pieces(&marks));
    lines.retain(|item| !item.text.is_empty() || (item.owner.is_some() && !item.icons.is_empty()));
-   if lines.is_empty() && header.is_empty() && marks.is_empty() && tint.is_none() && row.is_none() {
+   lines.extend(action.map(|label| {
+      let accent = crate::mana_theme::sunbird_palette().accent;
+      RenderedAccessory {
+         text: label.to_string(),
+         color: Some(accent.to_rgba_u32() >> 8 | 0xFF00_0000),
+         owner: Some(phoenix_runtime::local::action_hit(message_id)),
+         ..RenderedAccessory::default()
+      }
+   }));
+   if lines.is_empty()
+      && header.is_empty()
+      && marks.is_empty()
+      && tint.is_none()
+      && row.is_none()
+      && progress.is_none()
+   {
       return;
    }
 
    let _ = std::panic::catch_unwind(|| {
       gpui::with_app(render.app, || {
-         gpui::wrap_with_accessories(sret, &header, &marks, message_id, &lines, tint, row);
+         gpui::wrap_with_accessories(
+            sret, &header, &marks, message_id, &lines, progress, tint, row,
+         );
       });
    });
 }

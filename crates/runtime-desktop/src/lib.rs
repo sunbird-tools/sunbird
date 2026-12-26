@@ -142,6 +142,7 @@ mod timestamps;
 mod titlebar;
 mod toolbar;
 mod unread_badge;
+#[cfg(x86_desktop)] mod uploads;
 mod user_link;
 mod user_panel;
 mod user_settings;
@@ -162,6 +163,7 @@ mod voice_join;
 use std::{
    collections::HashMap,
    ffi::c_void,
+   io::Read,
    path::{
       Path,
       PathBuf,
@@ -195,6 +197,7 @@ use phoenix_runtime::{
    Look,
    LookError,
    MenuTarget,
+   FilePick,
    MenuSide,
    MountSlot,
    Notice,
@@ -674,6 +677,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("gif_paste", || gif_paste::install(&image, &ix));
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("voice_join", || voice_join::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("uploads", || uploads::install(&image, &ix));
    feature("stream", || stream::install(&image, &ix));
    #[cfg(all(windows, target_arch = "x86_64"))]
    feature("stream_source", || stream_source::install_sound(&image, &ix));
@@ -991,6 +996,15 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
 impl Platform for Desktop {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
       fetch::send(request)
+   }
+
+   fn upload(
+      &self,
+      request: &Request,
+      body: &mut (dyn Read + Send),
+      len: u64,
+   ) -> Result<Response, FetchError> {
+      fetch::upload(request, body, len)
    }
 
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
@@ -1612,6 +1626,15 @@ impl Platform for Desktop {
       }
    }
 
+   #[cfg(x86_desktop)]
+   fn refused_files(&self, on: bool) -> Result<(), UiRefusal> {
+      if on && !uploads::ready() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      uploads::set_active(on);
+      Ok(())
+   }
+
    fn command_added(
       &self,
       command: &phoenix_runtime::WasmCommand,
@@ -1699,6 +1722,12 @@ impl Platform for Desktop {
 
    fn show_folder(&self, dir: &Path) -> Result<(), UiRefusal> {
       gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn open_file(&self, title: &str) -> Result<Option<FilePick>, UiRefusal> {
+      phoenix_ui_desktop::open_path(title)
+         .map(|path| path.map(FilePick::Path))
+         .map_err(|_| UiRefusal::Failed)
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
@@ -2330,6 +2359,10 @@ impl Platform for Desktop {
 
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
       redecorate(decorator.decoration, id);
+   }
+
+   fn extras_changed(&self, _id: u64) {
+      accessories::redraw();
    }
 }
 

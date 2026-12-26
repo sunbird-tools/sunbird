@@ -49,6 +49,7 @@ use crate::{
          next_id,
       },
       lock,
+      refused_files::RefusedFiles,
       session::Session,
    },
 };
@@ -162,6 +163,10 @@ impl commands::Host for Guest {
          parameters,
          subcommands,
       })
+   }
+
+   fn on_refused_files(&mut self, tag: u32) -> Result<Resource<RefusedFiles>, String> {
+      self.hook_refused_files(tag)
    }
 }
 

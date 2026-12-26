@@ -183,6 +183,41 @@ interface commands {
    /// subcommands, through `commands-handler.run` with the path and values as one line.
    /// Dropping the handle unregisters it.
    declare-command: func(tag: u32, name: string, description: string, icon: option<icon>, shape: command-shape) -> result<command, declare-error>;
+
+   /// A file the user picked. It closes when dropped. Its path stays with the host.
+   resource picked-file {
+      name: func() -> string;
+      /// Its size in bytes when it was picked.
+      size: func() -> u64;
+      /// `length` bytes from `offset`, at most 1 MiB at once and fewer only where the file ends.
+      read: async func(offset: u64, length: u32) -> result<list<u8>, string>;
+      /// How many bytes of the body the last `http.send-file` of it has taken so far.
+      sent: func() -> u64;
+      /// Closes it now. An `http.send-file` under way fails.
+      close: func();
+   }
+
+   /// Asks the user for one file, in a dialog that names the plugin or in the phone's picker.
+   /// None when they cancel. Unlike an `attachment` option it takes a file of any size, which
+   /// `http.send-file` can upload without loading it. Phones load it, so they take 64 MiB at most.
+   pick-file: async func() -> result<option<picked-file>, string>;
+
+   /// Why Discord refuses a file.
+   enum refusal {
+      /// It is over the size the account may add there.
+      too-large,
+      /// Discord takes no such file there. Nothing tells of these yet.
+      not-allowed,
+   }
+
+   /// Keeps `refused-files-handler` asked until it is dropped.
+   resource refused-files;
+
+   /// Asks `refused-files-handler` about files the user adds to a message (dropped, pasted or from
+   /// Discord's file dialog) that Discord refuses. With Nitro it is not asked about videos and
+   /// pictures, which Discord may still shrink. Phones, macOS and Discord builds it can't watch
+   /// return an error.
+   on-refused-files: func(tag: u32) -> result<refused-files, string>;
 }
 
 interface commands-handler {
@@ -223,4 +258,17 @@ interface option-suggestions-handler {
    /// `typed` is in it. `invocation` holds the subcommand's path and the other options' values.
    /// Discord lists the first 25.
    suggest: async func(tag: u32, invocation: invocation, option-name: string, typed: string, place: place) -> list<suggestion>;
+}
+
+interface refused-files-handler {
+   use types.{place};
+   use commands.{picked-file, refusal};
+
+   /// Whether the plugin takes files of `sizes` bytes, each over the `limit` Discord allows. Discord
+   /// waits for the answer. True keeps its own dialog away. False, a trap, a busy plugin or a file
+   /// the host can't open leaves them to Discord.
+   takes-refused-files: func(tag: u32, why: refusal, sizes: list<u64>, limit: u64) -> bool;
+   /// The files it took, in the same order, added to a message in `place`. The files added with
+   /// them that Discord allows are in the message as always. Each closes when dropped.
+   refused-files: async func(tag: u32, files: list<picked-file>, place: place);
 }

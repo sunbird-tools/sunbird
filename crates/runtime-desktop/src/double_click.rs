@@ -210,6 +210,18 @@ pub fn wasm_clicks() -> bool {
    WASM_CLICKS.load(Ordering::Acquire)
 }
 
+/// The fill that has a press on the link under `message`, one only this device
+/// has, reach its plugin. It finds nothing until the quad hook is in.
+pub fn action_fill(message: u64) -> Option<[f32; 4]> {
+   HEADER_DRAWN
+      .try_with(|icons| {
+         icons
+            .borrow_mut()
+            .fill(message, phoenix_runtime::local::action_hit(message))
+      })
+      .ok()
+}
+
 /// The fill that has a press on the icon wasm decorator `owner` drew in the
 /// header of `message` reach its plugin, while one listens.
 pub fn header_icon_fill(message: u64, owner: Option<DecorationHit>) -> Option<[f32; 4]> {
@@ -246,9 +258,15 @@ unsafe fn decoration_press(
    let _ = std::panic::catch_unwind(|| {
       if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
          let data = data as u64;
-         PRESSED_DECORATION.set(Some(DecorationHit {
-            decorator: data & u64::from(u32::MAX),
-            piece:     (data >> 32) as u32,
+         // The link under a message shown only here rides as that message's id,
+         // which takes more bits than a decorator's.
+         PRESSED_DECORATION.set(Some(if phoenix_runtime::local::action(data).is_some() {
+            phoenix_runtime::local::action_hit(data)
+         } else {
+            DecorationHit {
+               decorator: data & u64::from(u32::MAX),
+               piece:     (data >> 32) as u32,
+            }
          }));
       }
    });

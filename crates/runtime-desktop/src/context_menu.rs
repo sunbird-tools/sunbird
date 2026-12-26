@@ -272,6 +272,7 @@ pub fn supports(target: MenuTarget) -> bool {
       MenuTarget::Guild => TARGET_ORIG[2].get().is_some(),
       MenuTarget::Folder => TARGET_ORIG[4].get().is_some(),
       MenuTarget::Status => STATUS_ORIG.get().is_some(),
+      MenuTarget::Attach => ATTACH_ORIG.get().is_some(),
       #[cfg(x86_desktop)]
       MenuTarget::MessageToolbar => crate::message_toolbar::ready(),
       #[cfg(not(x86_desktop))]
@@ -294,6 +295,8 @@ pub enum Target {
    Folder(u64),
    /// The menu where you set your status, on your own id.
    Status(u64),
+   /// The menu of the message box's `+` button, on the open channel.
+   Attach(u64),
 }
 
 impl Target {
@@ -305,6 +308,7 @@ impl Target {
          Self::Guild(_) => MenuTarget::Guild,
          Self::Folder(_) => MenuTarget::Folder,
          Self::Status(_) => MenuTarget::Status,
+         Self::Attach(_) => MenuTarget::Attach,
       }
    }
 
@@ -315,13 +319,14 @@ impl Target {
          | Self::Channel(id)
          | Self::Guild(id)
          | Self::Folder(id)
-         | Self::Status(id) => id,
+         | Self::Status(id)
+         | Self::Attach(id) => id,
       }
    }
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 7;
+const KINDS: usize = 8;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -332,6 +337,7 @@ const fn slot(kind: MenuTarget) -> usize {
       MenuTarget::MessageToolbar => 4,
       MenuTarget::Folder => 5,
       MenuTarget::Status => 6,
+      MenuTarget::Attach => 7,
    }
 }
 
@@ -612,7 +618,8 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                   | Target::Channel(_)
                   | Target::Guild(_)
                   | Target::Folder(_)
-                  | Target::Status(_) => None,
+                  | Target::Status(_)
+                  | Target::Attach(_) => None,
                };
                match (owner, message) {
                   (Some(Owner::Wasm { action, child }), Some((id, channel))) => {
@@ -949,6 +956,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    );
    install_target_menus(image, ix);
    install_status_menu(image, ix);
+   install_attach_menu(image, ix);
    #[cfg(x86_desktop)]
    install_dropdown(image, ix);
    install_search_menu(image, ix);
@@ -1430,6 +1438,11 @@ static STATUS_ORIG: OnceLock<StatusMenuFn> = OnceLock::new();
 /// The id the account panel gives the dropdown where you set your status.
 const STATUS_MENU_ID: &[u8] = b"account-status";
 
+/// The chat pane's builder of the same shape, a copy of its own.
+static ATTACH_ORIG: OnceLock<StatusMenuFn> = OnceLock::new();
+/// The id the chat pane gives the menu of the message box's `+` button.
+const ATTACH_MENU_ID: &[u8] = b"channel-attach";
+
 /// Hooks the dropdown the account panel opens to set a status, so plugin
 /// rows show under Invisible. Its items reach it in an `Rc` only it holds.
 fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -1459,6 +1472,33 @@ fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    }
 }
 
+/// Hooks the menu of the message box's `+` button like
+/// [`install_status_menu`], so plugin rows show under Discord's.
+fn install_attach_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   if !crate::X86_CODE || cfg!(target_os = "macos") {
+      log::info!("desktop context menu: no rows in the + menu on this platform");
+      return;
+   }
+   if MENU_SYMS.get().is_none() {
+      return;
+   }
+   let build = match crate::located::ATTACH_MENU.get(ix) {
+      Ok(build) => build,
+      Err(err) => {
+         log::warn!("desktop context menu: {err}, no rows in the + menu");
+         return;
+      },
+   };
+   let detour = attach_menu_detour as *const () as usize;
+   // SAFETY: runs before Discord's threads, `build` is the located builder, and
+   // the detour has its ABI.
+   let hooked = unsafe { crate::hook::<StatusMenuFn>(image, build, detour, "+ menu") };
+   if let Some(original) = hooked {
+      let _ = ATTACH_ORIG.set(original);
+      log::info!("desktop context menu: hooked the + menu @ {build:#x}");
+   }
+}
+
 /// `Rc`'s allocation: the counts, then the value.
 #[repr(C)]
 struct RcBox {
@@ -1485,30 +1525,76 @@ unsafe extern "C" fn status_menu_detour(
    // SAFETY: `id` and `len` are the menu's id string, which the panel passes
    // from a static.
    let is_status = !id.is_null() && unsafe { std::slice::from_raw_parts(id, len) } == STATUS_MENU_ID;
-   if is_status
-      && !items.is_null()
-      && active(MenuTarget::Status) > 0
-      && let Some(syms) = MENU_SYMS.get()
-   {
-      let _ = std::panic::catch_unwind(|| {
-         // SAFETY: `items` points at the `Rc` the panel just made of the
-         // statuses' items, which nothing else holds yet.
-         let rc = unsafe { *items }.cast::<RcBox>();
-         if rc.is_null() || unsafe { (*rc).strong } != 1 || unsafe { (*rc).weak } != 1 {
-            return;
-         }
-         // The rows are about you, so there are none while nobody is known
-         // to be signed in.
-         let Some(me) = phoenix_runtime::account::current_user() else {
-            log::warn!("desktop context menu: no account yet, no rows in the status menu");
-            return;
-         };
-         // SAFETY: as above; the vec is the `Rc`'s value, ours to grow.
-         add_rows(syms, unsafe { &raw mut (*rc).value }, Target::Status(me));
-      });
+   if is_status {
+      // SAFETY: `items` is the panel's argument, forwarded.
+      unsafe {
+         add_to_new(items, MenuTarget::Status, || {
+            phoenix_runtime::account::current_user().map(Target::Status)
+         });
+      }
    }
    // SAFETY: forwards every argument to the original builder.
    unsafe { original(out, open, id, len, items, cx) }
+}
+
+/// Pushes the plugins' rows into the items of the message box's `+` menu,
+/// then builds it as Discord would.
+unsafe extern "C" fn attach_menu_detour(
+   out: *mut c_void,
+   open: usize,
+   id: *const u8,
+   len: usize,
+   items: *mut *mut c_void,
+   cx: usize,
+) -> *mut c_void {
+   let original = *ATTACH_ORIG
+      .get()
+      .expect("attach_menu_detour only runs after ATTACH_ORIG is set");
+   // SAFETY: `id` and `len` are the menu's id string, which the pane passes
+   // from a static.
+   if !id.is_null() && unsafe { std::slice::from_raw_parts(id, len) } == ATTACH_MENU_ID {
+      // SAFETY: `items` is the pane's argument, forwarded.
+      unsafe {
+         add_to_new(items, MenuTarget::Attach, || {
+            let here = phoenix_runtime::Platform::here(&crate::Desktop);
+            here.channel?.parse().ok().map(Target::Attach)
+         });
+      }
+   }
+   // SAFETY: forwards every argument to the original builder.
+   unsafe { original(out, open, id, len, items, cx) }
+}
+
+/// Adds the rows plugins have for `menu` to `items`, on what `target` gives.
+/// There are none while it gives nothing, as before an account is known.
+///
+/// # Safety
+/// `items` is null or points at the `Rc` a menu was just given its items in,
+/// which nothing else holds yet.
+unsafe fn add_to_new(
+   items: *mut *mut c_void,
+   menu: MenuTarget,
+   target: impl FnOnce() -> Option<Target>,
+) {
+   if items.is_null() || active(menu) == 0 {
+      return;
+   }
+   let Some(syms) = MENU_SYMS.get() else {
+      return;
+   };
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      // SAFETY: the caller's guarantee.
+      let rc = unsafe { *items }.cast::<RcBox>();
+      if rc.is_null() || unsafe { (*rc).strong } != 1 || unsafe { (*rc).weak } != 1 {
+         return;
+      }
+      let Some(target) = target() else {
+         log::warn!("desktop context menu: nothing for the {menu:?} menu to be on, no rows in it");
+         return;
+      };
+      // SAFETY: as above; the vec is the `Rc`'s value, ours to grow.
+      add_rows(syms, unsafe { &raw mut (*rc).value }, target);
+   }));
 }
 
 /// Appends the plugin rows to the items a builder just finished, which is the
@@ -2580,6 +2666,7 @@ mod arm64 {
       log::info!("desktop context menu: hooked MessageContextMenu {menu:x?}");
       super::install_target_menus(image, ix);
       super::install_status_menu(image, ix);
+      super::install_attach_menu(image, ix);
       #[cfg(x86_desktop)]
       super::install_dropdown(image, ix);
    }
@@ -2786,6 +2873,23 @@ mod tests {
       }
       assert_eq!(table.map.get(&token).copied(), Some(row));
       assert!(table.order.len() <= MAX_PENDING_CLICKS);
+   }
+
+   #[test]
+   fn every_menu_has_a_slot_of_its_own() {
+      let menus = [
+         MenuTarget::Message,
+         MenuTarget::User,
+         MenuTarget::Channel,
+         MenuTarget::Guild,
+         MenuTarget::MessageToolbar,
+         MenuTarget::Folder,
+         MenuTarget::Status,
+         MenuTarget::Attach,
+      ];
+      let mut slots = menus.map(slot);
+      slots.sort_unstable();
+      assert_eq!(slots, std::array::from_fn::<_, KINDS, _>(|at| at));
    }
 
    #[test]

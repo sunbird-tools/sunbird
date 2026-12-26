@@ -44,6 +44,7 @@ use crate::patches::{
       MenuItem,
       open,
    },
+   patches,
    remove,
    retarget,
    targets::Target,
@@ -57,7 +58,7 @@ use crate::patches::{
 };
 
 /// Discord's blurple, for a button that is on.
-const ACTIVE: i64 = 0xFF58_65F2;
+pub const ACTIVE: i64 = 0xFF58_65F2;
 
 /// What a contribution stands in for, by the wasm host's id for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,8 +67,12 @@ enum Owned {
    Action(u64),
    /// A row in the sheet where you set your status.
    Status(u64),
+   /// A button in the sheet the message box's `+` button opens.
+   Attach(u64),
    Button(u64),
    Tab(u64),
+   /// The bars and links under messages only this device has.
+   Extras,
 }
 
 static CONTRIBUTIONS: LazyLock<Mutex<HashMap<Owned, ContributionId>>> =
@@ -104,6 +109,12 @@ impl Subject {
    /// You, in the sheet where you set your status.
    fn status() -> Option<Self> {
       phoenix_runtime::account::current_user().map(|me| Self::Menu(MenuTarget::Status, me))
+   }
+
+   /// The open channel, in the sheet the message box's `+` button opens.
+   fn attach() -> Option<Self> {
+      let channel = patches().channel.as_ref()?.parse().ok()?;
+      Some(Self::Menu(MenuTarget::Attach, channel))
    }
 
    /// `rows` as the plugin labels them for this menu now, the same ones.
@@ -248,6 +259,29 @@ pub fn redecorate(decorator: &WasmDecorator, item: Option<u64>) {
    }
 }
 
+/// Draws the bar and the link under message `message` as they are now.
+pub fn extras_changed(message: u64) {
+   let known = contributions().get(&Owned::Extras).copied();
+   match known {
+      Some(_) if !phoenix_runtime::local::any_extras() => take_down(Owned::Extras),
+      Some(id) => update(id, Some(Place::Message(message.to_string()))),
+      None if phoenix_runtime::local::any_extras() => {
+         stand_in(Owned::Extras, Contribution {
+            id:          ContributionId::next(),
+            plugin:      String::new(),
+            target:      Target::Content,
+            label:       String::new(),
+            icon:        None,
+            tint:        None,
+            danger:      false,
+            priority:    i32::MAX,
+            conditional: false,
+         });
+      },
+      None => {},
+   }
+}
+
 pub fn tab_added(tab: &WasmTab) {
    stand_in(Owned::Tab(tab.id), Contribution {
       id:          ContributionId::next(),
@@ -289,6 +323,7 @@ pub fn action_added(action: &WasmAction) -> Result<(), UiRefusal> {
       MenuTarget::Channel => Target::ChannelAction,
       MenuTarget::Guild => Target::ServerAction,
       MenuTarget::Status => Target::Status,
+      MenuTarget::Attach => Target::Attach,
       _ => Target::Action,
    };
 
@@ -330,11 +365,13 @@ pub fn action_removed(action: &WasmAction) {
    take_down(owned(action));
 }
 
-/// The sheet where you set your status is about you, whatever it was opened
-/// from, so its rows are told apart from the other menus'.
+/// The sheet where you set your status is about you and the `+` button's about
+/// the open channel, whatever they were opened from, so their rows are told
+/// apart from the other menus'.
 const fn owned(action: &WasmAction) -> Owned {
    match action.target {
       MenuTarget::Status => Owned::Status(action.id),
+      MenuTarget::Attach => Owned::Attach(action.id),
       _ => Owned::Action(action.id),
    }
 }
@@ -427,8 +464,16 @@ pub fn open_choice(
 /// What the wasm decorator behind `contribution` draws for item `id`, or
 /// `None` when a wasm decorator does not own it.
 pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
-   let Some(Owned::Decorator(decorator, place)) = owner(contribution) else {
-      return None;
+   let (decorator, place) = match owner(contribution)? {
+      Owned::Decorator(decorator, place) => (decorator, place),
+      Owned::Extras => {
+         let id = id.parse().unwrap_or_default();
+         return Some(Outcome::Extras(
+            phoenix_runtime::local::progress(id),
+            phoenix_runtime::local::action(id),
+         ));
+      },
+      _ => return None,
    };
    let Ok(id) = id.parse() else {
       return Some(Outcome::Text(None));
@@ -484,17 +529,31 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
 }
 
 /// Whether the wasm action behind `contribution` shows on `on`, or in the
-/// sheet where you set your status, or `None` when a wasm action does not own
-/// it. A plugin that cannot be asked now is busy, to ask again, rather than
+/// sheet it is in, or `None` when a wasm action does not own it. A plugin that cannot be asked now is busy, to ask again, rather than
 /// taken for a no.
 pub fn visible(contribution: ContributionId, on: Option<Subject>) -> Option<Outcome> {
    let (action, on) = match owner(contribution)? {
       Owned::Action(action) => (action, on),
       Owned::Status(action) => (action, Subject::status()),
-      Owned::Decorator(..) | Owned::Button(_) | Owned::Tab(_) => return None,
+      Owned::Attach(action) => (action, Subject::attach()),
+      Owned::Decorator(..) | Owned::Button(_) | Owned::Tab(_) | Owned::Extras => return None,
    };
    let shown = on.map_or(Some(false), |on| on.asked(action));
    Some(shown.map_or(Outcome::Busy, Outcome::Shown))
+}
+
+/// Sends a press of `contribution` to the plugin that showed `message`, when it
+/// is the link under it.
+pub fn press_link(contribution: ContributionId, message: &str) -> bool {
+   if !matches!(owner(contribution), Some(Owned::Extras)) {
+      return false;
+   }
+   if let Ok(id) = message.parse::<u64>() {
+      // Phoenix keeps no copy of a message shown here, whose id is enough.
+      let hit = phoenix_runtime::local::action_hit(id);
+      let _ = phoenix_runtime::wasm_message_click(&format!("{{\"id\":\"{id}\"}}"), Some(hit));
+   }
+   true
 }
 
 /// Sends a press of `contribution` to its wasm owner. `false` when it has
@@ -504,6 +563,7 @@ pub fn press(contribution: ContributionId, piece: Option<u32>, on: Option<Subjec
       Some(Owned::Button(id)) => phoenix_runtime::wasm_button_pressed(id),
       Some(Owned::Action(action)) => press_action(action, on),
       Some(Owned::Status(action)) => press_action(action, Subject::status()),
+      Some(Owned::Attach(action)) => press_action(action, Subject::attach()),
       Some(Owned::Decorator(decorator, _)) => {
          let (Some(piece), Some(Subject::Message(message))) = (piece, on) else {
             return false;
@@ -511,7 +571,7 @@ pub fn press(contribution: ContributionId, piece: Option<u32>, on: Option<Subjec
          let hit = DecorationHit { decorator, piece };
          let _ = phoenix_runtime::wasm_message_click(&message, Some(hit));
       },
-      Some(Owned::Tab(_)) | None => return false,
+      Some(Owned::Tab(_) | Owned::Extras) | None => return false,
    }
    true
 }
