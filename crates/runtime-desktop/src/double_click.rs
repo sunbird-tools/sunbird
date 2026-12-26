@@ -437,6 +437,13 @@ pub mod pane {
       UiRefusal,
    };
    use phoenix_sigs::locate::chat::PaneCommands;
+   #[cfg(x86_desktop)]
+   use phoenix_sigs::locate::reveal::{
+      MessageReveal,
+      NO_PIN,
+      PIN_KIND,
+      PIN_TOP,
+   };
 
    /// `WeakEntity<ChatPaneView>`: its id, ref counts and type.
    type Handle = [u8; HANDLE];
@@ -455,6 +462,8 @@ pub mod pane {
       unsafe extern "C" fn(*const Handle, *const *mut u8, *const u64, *const c_void) -> usize;
 
    static COMMANDS: OnceLock<PaneCommands> = OnceLock::new();
+   #[cfg(x86_desktop)]
+   static REVEAL: OnceLock<MessageReveal> = OnceLock::new();
    /// The pane each drawn channel is in.
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    static SHOWN: LazyLock<Mutex<HashMap<u64, Handle>>> =
@@ -494,6 +503,13 @@ pub mod pane {
             let _ = COMMANDS.set(found);
          },
          Err(err) => log::warn!("double click: {err}, replies and edits open the menu"),
+      }
+      #[cfg(x86_desktop)]
+      match crate::located::MESSAGE_REVEAL.get(ix) {
+         Ok(found) => {
+            let _ = REVEAL.set(found);
+         },
+         Err(err) => log::warn!("start gesture: {err}, the chat stays where it is scrolled"),
       }
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       match crate::located::RECORD_VOICE.get(ix) {
@@ -644,8 +660,18 @@ pub mod pane {
                Gesture::Reply => "reply",
                Gesture::Edit => "edit",
             };
+            #[cfg(x86_desktop)]
+            let at_end = Listed::find(message, app).is_some_and(|row| row.at_end());
             if !run(item, message, window, app) {
                log::warn!("start gesture: {message} has no pane any more");
+               return;
+            }
+            #[cfg(x86_desktop)]
+            if let Some(row) = Listed::find(message, app) {
+               if !(at_end && row.unpin(message)) {
+                  row.reveal();
+               }
+               crate::accessories::invalidate_discord_windows();
             }
          },
          #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
@@ -656,6 +682,109 @@ pub mod pane {
             };
             call(handler, &pane, channel, window, app);
          },
+      }
+   }
+
+   /// A message's row in the chat list of the pane that drew it.
+   #[cfg(x86_desktop)]
+   struct Listed {
+      found: &'static MessageReveal,
+      pane:  *mut u8,
+      /// `&VirtualListState`, which the pane's rows entity holds.
+      list:  *const *const u8,
+      row:   usize,
+   }
+
+   #[cfg(x86_desktop)]
+   impl Listed {
+      /// How much taller an edit box is than the message it opens on, in
+      /// pixels, with some to spare.
+      const EDIT_BOX: f32 = 96.0;
+
+      /// `None` when the pane is gone or no longer has the message. It is only
+      /// good until control goes back to Discord.
+      fn find(message: u64, app: *mut u8) -> Option<Self> {
+         type GetFn = unsafe extern "C" fn(*const u8, u32, u32) -> *const u8;
+
+         let found = REVEAL.get()?;
+         let handle = PANES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&message)
+            .copied()?;
+         // SAFETY: `app` is the live App of the input dispatch, which has
+         // returned every entity to its map, and each entity is checked to
+         // still be in it. The pane holds the model, and the model its rows
+         // and its list.
+         unsafe {
+            let get = std::mem::transmute::<usize, GetFn>(found.entity_map_get);
+            let entity = |id: *const u8| {
+               let id = id.cast::<[u32; 2]>().read_unaligned();
+               if id[0] == 0 || !crate::redraw::is_entity_live(app.cast(), id.as_ptr().cast()) {
+                  return None;
+               }
+               let data = get(app.add(found.app_entities), id[0], id[1]);
+               (!data.is_null()).then_some(data)
+            };
+            let pane = entity(handle.as_ptr())?;
+            let model = entity(pane.add(found.model))?;
+            let list = model.add(found.list).cast::<*const u8>();
+            let rows = model.add(found.rows).cast::<*const *const u8>().read();
+            let len = model.add(found.rows + size_of::<usize>()).cast::<usize>().read();
+            if list.read().is_null() || rows.is_null() {
+               return None;
+            }
+            let row = std::slice::from_raw_parts(rows, len)
+               .iter()
+               .position(|row| row.add(found.id).cast::<u64>().read() == message)?;
+            Some(Self {
+               found,
+               pane: pane.cast_mut(),
+               list,
+               row,
+            })
+         }
+      }
+
+      /// Whether the list stays at its end as rows grow.
+      fn at_end(&self) -> bool {
+         // SAFETY: the list lives as in `find`, and nothing borrows it between
+         // Discord's own calls.
+         unsafe { self.list.read().add(self.found.follows).read() == 1 }
+      }
+
+      /// Has the list stay at its end while `message` is edited. Discord keeps
+      /// that message where it was instead, and its edit box then pushes the
+      /// last ones out of view. `false` when it isn't pinned, or is so near the
+      /// top that the box would push it out there.
+      fn unpin(&self, message: u64) -> bool {
+         type FollowFn = unsafe extern "C" fn(*const *const u8, bool);
+
+         // SAFETY: the pane lives as in `find`, and stores the same byte when
+         // the user scrolls. The setter is Discord's own, on the live list.
+         unsafe {
+            let pin = self.pane.add(self.found.pin);
+            let kind = pin.add(PIN_KIND);
+            if pin.cast::<u64>().read() != message
+               || kind.read() == NO_PIN
+               || pin.add(PIN_TOP).cast::<f32>().read() < Self::EDIT_BOX
+            {
+               return false;
+            }
+            kind.write(NO_PIN);
+            std::mem::transmute::<usize, FollowFn>(self.found.follow)(self.list, true);
+         }
+         true
+      }
+
+      /// Scrolls the row into view, no further than it takes.
+      fn reveal(&self) {
+         type RevealFn = unsafe extern "C" fn(*const *const u8, usize) -> bool;
+
+         // SAFETY: Discord's own method on the live list, with a row it has.
+         unsafe {
+            std::mem::transmute::<usize, RevealFn>(self.found.reveal)(self.list, self.row);
+         }
       }
    }
 

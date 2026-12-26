@@ -80,6 +80,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`no-reply-mention`](plugins/no-reply-mention) | Stops your replies from pinging the person you reply to |
 | [`preview-message`](plugins/preview-message) | Adds a button by the message box that shows how the message you are typing will look, as your other plugins would send it, without sending it |
 | [`quick-delete`](plugins/quick-delete) | Adds a message action that deletes your message without asking to confirm |
+| [`quick-reply`](plugins/quick-reply) | Replies with Ctrl+Up and Ctrl+Down (Command on macOS), and edits your messages with Shift held too (Desktop) |
 | [`send-timestamps`](plugins/send-timestamps) | Turns a time you send in backticks into a Discord timestamp |
 | [`silent-message-toggle`](plugins/silent-message-toggle) | Sends messages without notifying anyone, always or when they start with a prefix |
 | [`silent-typing`](plugins/silent-typing) | Prevents Discord from sending typing indicators |

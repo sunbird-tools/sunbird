@@ -578,8 +578,9 @@ interface ui {
    /// on phones.
    insert-composer: func(text: string) -> result<_, ui-error>;
    /// Starts `gesture` on `message`, as a double tap that returns it does. It runs on the next input
-   /// Discord's window handles, which after a shortcut is its key-up. Desktop only, and `failed`
-   /// for a message Discord hasn't drawn.
+   /// Discord's window handles, which after a shortcut is its key-up, and on x86-64 the chat then
+   /// scrolls to the message if it is out of view. Desktop only, and `failed` for a message Discord
+   /// hasn't drawn.
    start-gesture: func(message: snowflake, gesture: gesture) -> result<_, ui-error>;
    /// Opens Discord's voice message recorder in `channel`, as Record Voice Message in the menu of
    /// the message box's `+` button does. It runs on the next input like `start-gesture`. Windows and

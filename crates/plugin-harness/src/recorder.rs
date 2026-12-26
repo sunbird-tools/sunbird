@@ -170,6 +170,8 @@ struct State {
    held:     HeldKeys,
    /// The global shortcuts the plugins hold, oldest first.
    global:   Vec<(u64, ShortcutSpec)>,
+   /// The shortcuts they hold while Discord is focused, oldest first.
+   focused:  Vec<(u64, ShortcutSpec)>,
    /// The keys the user presses at the recordings still to come.
    pressing: VecDeque<ShortcutSpec>,
    /// The plugin's own settings page is on screen, which a recording needs.
@@ -338,6 +340,7 @@ impl Recorder {
             icons:    Vec::new(),
             held:     HeldKeys::default(),
             global:   Vec::new(),
+            focused:  Vec::new(),
             pressing: VecDeque::new(),
             settings: false,
             discord:  Discord::default(),
@@ -582,6 +585,17 @@ impl Recorder {
    /// The global shortcuts the plugins hold, oldest first.
    pub fn global_shortcuts(&self) -> Vec<(u64, ShortcutSpec)> {
       self.with(|state| state.global.clone())
+   }
+
+   /// The shortcut a plugin holds on `keys` while Discord is focused.
+   pub fn shortcut(&self, keys: &ShortcutSpec) -> Option<u64> {
+      self.with(|state| {
+         state
+            .focused
+            .iter()
+            .find(|(_, held)| held == keys)
+            .map(|(id, _)| *id)
+      })
    }
 
    pub fn toasts(&self) -> Vec<String> {
@@ -977,6 +991,7 @@ impl Platform for Recorder {
    fn remove_shortcut(&self, id: u64) {
       record(format!("remove_shortcut {id:?}"));
       self.free(&format!("shortcut {id}"));
+      self.with(|state| state.focused.retain(|(held, _)| *held != id));
    }
 
    fn voice_status(&self) -> Result<(), UiRefusal> {
@@ -1157,6 +1172,7 @@ impl Platform for Recorder {
       )?;
 
       self.keep(format!("shortcut {id}"));
+      self.with(|state| state.focused.push((id, shortcut)));
       Ok(())
    }
 

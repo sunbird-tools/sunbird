@@ -554,6 +554,11 @@ pub static ZOOM: Locator<locate::header::Zoom> = Locator::new("header::zoom", |i
 });
 pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
+#[cfg(x86_desktop)]
+pub static MESSAGE_REVEAL: Locator<locate::reveal::MessageReveal> =
+   Locator::new("reveal::message_reveal", |ix| {
+      locate::reveal::message_reveal(ix, &MESSAGE_ROW.get(ix)?)
+   });
 pub static SCALE_FADE: Locator<ScaleFade> =
    Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
@@ -688,6 +693,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SERVER_TOOLTIP,
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
+      #[cfg(x86_desktop)]
+      &MESSAGE_REVEAL,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       &NODE_STYLE,
       &HEADER_TEXT,
