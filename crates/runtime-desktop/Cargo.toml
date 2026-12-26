@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+# rustdoc always sets debug_assertions, so on Windows a doc test pass over
+# release dependencies would look for the debug-only input they leave out.
+[lib]
+doctest = false
+
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 base64             = { workspace = true }
 crc32fast          = { workspace = true }
