@@ -722,6 +722,7 @@ pub enum Event {
    MessageCreate,
    MessageUpdate,
    MessageDelete,
+   MessageDeleteBulk,
    GuildMemberUpdate,
    VoiceStateUpdate,
 }
@@ -738,6 +739,7 @@ impl Event {
          Self::MessageCreate => "MESSAGE_CREATE",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
+         Self::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
@@ -2048,6 +2050,30 @@ impl App {
          phoenix_runtime::wasm_button_pressed(id);
       }
       self.settle();
+   }
+
+   /// Presses `keys` while Discord is focused.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin has no shortcut on them.
+   pub fn press_in_app(&self, keys: &Keys) {
+      let id = RECORDER
+         .shortcut(&keys.0)
+         .unwrap_or_else(|| panic!("no shortcut on {keys:?} as {}", self.host));
+      phoenix_runtime::wasm_button_pressed(id);
+      self.settle();
+   }
+
+   /// The replies and edits the plugin started, like `900 Reply`, oldest first.
+   #[must_use]
+   pub fn gestures(&self) -> Vec<String> {
+      self
+         .session
+         .trace()
+         .iter()
+         .filter_map(|line| Some(line.split_once("start_gesture ")?.1.to_owned()))
+         .collect()
    }
 
    /// Puts the account in a new voice channel of `server`.

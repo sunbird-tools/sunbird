@@ -1151,7 +1151,7 @@ fn imul_imm(ix: &Index<'_>, step: &Step) -> Option<u64> {
 /// [self]`, then `[s+b]` checked against 0 and set to -1, or loaded and
 /// checked against `isize::MAX`. Both checks read through `s`, so they stop at
 /// its first write or call.
-fn borrows(ix: &Index<'_>, func: usize) -> Option<(isize, bool, Reg)> {
+pub(crate) fn borrows(ix: &Index<'_>, func: usize) -> Option<(isize, bool, Reg)> {
    let first = ix.isa.arg(0)?;
    let head = ix.func(func).ok()?.head(24);
    let at = head.iter().position(

@@ -65,6 +65,7 @@ members  = [
   "questify",
   "quick-delete",
   "quick-mention",
+  "quick-reply",
   "read-all",
   "reverse-image-search",
   "scroll-speed-fix",

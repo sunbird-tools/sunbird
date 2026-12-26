@@ -71,6 +71,7 @@ mod preview_message;
 mod questify;
 mod quick_delete;
 mod quick_mention;
+mod quick_reply;
 mod read_all;
 mod reverse_image_search;
 mod role_color_everywhere;
