@@ -232,7 +232,7 @@ fn replace_launcher(_home: &Path, launcher: &Path, expected: u32) -> Result<bool
       return Ok(false);
    }
    let bytes = update::download_released(LAUNCHER, b"MZ", expected)?;
-   swap(launcher, &bytes)?;
+   swap(launcher, &bytes, None)?;
    // Held only when a launcher still runs; its next start removes it then.
    let _ = std::fs::remove_file(launcher.with_file_name("sunbird.exe.old"));
    Ok(true)
@@ -367,11 +367,16 @@ pub fn install_loader(version: &str, update: &Update) -> Result<(), String> {
          _ => "this loader was not installed by the Sunbird launcher".to_owned(),
       });
    };
-   let stamp = dest.with_file_name(managed::STAMP);
    let bytes = update::download_loader(ASSET, MAGIC, version, update)?;
-   swap(dest, &bytes)?;
-   std::fs::write(&stamp, format!("{version}\n"))
-      .map_err(|err| format!("write {}: {err}", stamp.display()))?;
+   #[cfg(windows)]
+   swap(dest, &bytes, Some(version))?;
+   #[cfg(unix)]
+   {
+      swap(dest, &bytes)?;
+      let stamp = dest.with_file_name(managed::STAMP);
+      std::fs::write(&stamp, format!("{version}\n"))
+         .map_err(|err| format!("write {}: {err}", stamp.display()))?;
+   }
    managed::record_installed(dest, version);
    Ok(())
 }
@@ -430,33 +435,20 @@ fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Windows lets a loaded DLL be renamed but not overwritten, so it moves
 /// aside to `.old`, and back when the new one can't take its place.
 #[cfg(windows)]
-fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
-   let name = dest
-      .file_name()
-      .ok_or("the loader path has no file name")?
-      .to_string_lossy();
-   let fresh = dest.with_file_name(format!("{name}.{}.new", std::process::id()));
-   let old = dest.with_file_name(format!("{name}.old"));
-   std::fs::write(&fresh, bytes).map_err(|err| format!("write {}: {err}", fresh.display()))?;
-   let _ = std::fs::remove_file(&old);
-   if let Err(err) = std::fs::rename(dest, &old) {
-      let _ = std::fs::remove_file(&fresh);
-      return Err(format!("move {} aside: {err}", dest.display()));
+fn swap(dest: &Path, bytes: &[u8], version: Option<&str>) -> Result<(), String> {
+   let home = dest.parent().ok_or("no Sunbird home")?;
+   let _lock = crate::placement::lock(home).map_err(|err| err.to_string())?;
+   let fresh = home.join(format!("update.{}.new", std::process::id()));
+   let result = std::fs::write(&fresh, bytes).and_then(|()| {
+      if version.is_some() {
+         let _ = std::fs::remove_file(home.join("phoenix.dll.new"));
+      }
+      crate::placement::replace(dest, &fresh, version)
+   });
+   if result.is_err() {
+      let _ = std::fs::remove_file(fresh);
    }
-   if let Err(err) = std::fs::rename(&fresh, dest) {
-      let _ = std::fs::remove_file(&fresh);
-      let restored = std::fs::rename(&old, dest).is_ok();
-      return Err(format!(
-         "replace {}: {err}{}",
-         dest.display(),
-         if restored {
-            ""
-         } else {
-            " (the old loader is at .old)"
-         }
-      ));
-   }
-   Ok(())
+   result.map_err(|err| format!("replace {}: {err}", dest.display()))
 }
 
 #[cfg(test)]

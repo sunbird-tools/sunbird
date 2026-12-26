@@ -14,9 +14,7 @@ use std::{
    },
    io::{
       self,
-      BufWriter,
       Read,
-      Write as _,
    },
    path::{
       Path,
@@ -36,10 +34,6 @@ use std::{
 };
 
 use misstep::ResultExt as _;
-use sha2::{
-   Digest as _,
-   Sha256,
-};
 
 use crate::loaders::Package;
 
@@ -51,9 +45,6 @@ const ARCH: &str = if cfg!(target_arch = "aarch64") {
 };
 /// Discord's own release channels, kept apart from Sunbird's.
 const CHANNELS: [&str; 4] = ["development", "canary", "ptb", "stable"];
-const CHUNK: u64 = 4 << 20;
-const TRIES: u32 = 3;
-
 /// A build the picker offers.
 pub struct Build {
    pub package:     Package,
@@ -99,9 +90,6 @@ impl Progress {
       self.show(format!("{prefix}{detail}"), permille);
    }
 
-   pub(crate) fn canceled(&self) -> bool {
-      self.cancel.load(Ordering::Relaxed)
-   }
 }
 
 /// The build the channel's `discord.json` at `pins` pins for `platform`, then
@@ -109,13 +97,13 @@ impl Progress {
 /// Only Discord's own packages for this computer with a SHA-256 are listed.
 pub fn builds(pins: Option<&str>, platform: &str) -> Vec<Build> {
    let (pins, latest) = thread::scope(|scope| {
-      let pinned = scope.spawn(|| crate::http::text(pins?, Duration::from_secs(10)).ok());
+      let pinned = scope.spawn(|| crate::download::text(pins?, Duration::from_secs(10)).ok());
       let latest = CHANNELS.map(|channel| {
          scope.spawn(move || {
             let url = format!(
                "https://discord.com/api/updates/distributions/phoenix/manifests/latest?channel={channel}&platform=win&arch={ARCH}"
             );
-            crate::loaders::latest(&crate::http::text(&url, Duration::from_secs(10)).ok()?)
+            crate::loaders::latest(&crate::download::text(&url, Duration::from_secs(10)).ok()?)
          })
       });
       (
@@ -169,7 +157,15 @@ pub fn stage(package: &Package, work: &Path, progress: &Progress) -> misstep::Re
    let _ = fs::remove_dir_all(work);
    fs::create_dir_all(work).with_context(|| format!("creating {}", work.display()))?;
    let file = work.join("full.distro");
-   download(package, &file, progress)?;
+   let label = format!("Downloading Discord {}: ", package.version);
+   crate::distro::ranges::download(
+      &package.url,
+      &file,
+      package.size,
+      Some(&package.sha256),
+      &progress.cancel,
+      |done, total| progress.downloading(&label, done, Some(total)),
+   )?;
    progress.show(format!("Unpacking Discord {}...", package.version), 1000);
    let app = work.join("app");
    let unpacked = File::open(&file)
@@ -194,64 +190,6 @@ pub fn replace(staged: &Path, app: &Path, aside: &Path) -> io::Result<()> {
          let _ = fs::rename(aside, app);
       }
       return Err(err);
-   }
-   Ok(())
-}
-
-/// Downloads `package` to `to` in ranges, each within one response's cap,
-/// and checks its size and SHA-256.
-fn download(package: &Package, to: &Path, progress: &Progress) -> misstep::Result<()> {
-   let mut file = BufWriter::new(File::create(to).context("creating the download")?);
-   let mut hash = Sha256::new();
-   let mut chunk = Vec::new();
-   let mut done = 0;
-   let mut total = package.size;
-   let label = format!("Downloading Discord {}: ", package.version);
-   while total.is_none_or(|total| done < total) {
-      let end = total.map_or(done + CHUNK, |total| total.min(done + CHUNK)) - 1;
-      let mut tries = 1;
-      let size = loop {
-         chunk.clear();
-         let got = crate::http::range(
-            &package.url,
-            done,
-            end,
-            Duration::from_secs(60),
-            &progress.cancel,
-            |bytes, size| {
-               chunk.extend_from_slice(bytes);
-               progress.downloading(&label, done + chunk.len() as u64, size);
-               Ok(())
-            },
-         );
-         match got {
-            Err(_) if tries < TRIES && !progress.canceled() => {
-               thread::sleep(Duration::from_secs(u64::from(tries) * 2));
-               tries += 1;
-            },
-            got => break got?,
-         }
-      };
-      // A pin's size is the one its hash was taken over.
-      if size == 0
-         || size > crate::distro::MAX_SIZE
-         || package.size.is_some_and(|want| want != size)
-      {
-         misstep::bail!("Discord's server says the package is {size} bytes");
-      }
-      total = Some(size);
-      let want = end.min(size - 1) + 1 - done;
-      if chunk.len() as u64 != want {
-         misstep::bail!("Discord's server sent {} bytes at {done}", chunk.len());
-      }
-      hash.update(&chunk);
-      file.write_all(&chunk).context("writing the download")?;
-      done += want;
-      progress.downloading(&label, done, Some(size));
-   }
-   file.flush().context("writing the download")?;
-   if !crate::distro::hex(&hash.finalize()).eq_ignore_ascii_case(&package.sha256) {
-      misstep::bail!("Discord's package doesn't match its SHA-256");
    }
    Ok(())
 }

@@ -15,6 +15,8 @@ use std::path::{
 /// Prefix of the build folders Discord's updater unpacks.
 const BUILD_PREFIX: &str = "phoenix-";
 
+const MOVED_DATA: &[u32] = &[2, 0, 101_652];
+
 /// The version in a build folder's name, `phoenix-2.0.101223`.
 pub fn build_version(name: &str) -> Option<Vec<u32>> {
    name
@@ -34,14 +36,20 @@ pub fn root(build: &Path) -> Option<&Path> {
       .filter(|root| root.join("Update.exe").is_file())
 }
 
-/// Phoenix's data folder for `build`, the parent of Sunbird's home. Newer
-/// builds move `<root>\phoenix` into `<root>-PhoenixData` on each start, and
-/// set it aside as `<root>-PhoenixData.unmerged-<n>` when a `sunbird` folder
-/// is already there.
+/// Phoenix's data folder for `build`, the parent of Sunbird's home. A build
+/// from 2.0.101652 on keeps it in `<root>-PhoenixData`; an older one uses it
+/// only when Discord already made it, else `<root>\phoenix`. Discord sets a
+/// `sunbird` folder already there aside as `<root>-PhoenixData.unmerged-<n>`.
 pub fn data_dir(build: &Path) -> Option<PathBuf> {
    let root = root(build)?;
    let mut name = root.file_name()?.to_os_string();
    name.push("-PhoenixData");
    let moved = root.with_file_name(name);
-   Some(if moved.is_dir() { moved } else { root.join("phoenix") })
+   let first_start = build_version(build.file_name()?.to_str()?)
+      .is_some_and(|version| version.as_slice() >= MOVED_DATA);
+   Some(if moved.is_dir() || first_start {
+      moved
+   } else {
+      root.join("phoenix")
+   })
 }

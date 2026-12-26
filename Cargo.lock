@@ -1213,6 +1213,8 @@ version = "0.8.8"
 dependencies = [
  "brotli-decompressor",
  "crc32fast",
+ "flub",
+ "memchr",
  "misstep",
  "sha2 0.11.3",
  "tar",
@@ -1266,6 +1268,7 @@ dependencies = [
  "base64",
  "brotli-decompressor",
  "crc32fast",
+ "flub",
  "libc",
  "log",
  "phoenix-hook",

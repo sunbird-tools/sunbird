@@ -12,7 +12,13 @@ use std::{
       c_void,
    },
    ptr,
-   sync::OnceLock,
+   sync::{
+      OnceLock,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
+   },
 };
 
 use phoenix_runtime::fetch::{
@@ -33,6 +39,9 @@ const CURL_GLOBAL_DEFAULT: c_long = 3;
 const CURLPROTO_HTTP: c_long = 1;
 const CURLPROTO_HTTPS: c_long = 2;
 
+const CURLOPT_NOPROGRESS: c_int = 43;
+const CURLOPT_XFERINFOFUNCTION: c_int = 20_219;
+const CURLOPT_XFERINFODATA: c_int = 10_057;
 const CURLOPT_WRITEDATA: c_int = 10_001;
 const CURLOPT_URL: c_int = 10_002;
 const CURLOPT_POSTFIELDS: c_int = 10_015;
@@ -198,8 +207,14 @@ extern "C" fn write_body(
    len
 }
 
+extern "C" fn canceled(data: *mut c_void, _: i64, _: i64, _: i64, _: i64) -> c_int {
+   // SAFETY: CURLOPT_XFERINFODATA borrows the flag until easy_perform returns.
+   let flag = unsafe { &*data.cast::<AtomicBool>() };
+   c_int::from(flag.load(Ordering::Relaxed))
+}
+
 #[expect(clippy::too_many_lines, reason = "one curl request, opened to closed")]
-pub fn send(request: &Request) -> Result<Response, FetchError> {
+pub fn send(request: &Request, cancel: Option<&AtomicBool>) -> Result<Response, FetchError> {
    let url = request.url.as_str();
    let fail = |message: String| {
       FetchError::Platform {
@@ -308,6 +323,14 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       ),
       set_ptr(CURLOPT_HEADERDATA, (&raw mut sink).cast_const().cast()),
    ];
+   if let Some(flag) = cancel {
+      codes.push(set_long(CURLOPT_NOPROGRESS, 0));
+      codes.push(set_ptr(CURLOPT_XFERINFOFUNCTION, canceled as *const c_void));
+      codes.push(set_ptr(
+         CURLOPT_XFERINFODATA,
+         std::ptr::from_ref(flag).cast(),
+      ));
+   }
    if is_head {
       codes.push(set_long(CURLOPT_NOBODY, 1));
    } else if !is_get {

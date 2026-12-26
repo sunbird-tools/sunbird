@@ -25,7 +25,7 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       });
    }
    #[cfg(unix)]
-   return curl::send(request);
+   return curl::send(request, None);
    #[cfg(windows)]
    return winhttp::send(request);
 }

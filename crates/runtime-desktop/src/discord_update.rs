@@ -16,10 +16,6 @@ use std::{
       self,
       File,
    },
-   io::{
-      BufWriter,
-      Write as _,
-   },
    path::{
       Path,
       PathBuf,
@@ -44,10 +40,6 @@ use phoenix_runtime::{
    fetch,
    update::Channel,
 };
-use sha2::{
-   Digest as _,
-   Sha256,
-};
 
 use crate::{
    discord_pins::{
@@ -56,7 +48,7 @@ use crate::{
    },
    distro::{
       MAX_SIZE,
-      hex,
+      ranges,
       staged_ready,
    },
 };
@@ -78,11 +70,6 @@ const CHANNELS: [&str; 4] = ["canary", "development", "ptb", "stable"];
 /// bypasses the launcher's downgrade guard (`crates/inject/src/discord.rs`).
 const MANUAL: &str = "manual";
 const MANUAL_LABEL: &str = "manual.label";
-/// Under [`fetch::LIMIT`], which caps one response.
-const CHUNK: u64 = 4 << 20;
-const RETRIES: u32 = 3;
-const RETRY_WAIT: Duration = Duration::from_secs(2);
-
 #[derive(serde::Deserialize)]
 struct ManifestResponse {
    full:   ManifestPackage,
@@ -927,49 +914,23 @@ fn stage(distro: &Distro) -> Result<(), String> {
    staged
 }
 
-/// Downloads the package to `to` in ranges, each within one response's
-/// limit, and checks it against the expected hash when one is known.
 fn fetch_package(distro: &Distro, to: &Path) -> Result<(), String> {
-   let mut file = BufWriter::new(File::create(to).map_err(|err| err.to_string())?);
-   let mut hash = Sha256::new();
-   let mut done = 0;
    let started = Instant::now();
-   while done < distro.size {
-      if CANCEL.load(Ordering::Relaxed) {
-         return Err("canceled".to_owned());
-      }
-      let range = format!("bytes={done}-{}", (done + CHUNK).min(distro.size) - 1);
-      let mut tries = 1..=RETRIES;
-      let chunk = loop {
-         match fetch::get_with(&distro.url, vec![("Range".to_owned(), range.clone())]) {
-            Err(fetch::FetchError::Platform { message, .. }) if tries.next().is_some() => {
-               log::warn!("discord update: at {done}: {message}, retrying");
-               thread::sleep(RETRY_WAIT);
-            },
-            result => break result,
-         }
-      }
-      .map_err(|err| format!("Discord's package didn't download: {err}"))?;
-      let len = chunk.len() as u64;
-      if len == 0 || done + len > distro.size {
-         return Err(format!("Discord's server sent {len} bytes at {done}"));
-      }
-      hash.update(&chunk);
-      file.write_all(&chunk).map_err(|err| err.to_string())?;
-      done += len;
-      set(State::Downloading {
-         distro: distro.clone(),
-         done,
-         started,
-      });
-   }
-   file.flush().map_err(|err| err.to_string())?;
-   if let Some(expected) = &distro.sha256
-      && !hex(&hash.finalize()).eq_ignore_ascii_case(expected)
-   {
-      return Err("Discord's package doesn't match the expected SHA-256 hash".to_owned());
-   }
-   Ok(())
+   ranges::download(
+      &distro.url,
+      to,
+      Some(distro.size),
+      distro.sha256.as_deref(),
+      &CANCEL,
+      |done, _| {
+         set(State::Downloading {
+            distro: distro.clone(),
+            done,
+            started,
+         });
+      },
+   )
+   .map_err(|err| format!("Discord's package didn't download: {err}"))
 }
 
 fn unpack(package: &Path, to: &Path) -> Result<(), String> {

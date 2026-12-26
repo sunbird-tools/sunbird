@@ -149,6 +149,9 @@ mod user_settings;
 #[path = "../../inject/src/channel.rs"]
 mod channel;
 #[cfg(windows)]
+#[path = "../../inject/src/placement.rs"]
+mod placement;
+#[cfg(windows)]
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
 mod views;

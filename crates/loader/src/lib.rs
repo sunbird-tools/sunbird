@@ -407,7 +407,10 @@ mod windows {
       env,
       fs,
       io,
-      path::Path,
+      path::{
+         Path,
+         PathBuf,
+      },
    };
 
    /// The parts of Sunbird's home a user would miss.
@@ -420,65 +423,118 @@ mod windows {
       "launcher.conf",
    ];
 
-   /// Brings back what Sunbird saved in homes Discord set aside. Loaders that
-   /// predate `<root>-PhoenixData` recreated `<root>\phoenix\sunbird` on each
-   /// start, and Discord moved each one to `<data>.unmerged-<n>` on the next.
-   /// Copies only what `home` lacks, newest first, out of each one after
-   /// renaming it, so a folder that can't be marked restored is never copied
-   /// and a plugin removed later can't come back from it.
+   /// Brings back what Sunbird saved in homes Discord set aside. A source is
+   /// claimed as `sunbird.restoring` so an interrupted start resumes it, and
+   /// only marked `sunbird.restored` once its files copy, so a failure
+   /// retries.
    pub fn restore_set_aside(home: &Path) {
       let Some(data) = home.parent() else { return };
       let (Some(parent), Some(name)) = (data.parent(), data.file_name()) else {
          return;
       };
       let mut prefix = name.to_os_string();
-      prefix.push(".unmerged-");
+      prefix.push(".unmerged");
       let (Some(prefix), Ok(entries)) = (prefix.to_str(), fs::read_dir(parent)) else {
          return;
+      };
+      let source = |root: &Path| {
+         if !fs::symlink_metadata(root).ok()?.is_dir() || root.join("sunbird.restored").exists() {
+            return None;
+         }
+         ["sunbird.restoring", "sunbird"]
+            .into_iter()
+            .map(|name| root.join(name))
+            .find(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
       };
       let mut set_aside: Vec<_> = entries
          .flatten()
          .filter_map(|entry| {
-            let n: u32 = entry
-               .file_name()
-               .to_str()?
-               .strip_prefix(prefix)?
-               .parse()
-               .ok()?;
-            Some((n, entry.path().join("sunbird")))
+            let file = entry.file_name();
+            let rest = file.to_str()?.strip_prefix(prefix)?;
+            let n = match rest {
+               "" => 0,
+               _ => {
+                  rest
+                     .strip_prefix('-')?
+                     .parse::<u64>()
+                     .ok()?
+                     .checked_add(1)?
+               },
+            };
+            Some((n, source(&entry.path())?))
          })
-         .filter(|(_, old)| old.is_dir())
          .collect();
+      if let Some(root) = name
+         .to_str()
+         .and_then(|stem| stem.strip_suffix("-PhoenixData"))
+      {
+         let legacy = parent.join(root).join("phoenix");
+         if let Some(selected) = source(&legacy) {
+            set_aside.push((u64::MAX, selected));
+         }
+      }
       set_aside.sort_unstable_by_key(|(n, _)| Reverse(*n));
       for (_, old) in set_aside {
          let marked = old.with_file_name("sunbird.restored");
-         if let Err(err) = fs::rename(&old, &marked) {
-            log::warn!("couldn't mark {} restored: {err}", old.display());
-            continue;
+         let restoring = old.with_file_name("sunbird.restoring");
+         if old != restoring
+            && let Err(err) = fs::rename(&old, &restoring)
+         {
+            log::warn!("couldn't claim {} for restoring: {err}", old.display());
+            break;
          }
-         let copied = KEPT
-            .iter()
-            .try_for_each(|kept| copy_missing(&marked.join(kept), &home.join(kept)));
-         match copied {
-            Ok(()) => log::info!("restored Sunbird's files from {}", marked.display()),
-            Err(err) => {
-               log::warn!("couldn't restore {}: {err}", marked.display());
-               // Unmarked, so the next start tries again.
-               let _ = fs::rename(&marked, &old);
-            },
+         let mut created = Vec::new();
+         let copied = KEPT.iter().try_for_each(|kept| {
+            copy_missing(&restoring.join(kept), &home.join(kept), &mut created)
+         });
+         if let Err(err) = copied.and_then(|()| fs::rename(&restoring, &marked)) {
+            log::warn!("couldn't restore {}: {err}", restoring.display());
+            for path in created.into_iter().rev() {
+               let _ = fs::remove_file(path);
+            }
+            break;
          }
+         log::info!("restored Sunbird's files from {}", marked.display());
       }
    }
 
-   fn copy_missing(from: &Path, to: &Path) -> io::Result<()> {
-      if from.is_dir() {
+   fn copy_missing(from: &Path, to: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
+      let meta = match fs::symlink_metadata(from) {
+         Ok(meta) => meta,
+         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+         Err(err) => return Err(err),
+      };
+      if meta.is_dir() {
+         if to.is_symlink() {
+            return Ok(());
+         }
          fs::create_dir_all(to)?;
          for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_missing(&entry.path(), &to.join(entry.file_name()))?;
+            copy_missing(&entry.path(), &to.join(entry.file_name()), created)?;
          }
-      } else if from.is_file() && !to.exists() {
-         fs::copy(from, to)?;
+      } else if meta.is_file() && !to.try_exists()? {
+         // A crash must not leave a partial plugin at its final path. Both
+         // creating the temporary file and publishing it are exclusive.
+         let mut input = fs::File::open(from)?;
+         let mut id = 0u64;
+         let (temp, mut output) = loop {
+            let temp = to.with_file_name(format!(".sunbird-{}-{id}.tmp", std::process::id()));
+            match fs::File::create_new(&temp) {
+               Ok(file) => break (temp, file),
+               Err(err) if err.kind() == io::ErrorKind::AlreadyExists => id += 1,
+               Err(err) => return Err(err),
+            }
+         };
+         let copied = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+         drop(output);
+         let published = copied.and_then(|()| fs::hard_link(&temp, to));
+         let _ = fs::remove_file(&temp);
+         match published {
+            Ok(()) => created.push(to.to_owned()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {},
+            Err(err) => return Err(err),
+         }
       }
       Ok(())
    }
@@ -503,6 +559,14 @@ mod windows {
             fs::write(old.join("plugins.json"), n.to_string()).unwrap();
             fs::write(old.join("unclean-starts"), "3").unwrap();
          }
+         let first = root.join("DiscordCanary-PhoenixData.unmerged/sunbird");
+         fs::create_dir_all(first.join("plugins")).unwrap();
+         fs::write(first.join("plugins/first.wasm"), "set aside").unwrap();
+         fs::write(first.join("plugins.json"), "0").unwrap();
+         let before = root.join("DiscordCanary/phoenix/sunbird");
+         fs::create_dir_all(before.join("plugins")).unwrap();
+         fs::write(before.join("plugins/before.wasm"), "set aside").unwrap();
+         fs::write(before.join("plugins.json"), "old").unwrap();
          // A folder that can't be marked restored stays untouched.
          let unmarkable = root.join("DiscordCanary-PhoenixData.unmerged-3");
          fs::create_dir_all(unmarkable.join("sunbird/plugins")).unwrap();
@@ -516,15 +580,130 @@ mod windows {
          assert_eq!(read("plugins/kept.wasm").as_deref(), Some("live"));
          assert_eq!(read("plugins/older.wasm").as_deref(), Some("set aside"));
          assert_eq!(read("plugins/newer.wasm").as_deref(), Some("set aside"));
-         assert_eq!(read("plugins.json").as_deref(), Some("2"));
+         assert_eq!(read("plugins/first.wasm").as_deref(), Some("set aside"));
+         assert_eq!(read("plugins/before.wasm").as_deref(), Some("set aside"));
+         assert_eq!(read("plugins.json").as_deref(), Some("old"));
          assert_eq!(read("unclean-starts"), None);
          assert_eq!(read("plugins/removed.wasm"), None);
          assert!(unmarkable.join("sunbird").is_dir());
-         for n in [1, 2] {
-            let old = root.join(format!("DiscordCanary-PhoenixData.unmerged-{n}"));
+         for old in [
+            root.join("DiscordCanary-PhoenixData.unmerged"),
+            root.join("DiscordCanary-PhoenixData.unmerged-1"),
+            root.join("DiscordCanary-PhoenixData.unmerged-2"),
+            root.join("DiscordCanary/phoenix"),
+         ] {
             assert!(!old.join("sunbird").exists());
             assert!(old.join("sunbird.restored").is_dir());
          }
+         fs::remove_dir_all(&root).unwrap();
+      }
+
+      #[test]
+      fn resumes_an_interrupted_restore() {
+         let root = std::env::temp_dir().join(format!("sunbird-resume-{}", std::process::id()));
+         let _ = fs::remove_dir_all(&root);
+         let data = root.join("DiscordCanary-PhoenixData");
+         let home = data.join("sunbird");
+         fs::create_dir_all(home.join("plugins")).unwrap();
+         let backup = home.join("plugins/resumed.wasm.restoring");
+         let collision = home.join(format!("plugins/.sunbird-{}-0.tmp", std::process::id()));
+         fs::write(&backup, "backup").unwrap();
+         fs::write(&collision, "live").unwrap();
+         let old = root.join("DiscordCanary-PhoenixData.unmerged-1/sunbird.restoring");
+         fs::create_dir_all(old.join("plugins")).unwrap();
+         fs::write(old.join("plugins/resumed.wasm"), "set aside").unwrap();
+         fs::write(old.join("plugins.json"), "resumed").unwrap();
+
+         super::restore_set_aside(&home);
+
+         assert_eq!(
+            fs::read_to_string(home.join("plugins/resumed.wasm")).unwrap(),
+            "set aside"
+         );
+         assert_eq!(
+            fs::read_to_string(home.join("plugins.json")).unwrap(),
+            "resumed"
+         );
+         assert_eq!(fs::read_to_string(backup).unwrap(), "backup");
+         assert_eq!(fs::read_to_string(collision).unwrap(), "live");
+         assert!(!old.exists());
+         assert!(
+            root
+               .join("DiscordCanary-PhoenixData.unmerged-1/sunbird.restored")
+               .is_dir()
+         );
+         fs::remove_dir_all(&root).unwrap();
+      }
+
+      #[test]
+      fn keeps_an_older_source_out_of_a_failed_restore() {
+         let root = std::env::temp_dir().join(format!("sunbird-precedence-{}", std::process::id()));
+         let _ = fs::remove_dir_all(&root);
+         let data = root.join("DiscordCanary-PhoenixData");
+         let home = data.join("sunbird");
+         fs::create_dir_all(home.join("plugins")).unwrap();
+         fs::write(home.join("storage"), "live").unwrap();
+         let newer = root.join("DiscordCanary-PhoenixData.unmerged-1/sunbird.restoring");
+         fs::create_dir_all(newer.join("plugins")).unwrap();
+         fs::create_dir_all(newer.join("storage")).unwrap();
+         fs::write(newer.join("plugins/young.wasm"), "set aside").unwrap();
+         fs::write(newer.join("plugins.json"), "young").unwrap();
+         let older = root.join("DiscordCanary-PhoenixData.unmerged/sunbird");
+         fs::create_dir_all(older.join("plugins")).unwrap();
+         fs::write(older.join("plugins/old.wasm"), "set aside").unwrap();
+         fs::write(older.join("plugins.json"), "old").unwrap();
+
+         super::restore_set_aside(&home);
+
+         assert!(!home.join("plugins/young.wasm").exists());
+         assert!(!home.join("plugins.json").exists());
+         assert!(!home.join("plugins/old.wasm").exists());
+         assert!(newer.is_dir());
+         assert!(older.is_dir());
+         fs::remove_dir_all(&root).unwrap();
+      }
+
+      #[test]
+      fn skips_linked_directories_when_restoring() {
+         let root = std::env::temp_dir().join(format!("sunbird-link-{}", std::process::id()));
+         let _ = fs::remove_dir_all(&root);
+         let data = root.join("DiscordCanary-PhoenixData");
+         let home = data.join("sunbird");
+         fs::create_dir_all(home.join("plugins")).unwrap();
+         let target = root.join("target");
+         fs::create_dir_all(&target).unwrap();
+         fs::write(target.join("marker.txt"), "leaked").unwrap();
+         let old = root
+            .join("DiscordCanary-PhoenixData.unmerged-1")
+            .join("sunbird");
+         fs::create_dir_all(&old).unwrap();
+         fs::write(old.join("plugins.json"), "linked").unwrap();
+         let link = old.join("plugins");
+         let linked = std::process::Command::new("cmd")
+            .args([
+               "/C",
+               "mklink",
+               "/J",
+               link.to_str().unwrap(),
+               target.to_str().unwrap(),
+            ])
+            .output();
+         if !linked.is_ok_and(|output| output.status.success()) {
+            let _ = fs::remove_dir_all(&root);
+            assert!(
+               std::env::var_os("WINEPREFIX").is_some(),
+               "could not create the test junction with mklink"
+            );
+            return;
+         }
+
+         super::restore_set_aside(&home);
+
+         assert_eq!(
+            fs::read_to_string(home.join("plugins.json")).unwrap(),
+            "linked"
+         );
+         assert!(fs::read_dir(home.join("plugins")).unwrap().next().is_none());
          fs::remove_dir_all(&root).unwrap();
       }
    }
