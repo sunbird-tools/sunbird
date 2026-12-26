@@ -80,6 +80,7 @@ members  = [
   "spoiler-mode",
   "spotify-tweaks",
   "stream-codec-selector",
+  "suppress-mass-mentions",
   "taptap",
   "text-replace",
   "translate",

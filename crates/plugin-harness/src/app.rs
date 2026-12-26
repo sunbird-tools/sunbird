@@ -845,6 +845,10 @@ pub struct Received {
    #[serde(default)]
    mentions:          Vec<Mentioned>,
    #[serde(default)]
+   mention_everyone:  bool,
+   #[serde(default)]
+   mention_roles:     Vec<String>,
+   #[serde(default)]
    author:            ReceivedAuthor,
    #[serde(default)]
    embeds:            Vec<ReceivedEmbed>,
@@ -933,6 +937,22 @@ impl Received {
          .mentions
          .iter()
          .filter_map(|user| user.id.parse().ok())
+         .collect()
+   }
+
+   /// Whether it pings `@everyone` or `@here`.
+   #[must_use]
+   pub const fn mentions_everyone(&self) -> bool {
+      self.mention_everyone
+   }
+
+   /// The roles it says it mentions.
+   #[must_use]
+   pub fn mention_roles(&self) -> Vec<u64> {
+      self
+         .mention_roles
+         .iter()
+         .filter_map(|role| role.parse().ok())
          .collect()
    }
 
@@ -1101,25 +1121,27 @@ struct Author {
 /// A message as Discord's API and gateway spell one.
 #[derive(Serialize)]
 pub struct Message {
-   id:         String,
-   channel_id: String,
-   author:     Author,
-   timestamp:  &'static str,
+   id:               String,
+   channel_id:       String,
+   author:           Author,
+   timestamp:        &'static str,
    #[serde(rename = "edited_timestamp", skip_serializing_if = "Option::is_none")]
-   edited:     Option<&'static str>,
-   content:    String,
+   edited:           Option<&'static str>,
+   content:          String,
+   mention_everyone: bool,
+   mention_roles:    Vec<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
-   guild_id:   Option<String>,
+   guild_id:         Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
-   nonce:      Option<String>,
-   flags:      u64,
-   embeds:     Vec<Embed>,
+   nonce:            Option<String>,
+   flags:            u64,
+   embeds:           Vec<Embed>,
    #[serde(rename = "attachments")]
-   files:      Vec<File>,
+   files:            Vec<File>,
    #[serde(rename = "sticker_items", skip_serializing_if = "Vec::is_empty")]
-   stickers:   Vec<Sticker>,
+   stickers:         Vec<Sticker>,
    #[serde(rename = "message_snapshots", skip_serializing_if = "Vec::is_empty")]
-   forwards:   Vec<Snapshot>,
+   forwards:         Vec<Snapshot>,
 }
 
 impl Message {
@@ -1127,24 +1149,26 @@ impl Message {
    #[must_use]
    pub fn new(id: u64) -> Self {
       Self {
-         id:         id.to_string(),
-         channel_id: "1".to_owned(),
-         author:     Author {
+         id:               id.to_string(),
+         channel_id:       "1".to_owned(),
+         author:           Author {
             id:       (ACCOUNT + 1).to_string(),
             username: "someone".to_owned(),
             bot:      false,
             frame:    None,
          },
-         timestamp:  "2026-01-01T00:00:00.000000+00:00",
-         edited:     None,
-         content:    String::new(),
-         guild_id:   None,
-         nonce:      None,
-         flags:      0,
-         embeds:     Vec::new(),
-         files:      Vec::new(),
-         stickers:   Vec::new(),
-         forwards:   Vec::new(),
+         timestamp:        "2026-01-01T00:00:00.000000+00:00",
+         edited:           None,
+         content:          String::new(),
+         mention_everyone: false,
+         mention_roles:    Vec::new(),
+         guild_id:         None,
+         nonce:            None,
+         flags:            0,
+         embeds:           Vec::new(),
+         files:            Vec::new(),
+         stickers:         Vec::new(),
+         forwards:         Vec::new(),
       }
    }
 
@@ -1262,6 +1286,20 @@ impl Message {
    #[must_use]
    pub const fn silent(mut self) -> Self {
       self.flags |= SUPPRESS_NOTIFICATIONS;
+      self
+   }
+
+   /// Marks the message as mentioning `@everyone` or `@here`.
+   #[must_use]
+   pub const fn mentioning_everyone(mut self) -> Self {
+      self.mention_everyone = true;
+      self
+   }
+
+   /// Marks the message as mentioning the given role IDs.
+   #[must_use]
+   pub fn mentioning_roles(mut self, roles: &[u64]) -> Self {
+      self.mention_roles = roles.iter().map(u64::to_string).collect();
       self
    }
 

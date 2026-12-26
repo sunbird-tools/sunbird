@@ -87,6 +87,7 @@ mod silent_typing;
 mod spoiler_mode;
 mod spotify_tweaks;
 mod stream_codec_selector;
+mod suppress_mass_mentions;
 mod taptap;
 mod text_replace;
 mod translate;
