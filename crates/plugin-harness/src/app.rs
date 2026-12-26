@@ -1479,6 +1479,23 @@ impl App {
       }
    }
 
+   /// Every row the plugin added to the menu of the message box's `+` button,
+   /// in the order it added them. They answer as rows on the open channel.
+   #[must_use]
+   pub fn attach_actions(&self) -> Vec<ChannelAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::Attach)
+         .into_iter()
+         .map(|(id, label)| {
+            ChannelAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// Every row the plugin added to the menu where you set your status, in
    /// the order it added them. They answer as rows on yourself. Empty on a
    /// client with no such menu.
@@ -1546,6 +1563,12 @@ impl App {
             }
          })
          .collect()
+   }
+
+   /// Whether the plugin has a button mounted in `slot`.
+   #[must_use]
+   pub fn has_button(&self, slot: MountSlot) -> bool {
+      RECORDER.button(slot).is_some()
    }
 
    /// The button the plugin mounted in `slot`.

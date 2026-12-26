@@ -1058,6 +1058,8 @@ pub enum MenuTarget {
    Folder,
    /// The menu where you set your status, on yourself.
    Status,
+   /// The menu of the message box's `+` button, on the open channel.
+   Attach,
 }
 
 /// Which side of one of Discord's own menu rows a plugin's row goes.

@@ -44,6 +44,7 @@ use crate::patches::{
       MenuItem,
       open,
    },
+   patches,
    remove,
    retarget,
    targets::Target,
@@ -66,6 +67,8 @@ enum Owned {
    Action(u64),
    /// A row in the sheet where you set your status.
    Status(u64),
+   /// A button in the sheet the message box's `+` button opens.
+   Attach(u64),
    Button(u64),
    Tab(u64),
 }
@@ -104,6 +107,12 @@ impl Subject {
    /// You, in the sheet where you set your status.
    fn status() -> Option<Self> {
       phoenix_runtime::account::current_user().map(|me| Self::Menu(MenuTarget::Status, me))
+   }
+
+   /// The open channel, in the sheet the message box's `+` button opens.
+   fn attach() -> Option<Self> {
+      let channel = patches().channel.as_ref()?.parse().ok()?;
+      Some(Self::Menu(MenuTarget::Attach, channel))
    }
 
    /// `rows` as the plugin labels them for this menu now, the same ones.
@@ -289,6 +298,7 @@ pub fn action_added(action: &WasmAction) -> Result<(), UiRefusal> {
       MenuTarget::Channel => Target::ChannelAction,
       MenuTarget::Guild => Target::ServerAction,
       MenuTarget::Status => Target::Status,
+      MenuTarget::Attach => Target::Attach,
       _ => Target::Action,
    };
 
@@ -330,11 +340,13 @@ pub fn action_removed(action: &WasmAction) {
    take_down(owned(action));
 }
 
-/// The sheet where you set your status is about you, whatever it was opened
-/// from, so its rows are told apart from the other menus'.
+/// The sheet where you set your status is about you and the `+` button's about
+/// the open channel, whatever they were opened from, so their rows are told
+/// apart from the other menus'.
 const fn owned(action: &WasmAction) -> Owned {
    match action.target {
       MenuTarget::Status => Owned::Status(action.id),
+      MenuTarget::Attach => Owned::Attach(action.id),
       _ => Owned::Action(action.id),
    }
 }
@@ -484,13 +496,13 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
 }
 
 /// Whether the wasm action behind `contribution` shows on `on`, or in the
-/// sheet where you set your status, or `None` when a wasm action does not own
-/// it. A plugin that cannot be asked now is busy, to ask again, rather than
+/// sheet it is in, or `None` when a wasm action does not own it. A plugin that cannot be asked now is busy, to ask again, rather than
 /// taken for a no.
 pub fn visible(contribution: ContributionId, on: Option<Subject>) -> Option<Outcome> {
    let (action, on) = match owner(contribution)? {
       Owned::Action(action) => (action, on),
       Owned::Status(action) => (action, Subject::status()),
+      Owned::Attach(action) => (action, Subject::attach()),
       Owned::Decorator(..) | Owned::Button(_) | Owned::Tab(_) => return None,
    };
    let shown = on.map_or(Some(false), |on| on.asked(action));
@@ -504,6 +516,7 @@ pub fn press(contribution: ContributionId, piece: Option<u32>, on: Option<Subjec
       Some(Owned::Button(id)) => phoenix_runtime::wasm_button_pressed(id),
       Some(Owned::Action(action)) => press_action(action, on),
       Some(Owned::Status(action)) => press_action(action, Subject::status()),
+      Some(Owned::Attach(action)) => press_action(action, Subject::attach()),
       Some(Owned::Decorator(decorator, _)) => {
          let (Some(piece), Some(Subject::Message(message))) = (piece, on) else {
             return false;

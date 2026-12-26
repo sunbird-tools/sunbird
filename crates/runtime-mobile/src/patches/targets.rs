@@ -77,10 +77,12 @@ pub enum Target {
    GifPicker,
    /// The account sheet, where you set your status, under its statuses.
    Status,
+   /// The sheet the message box's `+` button opens, above its bar.
+   Attach,
 }
 
 impl Target {
-   pub const ALL: [Self; 18] = [
+   pub const ALL: [Self; 19] = [
       Self::Header,
       Self::Composer,
       Self::Content,
@@ -99,6 +101,7 @@ impl Target {
       Self::Author,
       Self::GifPicker,
       Self::Status,
+      Self::Attach,
    ];
 
    /// The target whose contributions this one draws.
@@ -139,13 +142,14 @@ impl Target {
          Self::Author => matches!(message_part(aid), Some((MessagePart::Author, _))),
          Self::GifPicker => aid == aids::EXPRESSION_SEARCH,
          Self::Status => aid == aids::STATUS_INVISIBLE,
+         Self::Attach => aid == aids::ATTACH_BAR,
       }
    }
 
    /// Where this target's nodes go for the anchor `id`.
    pub fn place(self, mirror: &Mirror, id: i32, aid: &str, seen: &Seen) -> Option<Placement> {
       match self {
-         Self::Header | Self::Composer => {
+         Self::Header | Self::Composer | Self::Attach => {
             Some(Placement {
                parent: mirror.parent(id)?,
                before: Some(id),
@@ -288,7 +292,10 @@ impl Target {
    /// Whether this target is a sheet, drawn anew each time it opens, about
    /// something that may have changed since it was last open.
    pub const fn reopens(self) -> bool {
-      self.menu() || matches!(self, Self::Action | Self::ActionTop | Self::Status)
+      self.menu() || matches!(
+            self,
+            Self::Action | Self::ActionTop | Self::Status | Self::Attach
+         )
    }
 
    /// The name in DM row `id` when it stretches across its row, as it does
@@ -501,6 +508,8 @@ pub struct Templates {
    page_text:  Option<i64>,
    /// The selected tab's text color.
    tab_color:  Option<i64>,
+   /// The bar of the sheet the `+` button opens.
+   attach:     Option<Node>,
    /// The icons of the message menu's rows, by their accessibility id.
    icons:      std::collections::HashMap<String, String>,
 }
@@ -519,6 +528,7 @@ impl Templates {
       match aid {
          aids::SEARCH_ENTRY => self.header = mirror.snapshot(id, created),
          aids::COMPOSER_EXPRESSIONS => self.composer = mirror.snapshot(id, created),
+         aids::ATTACH_BAR => self.attach = mirror.snapshot(id, created),
          aids::PROFILE_TAB_PAGES => {
             self.learn_profile(mirror, id, created);
             self.learn_tabs(mirror, id, created);
@@ -724,6 +734,11 @@ impl Templates {
          },
          Target::Action | Target::ChannelAction | Target::ChannelActionTop | Target::Status => {
             self.group(Self::action_rows(contributions, place, outcome))
+         },
+         Target::Attach => {
+            self.attach.as_ref().map_or_else(Vec::new, |bar| {
+               attach_bars(bar, Self::action_rows(contributions, place, outcome))
+            })
          },
          Target::ServerAction => {
             without_icons(self.group(Self::action_rows(contributions, place, outcome)))
@@ -1063,6 +1078,61 @@ impl Templates {
    }
 }
 
+/// `rows` as buttons in bars like `bar`, the one of the `+` button's sheet,
+/// each with as many as Discord puts in its own.
+fn attach_bars(bar: &Node, rows: Vec<MenuRow>) -> Vec<Draft> {
+   const PER_BAR: usize = 5;
+   // Discord grays what the channel doesn't allow.
+   let Some(button) = bar
+      .kids
+      .iter()
+      .find(|button| get_prop(&button.props, Prop::ON).is_some())
+      .or_else(|| bar.kids.first())
+   else {
+      return Vec::new();
+   };
+   let mut buttons = rows
+      .into_iter()
+      .map(|row| attach_button(button, row))
+      .collect::<Vec<_>>();
+   let mut bars = Vec::new();
+   while !buttons.is_empty() {
+      let rest = buttons.split_off(buttons.len().min(PER_BAR));
+      let mut drawn = Draft::from_node(bar);
+      drawn.set(Prop::ACCESSIBILITY_ID, None);
+      drawn.set(Prop::MARGIN, Some(Value::Rect([0.0, 0.0, 0.0, 8.0])));
+      drawn.kids = std::mem::replace(&mut buttons, rest);
+      bars.push(drawn);
+   }
+   bars
+}
+
+/// `row` as a button like `template`, an icon over its label.
+fn attach_button(template: &Node, row: MenuRow) -> Draft {
+   let mut button = Draft::from_node(template);
+   button.set(Prop::ACCESSIBILITY_ID, row.id.map(Value::Str));
+   button.set(
+      Prop::ACCESSIBILITY_LABEL,
+      Some(Value::Str(row.label.clone())),
+   );
+   button.set(prop!("accessibilityDisabled"), Some(Value::Bool(false)));
+   button.kids.retain_mut(|part| {
+      match part.kind {
+         ViewKind::Image => {
+            part.set(Prop::URI, row.icon.clone().map(Value::Str));
+            row.icon.is_some()
+         },
+         ViewKind::Text => {
+            part.set(Prop::TEXT, Some(Value::Str(row.label.clone())));
+            true
+         },
+         _ => false,
+      }
+   });
+   button.press = Some(row.press);
+   button
+}
+
 /// `groups` of rows like the server menu's, whose rows have no icons.
 fn without_icons(mut groups: Vec<Draft>) -> Vec<Draft> {
    for row in groups.iter_mut().flat_map(|group| &mut group.kids) {
@@ -1242,6 +1312,7 @@ mod tests {
    use phoenix_ui_mobile::Op;
 
    use super::*;
+   use crate::patches::ContributionId;
 
    fn kids(id: i32, ids: &[i32]) -> Op {
       Op::Children {
@@ -1481,6 +1552,97 @@ mod tests {
             .place(&mirror, 25, aids::STATUS_INVISIBLE, &seen)
             .is_none()
       );
+   }
+
+   #[test]
+   fn draws_buttons_above_the_bar_of_the_attach_sheet() {
+      let on = |id, disabled| {
+         let mut props = vec![(prop!("accessibilityDisabled"), Value::Bool(disabled))];
+         if !disabled {
+            props.push((
+               Prop::ON,
+               Value::Arr(vec![Value::Str("press".to_owned())]),
+            ));
+         }
+         Op::Create {
+            id,
+            kind: ViewKind::View,
+            props,
+         }
+      };
+      let mut mirror = Mirror::default();
+      let ops = [
+         Op::Root { id: 1 },
+         view(1),
+         // wrap > [bar > [Photos, Poll]], each of [icon, label]
+         view(10),
+         create(11, ViewKind::View, Some(aids::ATTACH_BAR)),
+         on(12, true),
+         create(13, ViewKind::Image, None),
+         create(14, ViewKind::Text, None),
+         on(15, false),
+         create(16, ViewKind::Image, None),
+         create(17, ViewKind::Text, None),
+         kids(12, &[13, 14]),
+         kids(15, &[16, 17]),
+         kids(11, &[12, 15]),
+         kids(10, &[11]),
+         kids(1, &[10]),
+      ];
+      let mut templates = Templates::default();
+      {
+         let (created, _) = mirror.apply(&ops, true);
+         templates.learn(&mirror, 11, aids::ATTACH_BAR, &created);
+      }
+      let placed = Target::Attach
+         .place(&mirror, 11, aids::ATTACH_BAR, &Seen::default())
+         .unwrap();
+      assert_eq!((placed.parent, placed.before), (10, Some(11)));
+
+      let contributions = (0..6)
+         .map(|at| {
+            Contribution {
+               id:          ContributionId::next(),
+               plugin:      "plugin".to_owned(),
+               target:      Target::Attach,
+               label:       format!("Row {at}"),
+               icon:        (at > 0).then(|| "res://icon".to_owned()),
+               tint:        None,
+               danger:      false,
+               priority:    0,
+               conditional: false,
+            }
+         })
+         .collect::<Vec<_>>();
+      let bars = templates.draw(
+         Target::Attach,
+         &contributions.iter().collect::<Vec<_>>(),
+         &Place::Screen,
+         &|_| None,
+      );
+      assert_eq!(
+         bars.iter().map(|bar| bar.kids.len()).collect::<Vec<_>>(),
+         [5, 1]
+      );
+      // Discord's own bar stays the only one by that name.
+      assert!(
+         bars
+            .iter()
+            .all(|bar| get_prop(&bar.props, Prop::ACCESSIBILITY_ID).is_none())
+      );
+      let [plain, drawn, ..] = &bars[0].kids[..] else {
+         panic!("two buttons");
+      };
+      assert_eq!(plain.kids.len(), 1, "no icon to draw");
+      assert_eq!(drawn.kids.len(), 2);
+      for button in [plain, drawn] {
+         assert!(button.press.is_some());
+         assert!(get_prop(&button.props, Prop::ON).is_some());
+         assert!(matches!(
+            get_prop(&button.props, prop!("accessibilityDisabled")),
+            Some(Value::Bool(false))
+         ));
+      }
    }
 
    #[test]
