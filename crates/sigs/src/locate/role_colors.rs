@@ -121,6 +121,128 @@ pub fn mention_style(ix: &Index<'_>) -> Found<MentionStyle> {
    })
 }
 
+/// The chat's text painter, where it searches a markup's runs itself instead
+/// of calling [`MentionStyle::style_at`].
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MentionPainter {
+   /// `fn(out, &Markup, ..)`, eight arguments at most.
+   pub paint:  usize,
+   /// Where markup keeps its runs' pointer, with their count 8 bytes on.
+   pub runs:   isize,
+   /// The size of a run, which opens with the length of its text.
+   pub stride: usize,
+   /// Where a run keeps its style.
+   pub style:  isize,
+}
+
+/// [`MentionPainter`], or `None` where the chat calls `style_at`. Windows
+/// 2.0.101989 inlined it there, and left it to forum cards and notices.
+pub fn mention_painter(ix: &Index<'_>, style_at: usize) -> Found<Option<MentionPainter>> {
+   let Some(markup) = ix.isa.arg(1).filter(|_| ix.isa.arg(4).is_none()) else {
+      return Ok(None);
+   };
+   let tree = ix.source("markup/src/chat/tree.rs");
+   let shapers = callees(ix, &tree.iter().copied().collect::<Vec<_>>());
+   let painters = callees(ix, &shapers);
+   if painters.iter().any(|func| func.calls().contains(&style_at)) {
+      return Ok(None);
+   }
+   let steps = ix.func(style_at)?.steps();
+   let (_, _, runs, stride) =
+      run_search(ix, &steps).ok_or("the style of a text position multiplies no run count")?;
+   let copy = only(
+      (0..steps.len())
+         .filter(|&at| copies_run(ix, &steps[at]))
+         .collect(),
+      "the copy of a run's style",
+   )?;
+   // The copy's source moves past the run's length to its style.
+   let source = steps[..copy]
+      .iter()
+      .rev()
+      .find(|step| step.writes & 1 << RSI != 0);
+   let Some(Op::Offset {
+      base: RSI,
+      offset: style,
+      ..
+   }) = source.map(|step| step.op)
+   else {
+      return Err("the style of a text position copies from no run".to_owned());
+   };
+   let paint = only(
+      painters
+         .iter()
+         .filter(|func| {
+            let steps = func.steps();
+            (0..steps.len()).any(|from| {
+               run_search(ix, &steps[from..steps.len().min(from + RUN_SEARCH)]).is_some_and(
+                  |(load, base, at, size)| {
+                     (at, size) == (runs, stride)
+                        && holds_arg(ix, &steps[..=from + load], base, markup)
+                  },
+               )
+            })
+         })
+         .map(|func| func.start)
+         .collect::<Vec<_>>(),
+      "the chat's text painter",
+   )?;
+   super::passes_on(ix, &ix.func(paint)?)?;
+   Ok(Some(MentionPainter {
+      paint,
+      runs,
+      stride,
+      style,
+   }))
+}
+
+/// The register a block copy reads from.
+const RSI: Reg = 6;
+/// How many steps a search loads a markup's runs and scales their count in.
+const RUN_SEARCH: usize = 12;
+
+/// `(load, markup, runs, stride)` where `steps` start to search a markup's
+/// runs: the count and pointer of one `Vec`, with the count, loaded by step
+/// `load`, multiplied by a run's size.
+fn run_search(ix: &Index<'_>, steps: &[Step]) -> Option<(usize, Reg, isize, usize)> {
+   let load = |step: &Step| {
+      match step.op {
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } => Some((reg, base, offset)),
+         _ => None,
+      }
+   };
+   let first = steps.iter().position(|step| load(step).is_some())?;
+   let (count, base, at) = load(&steps[first])?;
+   let near = &steps[first + 1..steps.len().min(first + RUN_SEARCH)];
+   // A call clobbers the loaded count without a write of its own.
+   let near = near.split(flow::calls).next()?;
+   near
+      .iter()
+      .any(|step| load(step).is_some_and(|(_, from, slot)| (from, slot) == (base, at - 8)))
+      .then_some(())?;
+   // The count's next write scales it in place.
+   let scale = near.iter().find(|step| step.writes & 1 << count != 0)?;
+   matches!(scale.native, Native::X86(Mnemonic::Imul)).then_some(())?;
+   let code = ix.image.read(scale.at, usize::from(scale.len))?;
+   let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
+   (insn.op_count() == 3 && insn.op1_register() == insn.op0_register()).then_some(())?;
+   let stride = usize::try_from(insn.immediate(2)).ok()?;
+   Some((first, base, at - 8, stride))
+}
+
+/// Whether `reg` holds the argument that arrived in `arg` before the last of
+/// `steps`.
+fn holds_arg(ix: &Index<'_>, steps: &[Step], reg: Reg, arg: Reg) -> bool {
+   let mut holds = false;
+   flow::follow(ix.isa, steps, arg, |_, copies| holds = copies(reg));
+   holds
+}
+
 /// Every function `funcs` call, each once.
 fn callees<'ix>(ix: &'ix Index<'ix>, funcs: &[Func<'ix>]) -> Vec<Func<'ix>> {
    let mut starts = funcs.iter().flat_map(Func::calls).collect::<Vec<_>>();
