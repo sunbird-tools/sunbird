@@ -1615,3 +1615,41 @@ fn only_the_published_column_has_a_caller_adding_the_rail_back() {
    assert_eq!(column.edges, [BASE + 44]);
    assert!(find(0x97FF_FFF3).is_err()); // bl rail
 }
+
+/// A Windows channel renderer returning a GPUI `AnyElement`.
+///
+/// Its only caller builds the same result by converting a Div when there is no
+/// channel to draw. A second path copies the renderer's two 16-byte halves
+/// directly to that caller's result. Reject a different return layout or extra
+/// arguments.
+pub fn sidebar_anchor(ix: &Index<'_>, row: &ChannelRow, into_any: usize) -> Found<()> {
+   if ix.isa != (Isa::X86_64 { win64: true }) || row.args.is_none() {
+      return Err("Windows x64 only".to_owned());
+   }
+   let render = ix.func(row.func)?;
+   super::passes_on_limit(ix, &render, 4)?;
+   super::hookable(ix, row.func)?;
+   let caller = render.callers().one("channel renderer adapter")?;
+   if !caller.calls().contains(&into_any) {
+      return Err("channel adapter has no native Div conversion".to_owned());
+   }
+   let steps = caller.steps();
+   let copies = steps
+      .windows(5)
+      .filter(|window| {
+         matches!(window[0].op, Op::Call(target) if target == row.func)
+            && window[1..].iter().all(|step| {
+               matches!(
+                  step.native,
+                  Native::X86(
+                     Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa
+                  )
+               )
+            })
+      })
+      .count();
+   if copies != 1 || layout::ANY_ELEMENT != 32 {
+      return Err(format!("channel adapter has {copies} element copies"));
+   }
+   Ok(())
+}

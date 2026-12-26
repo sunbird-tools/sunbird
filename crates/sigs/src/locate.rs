@@ -2560,6 +2560,20 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "channel sidebar rows",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("Windows x64 only".to_owned());
+         }
+         let row = channel::channel_row(ix)?;
+         let ui = gpui::gpui(ix)?;
+         channel::sidebar_anchor(ix, &row, ui.div_into_any)?;
+         Ok(format!("channel element {:#x}", row.func))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "channel row",
       families: DESKTOP,
       run:      |ix| {

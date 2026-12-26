@@ -1929,6 +1929,13 @@ declare namespace Phoenix {
       priority?: number;
       render(ctx: { userId: string }): Rendered;
     }): Remover;
+    /// Replace this plugin's read-only labels around visible Windows channel rows.
+    /// Pass [] to clear. Available only on supported Windows x64 renderers.
+    setChannelSidebarRows?(rows: {
+      channelId: string;
+      before?: { kind: "text" | "voice" | "stage" | "announcement" | "forum" | "media" }[];
+      after?: { kind: "text" | "voice" | "stage" | "announcement" | "forum" | "media" }[];
+    }[]): boolean;
     /// Text or icons before a channel's name in the channel list, drawn on Desktop Phoenix on
     /// Windows and doing nothing elsewhere. It runs once per channel, and the result is kept
     /// until `update(channelId)`.

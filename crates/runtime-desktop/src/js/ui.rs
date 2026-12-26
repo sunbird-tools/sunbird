@@ -3790,6 +3790,9 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   #[cfg(all(windows, x86_desktop))]
+   crate::channel_sidebar_rows::install_api(ctx, &ui, plugin)?;
+
    let view_owner = plugin.to_owned();
    ui.set(
       "patchView",
