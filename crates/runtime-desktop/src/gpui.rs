@@ -2398,16 +2398,15 @@ pub fn wrap_with_accessories(
       return false;
    }
 
-   // Marks show beside the text while the pointer is over the row, where a
-   // row can tell, else with the header pieces under the content.
-   let hovered = (!marks.is_empty())
-      .then(|| mark_layer(&b, marks))
-      .flatten();
-   let under = if hovered.is_some() {
-      header.to_vec()
-   } else {
-      [header, marks].concat()
-   };
+   // An icon shows beside the time while the pointer is over the row, where a
+   // row can tell. The other marks stand with the header pieces under the
+   // content.
+   let hovered = mark_layer(&b, marks);
+   let under = header
+      .iter()
+      .chain(marks.iter().filter(|mark| under_content(mark, hovered.is_some())))
+      .cloned()
+      .collect::<Vec<_>>();
    if !under.is_empty() || !lines.is_empty() {
       let mut acc_box = b.v_stack(2.0);
       // Indent accessories under the message text column, which starts
@@ -2474,79 +2473,54 @@ pub fn wrap_with_accessories(
    true
 }
 
-/// Where a message's marks sit in its row, in rems: the text column starts
-/// 4.5rem in, and the marks end half a rem short of it, level with the first
-/// line of text.
+/// Down to a message's first line of text, in rems.
 #[cfg(x86_desktop)]
-const MARK_LEFT: f32 = 0.5;
+const MARK_TOP: f32 = 0.46875;
+/// The text size whose [`icon_px`] is a mark's 11px. It stands left of the time
+/// that Discord shows beside the text while the pointer is over the row, of
+/// which "10:52 PM" starts 13px in.
 #[cfg(x86_desktop)]
-const MARK_TOP: f32 = 0.3125;
-/// The room the marks have, which they fill from its end.
-#[cfg(x86_desktop)]
-const MARK_GUTTER: f32 = 3.5;
+const MARK_PX: f32 = 8.0;
 
-/// The marks that fit [`MARK_GUTTER`] whole, in px at 100% zoom as
-/// [`inline_row`] lays them out: an icon that would be cut is left out with
-/// all after it. A piece drawn as text is kept and cut where the room ends.
-/// A piece with neither draws nothing and takes no room.
+/// The first icon of `marks`, all that fits beside the time.
 #[cfg(x86_desktop)]
-fn fitting(marks: &[Piece]) -> Vec<Piece> {
-   const ICON: f32 = icon_px(NAME_PIECE_PX);
-   const ROOM: f32 = MARK_GUTTER * 16.0;
-   let mut used = 0.0;
-   let mut kept = Vec::<Piece>::new();
-   for piece in marks {
-      if piece.icons.is_empty() {
-         // One whose icon could not be drawn, say.
-         if piece.text.is_empty() {
-            continue;
-         }
-         kept.push(piece.clone());
-         break;
-      }
-      let mut width = if kept.is_empty() { used } else { used + 4.0 };
-      let mut fit = 0;
-      for _ in &piece.icons {
-         let next = width + ICON + if fit == 0 { 0.0 } else { 2.0 };
-         if next > ROOM {
-            break;
-         }
-         width = next;
-         fit += 1;
-      }
-      if fit == 0 {
-         break;
-      }
-      let mut whole = piece.clone();
-      whole.icons.truncate(fit);
-      kept.push(whole);
-      used = width;
-      if fit < piece.icons.len() {
-         break;
-      }
-   }
-   kept
+fn beside_time(marks: &[Piece]) -> Option<Piece> {
+   let mut mark = marks
+      .iter()
+      .find(|mark| !mark.icons.is_empty())?
+      .clone();
+   mark.icons.truncate(1);
+   Some(mark)
 }
 
-/// `marks` over the row of a message without a header, left of its text and
-/// seen only while the pointer is over the row, so they take no line. `None`
-/// where a `Div` takes no hover style.
+/// Whether a mark draws under the content: text always does, and icons where
+/// none shows over the row (`hovered`). One whose icon could not be drawn may
+/// hold neither.
+const fn under_content(mark: &Piece, hovered: bool) -> bool {
+   if mark.icons.is_empty() {
+      !mark.text.is_empty()
+   } else {
+      !hovered
+   }
+}
+
+/// The first icon of `marks` over the row of a message without a header, left
+/// of its time and seen only while the pointer is over the row, so it takes no
+/// line. `None` without one, and where a `Div` takes no hover style.
 #[cfg(x86_desktop)]
 fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
    /// Set once a layer took no hover style, after which none is tried.
    static BROKEN: OnceLock<()> = OnceLock::new();
-   const JUSTIFY_END: u8 = 3;
 
    if BROKEN.get().is_some() || !supports_hover_style() {
       return None;
    }
+   let mark = beside_time(marks)?;
    let mut layer = b.raw_div();
    b.style_div(&mut layer, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
       s.lengths(&s.at.inset, gpui_px(0.0));
-      let [top, _, _, left] = s.at.padding;
-      s.length(top, gpui_rems(MARK_TOP));
-      s.length(left, gpui_rems(MARK_LEFT));
+      s.length(s.at.padding[0], gpui_rems(MARK_TOP));
       s.float(s.at.opacity, 0.0);
    });
    if !hover_style(&mut layer, "sunbird-message-mark", |s| s.float(s.at.opacity, 1.0)) {
@@ -2555,17 +2529,8 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
       log::warn!("message marks: no native hover style, so they draw under the content");
       return None;
    }
-   // Only marks that fit are drawn, next to the text, so none is cut in half
-   // or drawn over it. Text keeps its width and is cut off instead.
-   let mut row = inline_row(b, &fitting(marks), NAME_PIECE_PX);
-   b.style_div(&mut row, |s| s.float(s.at.flex_shrink, 0.0));
-   let mut gutter = b.h_row_gap(gpui_px(0.0), false);
-   b.style_div(&mut gutter, |s| {
-      s.length(s.at.size[0], gpui_rems(MARK_GUTTER));
-      s.set(s.at.justify_content, JUSTIFY_END);
-      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
-   });
-   Some(b.push_div(layer, b.push_div(gutter, row)))
+   let mark = inline_row(b, &[mark], MARK_PX);
+   Some(b.push_div(layer, mark))
 }
 
 #[cfg(not(x86_desktop))]
@@ -3394,34 +3359,21 @@ mod tests {
 
    #[cfg(x86_desktop)]
    #[test]
-   fn only_marks_that_fit_whole_are_kept() {
-      let kept = |icons: &[usize]| {
-         super::fitting(&marks(icons))
+   fn one_icon_shows_beside_the_time_and_text_under_the_content() {
+      let shown = |icons: &[usize]| super::beside_time(&marks(icons)).map(|mark| mark.icons.len());
+      assert_eq!(shown(&[1]), Some(1));
+      assert_eq!(shown(&[3, 1]), Some(1));
+      assert_eq!(shown(&[0, 1]), Some(1), "text takes no icon's place");
+      assert_eq!(shown(&[0]), None, "text has no room there");
+      assert_eq!(shown(&[]), None);
+
+      let under = |hovered| {
+         marks(&[1, 0, 2])
             .iter()
-            .map(|piece| piece.icons.len())
+            .map(|mark| super::under_content(mark, hovered))
             .collect::<Vec<_>>()
       };
-      assert_eq!(kept(&[1]), [1]);
-      assert_eq!(kept(&[3]), [3], "three icons of a piece take 52px of 56");
-      assert_eq!(kept(&[4]), [3], "the fourth would be cut");
-      assert_eq!(kept(&[1, 1, 1]), [1, 1, 1], "pieces stand 4px apart, so the third ends at 56px");
-      assert_eq!(kept(&[1, 1, 1, 1]), [1, 1, 1]);
-      assert_eq!(kept(&[2, 2]), [2, 1]);
-      assert_eq!(kept(&[4, 1]), [3], "none is drawn after one that was left out");
-      assert_eq!(kept(&[1, 0, 1]), [1, 0], "text is kept, and ends the marks");
-   }
-
-   #[cfg(x86_desktop)]
-   #[test]
-   fn a_mark_that_draws_nothing_hides_none_after_it() {
-      let mut pieces = marks(&[1, 0, 1]);
-      pieces[1].text.clear();
-
-      let kept = super::fitting(&pieces)
-         .iter()
-         .map(|piece| piece.icons.len())
-         .collect::<Vec<_>>();
-
-      assert_eq!(kept, [1, 1]);
+      assert_eq!(under(true), [false, true, false]);
+      assert_eq!(under(false), [true, true, true]);
    }
 }

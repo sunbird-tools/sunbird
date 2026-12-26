@@ -368,10 +368,10 @@ names! {
       /// headerless message.
       MessageHeader = "message-header",
       /// A small mark on a message, like an icon that tells its state. Desktop draws it after
-      /// the author's name, and on a message that shows no name beside its text while the
-      /// pointer is over the message, so it takes no line: three icons fit there, and any past
-      /// them are left out. Where a row cannot tell the pointer is over it, as on arm64, such a
-      /// message's mark takes a line under the content instead.
+      /// the author's name, and on a message that shows no name left of its time while the
+      /// pointer is over the message, so it takes no line. Only the first icon fits there. Text,
+      /// and any mark where a row cannot tell the pointer is over it, as on arm64, takes a line
+      /// under the content instead.
       /// Phones draw it after the timestamp, and on a message that shows none beside its text.
       /// The id is the message's. Hosts from before it refuse it as `not-found-in-this-build`.
       MessageMark = "message-mark",
