@@ -960,11 +960,13 @@ fn locate_sync_theme(ix: &Index<'_>, set_global: usize, readers: &[usize]) -> Fo
    if found.is_empty() {
       // On 2.0.101989 the helper no longer loads the shadow names. It still
       // opens by fetching the theme through a getter that falls back to
-      // `App::global`.
+      // `App::global`, which arm64 macOS inlines into the getter.
       let first_call = |at: usize| ix.func(at).ok()?.calls().first().copied();
       let reads_global = |at: usize| {
-         ix.func(at)
-            .is_ok_and(|f| f.calls().iter().any(|c| readers.contains(c)))
+         readers.contains(&at)
+            || ix
+               .func(at)
+               .is_ok_and(|f| f.calls().iter().any(|c| readers.contains(c)))
       };
       found = next_callees
          .into_iter()

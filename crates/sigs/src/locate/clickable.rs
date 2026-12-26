@@ -95,9 +95,16 @@ pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
       .ok_or("Clickable is never named in code")?;
    let (new, size, tooltip) = toolbar_placement(ix).or_else(|err| {
       let into_any = ix.func(into_any)?;
-      element_placement(ix, &into_any, false)
+      element_placement(ix, &into_any, inner_copy, false)
          .or_else(|plain| {
-            element_placement(ix, &into_any, true).map_err(|simd| format!("{plain}; {simd}"))
+            element_placement(ix, &into_any, stored_block, true)
+               .map_err(|simd| format!("{plain}; {simd}"))
+         })
+         // Last, so that 101652 keeps the builder found above, though it has
+         // the one this finds too.
+         .or_else(|earlier| {
+            element_placement(ix, &into_any, inner_block, true)
+               .map_err(|framed| format!("{earlier}; {framed}"))
          })
          .map_err(|later| format!("{err}, and {later}"))
    })?;
@@ -226,6 +233,7 @@ fn toolbar_placement(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
 fn element_placement(
    ix: &Index<'_>,
    into_any: &Func<'_>,
+   inner: fn(&Index<'_>, &Func<'_>) -> Option<(usize, usize)>,
    simd: bool,
 ) -> Found<(usize, usize, usize)> {
    let div = gpui_layout::gpui_layouts(ix, &gpui::gpui(ix)?)?.div.size;
@@ -242,18 +250,11 @@ fn element_placement(
    // `simd`, 101321's arm64 copies made with SIMD stores count too. The
    // busiest builder whose callers place the tooltip and whose id decodes
    // wins, since 101557 adds one taking an `ElementId` x86-64 cannot decode.
-   let inner = |func: &Func<'_>| {
-      if simd {
-         inner_block(ix, func)
-      } else {
-         inner_copy(ix, func)
-      }
-   };
    let mut candidates = built
       .into_iter()
       .filter_map(|(callee, count)| Some((ix.function(callee)?, count)))
       .filter(|(func, _)| {
-         inner(func).is_some_and(|(inner, size)| {
+         inner(ix, func).is_some_and(|(inner, size)| {
             size == div
                && unset_bytes(ix, func, simd)
                   .iter()
@@ -657,8 +658,38 @@ fn inner_copy(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
 }
 
 /// [`inner_copy`], or the block `new` moves with loads and stores.
-fn inner_block(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
+fn stored_block(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
    inner_copy(ix, new).or_else(|| moved_block(ix.isa, &new.flat_steps()))
+}
+
+/// [`stored_block`] with [`framed_loads`], which the busiest arm64 builder
+/// needs.
+fn inner_block(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
+   inner_copy(ix, new).or_else(|| moved_block(ix.isa, &framed_loads(ix.isa, new.flat_steps())))
+}
+
+/// `steps` with every load from the frame made from `sp`. arm64 reaches a slot
+/// `ldur` can't through a register, `add x8, sp, #9; ldur q1, [x8, #0xff]`.
+pub(super) fn framed_loads(isa: Isa, mut steps: Vec<Step>) -> Vec<Step> {
+   let mut frame = Vec::with_capacity(steps.len());
+   flow::walk(isa, &steps, |_, step, regs| {
+      let base = flow::base(step.op).map(|base| regs[usize::from(base)]);
+      frame.push(match base {
+         Some(Val::Stack(at)) => Some(at),
+         _ => None,
+      });
+   });
+   for (step, at) in steps.iter_mut().zip(frame) {
+      if let Some(at) = at
+         && let Op::Load { base, offset, .. }
+         | Op::VecLoad { base, offset, .. }
+         | Op::VecLoadPair { base, offset, .. } = &mut step.op
+      {
+         *base = isa.sp();
+         *offset += at;
+      }
+   }
+   steps
 }
 
 /// `(offset, bytes)` of the longest block moved by loads and stores at a
@@ -779,4 +810,27 @@ fn moved_pieces(isa: Isa, steps: &[Step]) -> Vec<(Reg, Reg, isize, isize, u8)> {
       }
    }
    pieces
+}
+
+#[test]
+fn a_div_loaded_through_a_register_into_the_frame_is_one_block() {
+   use crate::index::test_image::{BASE, arm64};
+
+   // Part of the copy in 2.0.102170's `new` on macOS.
+   let code = [
+      0xAA08_03F4, // mov x20, x8
+      0x3CCF_83E0, // ldur q0, [sp, #0xf8]
+      0x9100_27E8, // add x8, sp, #9
+      0x3CCF_F101, // ldur q1, [x8, #0xff]
+      0xAD10_8680, // stp q0, q1, [x20, #0x210]
+      0x3CCD_83E0, // ldur q0, [sp, #0xd8]
+      0x3CCE_83E1, // ldur q1, [sp, #0xe8]
+      0xAD0F_8680, // stp q0, q1, [x20, #0x1f0]
+      0xD65F_03C0, // ret
+   ];
+   arm64(&code, |ix| {
+      let new = ix.func(BASE).unwrap();
+      assert_eq!(stored_block(ix, &new), Some((0x1F0, 0x30)));
+      assert_eq!(inner_block(ix, &new), Some((0x1F0, 0x40)));
+   });
 }
