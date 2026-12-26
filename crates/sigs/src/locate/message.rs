@@ -239,7 +239,8 @@ pub struct MessageBody {
 /// Its head loads the id off the first argument, and the colors' address is
 /// taken off the second, or a copy of it reloaded from the stack.
 pub fn message_body(ix: &Index<'_>, render_row: usize) -> Found<MessageBody> {
-   const HEAD: usize = 0x60;
+   // Windows 2.0.102154 loads the id as its 110th step.
+   const HEAD: usize = 0x80;
    const BLOCK: usize = 0x100;
    const COLORS: Range<u64> = 0x80..0x400;
    let (message, config) = (
