@@ -3,6 +3,14 @@
 //! exits within [`STEADY`] of starting or its window stops answering for
 //! [`HUNG_POLLS`] polls, which covers crashes and the freezes users kill.
 
+#[cfg(target_os = "linux")]
+use std::{
+   ffi::c_int,
+   sync::atomic::{
+      AtomicI32,
+      Ordering,
+   },
+};
 use std::{
    path::{
       Path,
@@ -46,6 +54,11 @@ pub enum Reason {
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 static REASON: OnceLock<Reason> = OnceLock::new();
 
+/// Discord's main thread, which has the process's id. 0 until [`begin`], and
+/// in the other processes the preload reaches.
+#[cfg(target_os = "linux")]
+static MAIN_THREAD: AtomicI32 = AtomicI32::new(0);
+
 /// Counts this start as a bad session until it proves healthy, and turns safe
 /// mode on for the runtime when it should be. Runs before plugins load.
 pub fn begin(home: &Path) {
@@ -70,6 +83,8 @@ pub fn begin(home: &Path) {
    write_streak(streak.saturating_add(1));
    // SAFETY: `clean_exit` takes no locks and only writes a file.
    unsafe { atexit(clean_exit) };
+   #[cfg(target_os = "linux")]
+   MAIN_THREAD.store(std::process::id().cast_signed(), Ordering::Relaxed);
    let _ = std::thread::Builder::new()
       .name("sunbird-safe-mode".to_owned())
       .spawn(move || watch(streak));
@@ -132,4 +147,25 @@ extern "C" fn clean_exit() {
 
 unsafe extern "C" {
    fn atexit(callback: extern "C" fn()) -> i32;
+}
+
+/// Discord for Linux quits with `_exit`, which skips `atexit`. The preload puts
+/// this one before libc's.
+///
+/// Only the main thread's counts as a clean end. When that thread hangs,
+/// Discord's quit watchdog also calls `_exit(0)`, from its own thread, and a
+/// forked child has another id.
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn _exit(code: c_int) -> ! {
+   unsafe extern "C" {
+      /// libc's `_exit` under its C name, which this library doesn't replace.
+      fn _Exit(code: c_int) -> !;
+   }
+   // SAFETY: only reads the caller's id.
+   if code == 0 && MAIN_THREAD.load(Ordering::Relaxed) == unsafe { libc::gettid() } {
+      clean_exit();
+   }
+   // SAFETY: the caller's own exit.
+   unsafe { _Exit(code) }
 }
