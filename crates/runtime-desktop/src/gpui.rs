@@ -1530,7 +1530,6 @@ impl Builder {
 
    /// A full-width bar in the border color, filled to `done` in the
    /// accent color.
-   #[cfg(any(windows, target_os = "linux"))]
    fn progress_bar(&self, done: f32) -> RawDiv {
       const BAR_PX: f32 = 6.0;
       let pal = crate::mana_theme::sunbird_palette();
@@ -2348,15 +2347,39 @@ pub fn supports_accessories() -> bool {
       .is_some_and(|s| s.div_push_any.is_some() && s.str_into_any.is_some())
 }
 
+/// How wide the bar under a message gets, in px at 100% zoom.
+pub const PROGRESS_WIDTH: f32 = 400.0;
+
+/// Discord's progress bar filled `done` of the way, or one like it where this
+/// build has none to build.
+fn message_progress(b: &Builder, message: u64, done: f32) -> RawDiv {
+   let label = format!("{:.0}%", done * 100.0);
+   let mut own = hosted::progress(&format!("sunbird-message-progress-{message}"), done, &label);
+   let mut frame = b.raw_div();
+   b.style_div(&mut frame, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.max_size[0], zoomed(PROGRESS_WIDTH));
+      s.length(s.at.padding[0], gpui_rems(0.25));
+   });
+   if let Some(bar) = &mut own
+      && b.push_any(&mut frame, bar)
+   {
+      return frame;
+   }
+   b.push_div(frame, b.progress_bar(done))
+}
+
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
-/// accessory lines underneath, its `marks` beside its text and an optional
-/// tinted left accent bar.
+/// accessory lines underneath, a bar `progress` of the way filled, its `marks`
+/// beside its text and an optional tinted left accent bar.
+#[expect(clippy::too_many_arguments, reason = "one per part of the row")]
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
    marks: &[Piece],
    message: u64,
    lines: &[crate::accessories::RenderedAccessory],
+   progress: Option<f32>,
    tint: Option<u32>,
    row: Option<u32>,
 ) -> bool {
@@ -2408,7 +2431,7 @@ pub fn wrap_with_accessories(
    } else {
       [header, marks].concat()
    };
-   if !under.is_empty() || !lines.is_empty() {
+   if !under.is_empty() || !lines.is_empty() || progress.is_some() {
       let mut acc_box = b.v_stack(2.0);
       // Indent accessories under the message text column, which starts
       // 4.5rem into the row: 72px at 100% zoom and 79px at 110%, as Discord's
@@ -2421,6 +2444,9 @@ pub fn wrap_with_accessories(
          s.length(bottom, gpui_rems(0.25));
          s.length(left, gpui_rems(4.5));
       });
+      if let Some(done) = progress {
+         acc_box = b.push_div(acc_box, message_progress(&b, message, done));
+      }
       if !under.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));
       }

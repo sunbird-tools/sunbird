@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use phoenix_runtime::PageEvent;
 use phoenix_ui_mobile::{
    Prop,
+   get_prop,
    inspect::WireJson,
    mirror::Mirror,
    prop,
@@ -29,6 +30,7 @@ use crate::{
       Patches,
       Place,
       RESULTS_CAP,
+      SlotKind,
       aids::{
          self,
          message_id,
@@ -38,6 +40,7 @@ use crate::{
       mentions,
       number,
       patches,
+      targets::Target,
       worker::{
          Job,
          queue,
@@ -286,6 +289,22 @@ impl Patches {
       intercept
    }
 
+   /// The message box's `+` button while its sheet is open.
+   fn attach_button(&self) -> Option<i32> {
+      self
+         .mirror
+         .nodes_with_id(aids::ATTACH_BUTTON)
+         .into_iter()
+         .find(|button| {
+            self.mirror.props(*button).is_some_and(|props| {
+               matches!(
+                  get_prop(props, prop!("accessibilityExpanded")),
+                  Some(Value::Bool(true))
+               )
+            })
+         })
+   }
+
    fn pressed(&self, node: i32, handler: Handler, frames: &mut Vec<Vec<u8>>) {
       match handler {
          Handler::Press {
@@ -296,9 +315,19 @@ impl Patches {
          } => {
             queue(Job::Press(contribution, place, piece));
             let slot = self.slots.iter().find(|slot| slot.all.contains(&node));
-            if dismiss && let Some(sheet) = slot.and_then(|slot| self.mirror.sheet_of(slot.parent))
-            {
-               frames.push(encode_view_event(sheet, DISMISS, &Value::Obj(Vec::new())));
+            if !dismiss {
+               return;
+            }
+            let empty = Value::Obj(Vec::new());
+            if slot.is_some_and(|slot| slot.kind == SlotKind::Target(Target::Attach)) {
+               // This sheet takes the keyboard's place, and its button closes it.
+               frames.extend(
+                  self
+                     .attach_button()
+                     .map(|button| encode_view_event(button, Prop::PRESS.key(), &empty)),
+               );
+            } else if let Some(sheet) = slot.and_then(|slot| self.mirror.sheet_of(slot.parent)) {
+               frames.push(encode_view_event(sheet, DISMISS, &empty));
             }
          },
          Handler::Tab { contribution } => {

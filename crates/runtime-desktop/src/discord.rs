@@ -403,7 +403,7 @@ unsafe extern "C" fn owned_bytes_clone(
 }
 
 /// `size` bytes aligned to `align` from Discord's allocator.
-fn host_alloc(size: usize, align: usize) -> Option<*mut u8> {
+pub fn host_alloc(size: usize, align: usize) -> Option<*mut u8> {
    INSTALLED
       .get()
       .and_then(|inst| inst.host_alloc)

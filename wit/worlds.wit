@@ -98,6 +98,7 @@ world plugin {
    export suggestions-handler;
    export invocations-handler;
    export option-suggestions-handler;
+   export refused-files-handler;
    export gateway-handler;
    export rewrite-handler;
    export discord-handler;

@@ -245,6 +245,16 @@ impl Guest {
       self.register_action(tag, MenuTarget::Status, action)
    }
 
+   /// A row in the menu of the message box's `+` button. Its callbacks get
+   /// the channel menu's target and the open channel.
+   pub(crate) fn add_attach_row(
+      &mut self,
+      tag: u32,
+      action: ui::MenuAction,
+   ) -> Result<Resource<Action>, ui::UiError> {
+      self.register_action(tag, MenuTarget::Attach, action)
+   }
+
    pub(crate) fn add_gif_action(
       &mut self,
       tag: u32,
@@ -591,9 +601,13 @@ pub(crate) fn remove_click(id: u64) {
 /// Whether this decoration's own plugin takes message clicks.
 #[must_use]
 pub fn wasm_decorator_clicks(id: u64) -> bool {
-   crate::wasm::decorations::owner(id).is_some_and(|(owner, _)| {
-      lock(&CLICKS).iter().any(|(_, session, _)| owner.ptr_eq(session))
-   })
+   link_owner(id)
+      .or_else(|| crate::wasm::decorations::owner(id).map(|(owner, _)| owner))
+      .is_some_and(|owner| {
+         lock(&CLICKS)
+            .iter()
+            .any(|(_, session, _)| owner.ptr_eq(session))
+      })
 }
 
 static EDITED: Mutex<Vec<(u64, Weak<Session>, u32)>> = Mutex::new(Vec::new());
@@ -638,22 +652,40 @@ pub fn edited_clicked(message: u64) {
    }
 }
 
+/// Which plugin put the link under each message shown here, by message id.
+static LINKS: Mutex<Vec<(u64, Weak<Session>)>> = Mutex::new(Vec::new());
+
+/// Has presses on the link under `message` go to `session`, or to nobody.
+pub(crate) fn own_link(message: u64, session: Option<Weak<Session>>) {
+   let mut links = lock(&LINKS);
+   links.retain(|(held, _)| *held != message);
+   links.extend(session.map(|session| (message, session)));
+}
+
+fn link_owner(message: u64) -> Option<Weak<Session>> {
+   lock(&LINKS)
+      .iter()
+      .find(|(held, _)| *held == message)
+      .map(|(_, session)| session.clone())
+}
+
 /// A stale decoration must never turn into a click on the message beneath it.
 #[must_use]
 pub fn clicked(message: &str, hit: Option<DecorationHit>) -> bool {
-   let (owner, piece) = if let Some(hit) = hit {
-      let Some((owner, decorator)) = crate::wasm::decorations::owner(hit.decorator) else {
-         return false;
-      };
-      (
-         Some(owner),
-         Some(ui::ClickedPiece {
+   let (owner, spot, piece) = if let Some(hit) = hit {
+      if let Some(owner) = link_owner(hit.decorator) {
+         (Some(owner), ui::ClickSpot::Decoration, None)
+      } else if let Some((owner, decorator)) = crate::wasm::decorations::owner(hit.decorator) {
+         let piece = ui::ClickedPiece {
             decorator,
             piece: hit.piece,
-         }),
-      )
+         };
+         (Some(owner), ui::ClickSpot::Decoration, Some(piece))
+      } else {
+         return false;
+      }
    } else {
-      (None, None)
+      (None, ui::ClickSpot::Message, None)
    };
    let clicks = lock(&CLICKS).clone();
    let lease = lease_of(message);
@@ -674,11 +706,7 @@ pub fn clicked(message: &str, hit: Option<DecorationHit>) -> bool {
             let guest = access.get();
             guest.table.push(root).inspect(|_| {
                guest.clicked_piece = piece;
-               guest.clicked = if piece.is_some() {
-                  ui::ClickSpot::Decoration
-               } else {
-                  ui::ClickSpot::Message
-               };
+               guest.clicked = spot;
             })
          })?;
          let borrowed = Resource::new_borrow(message.rep());
@@ -786,7 +814,8 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
    match target {
       // The status menu is on yourself.
       MenuTarget::User | MenuTarget::Status => Some(ui::MenuTarget::User),
-      MenuTarget::Channel => Some(ui::MenuTarget::Channel),
+      // The message box's menu is on its channel.
+      MenuTarget::Channel | MenuTarget::Attach => Some(ui::MenuTarget::Channel),
       MenuTarget::Guild => Some(ui::MenuTarget::Guild),
       MenuTarget::Message | MenuTarget::MessageToolbar | MenuTarget::Folder => None,
    }

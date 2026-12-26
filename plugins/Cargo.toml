@@ -29,6 +29,7 @@ members  = [
   "example",
   "fake-profile-themes",
   "favorite-anything",
+  "file-upload",
   "fix-embeds",
   "font-changer",
   "game-activity-toggle",

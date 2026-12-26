@@ -26,7 +26,9 @@ pub mod files;
 pub mod imports;
 pub mod json;
 pub mod pages;
+mod picked_file;
 pub mod picks;
+pub mod refused_files;
 pub mod regex;
 pub mod session;
 pub mod tabs;
@@ -294,6 +296,7 @@ pub struct Exports {
    suggestions:   Option<handlers::suggestions_handler::Guest>,
    invocations:   Option<handlers::invocations_handler::Guest>,
    option_hints:  Option<handlers::option_suggestions_handler::Guest>,
+   refused_files: Option<handlers::refused_files_handler::Guest>,
    gif:           Option<handlers::gif_handler::Guest>,
    voice:         Option<handlers::voice_join_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
@@ -335,6 +338,7 @@ impl Exports {
          suggestions:   optional!(suggestions_handler),
          invocations:   optional!(invocations_handler),
          option_hints:  optional!(option_suggestions_handler),
+         refused_files: optional!(refused_files_handler),
          gif:           optional!(gif_handler),
          voice:         optional!(voice_join_handler),
          account:       optional!(account_handler),

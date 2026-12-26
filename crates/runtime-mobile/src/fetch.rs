@@ -3,12 +3,15 @@
 
 use std::{
    ffi::CString,
+   io::Read,
    ptr,
 };
 
 use jni_sys::{
    JNIEnv,
+   jbyte,
    jclass,
+   jint,
    jobject,
    jvalue,
 };
@@ -47,10 +50,23 @@ const CHUNK: i32 = 64 << 10;
 /// Runs on a worker thread. The local frame frees every reference this
 /// creates, since the thread never returns to Java to free them.
 pub fn send(request: &Request) -> Result<Response, FetchError> {
-   on_thread_stack(|| send_here(request)).unwrap_or(Err(JniError::NoVm.into()))
+   on_thread_stack(|| send_here(request, None)).unwrap_or(Err(JniError::NoVm.into()))
 }
 
-fn send_here(request: &Request) -> Result<Response, FetchError> {
+/// [`send`] with `len` bytes read from `body` while they go out, in place of
+/// `request.body`.
+pub fn upload(
+   request: &Request,
+   body: &mut (dyn Read + Send),
+   len: u64,
+) -> Result<Response, FetchError> {
+   on_thread_stack(|| send_here(request, Some((body, len)))).unwrap_or(Err(JniError::NoVm.into()))
+}
+
+/// What goes out in place of a request's own body, and its length.
+type Upload<'body> = Option<(&'body mut (dyn Read + Send), u64)>;
+
+fn send_here(request: &Request, upload: Upload<'_>) -> Result<Response, FetchError> {
    let env = env().ok_or(JniError::NoVm)?;
    // SAFETY: `env` belongs to this thread, and every call below passes
    // references made on it with the argument types its signature names.
@@ -58,7 +74,7 @@ fn send_here(request: &Request) -> Result<Response, FetchError> {
       if jni!(env, PushLocalFrame, 32) != 0 {
          return Err(java_error(env, &request.url));
       }
-      let result = exchange(env, request);
+      let result = exchange(env, request, upload);
       jni!(env, PopLocalFrame, ptr::null_mut());
       result
    }
@@ -67,11 +83,20 @@ fn send_here(request: &Request) -> Result<Response, FetchError> {
 /// # Safety
 ///
 /// `env` is the current thread's `JNIEnv` inside a local frame.
-unsafe fn exchange(env: *mut JNIEnv, request: &Request) -> Result<Response, FetchError> {
+unsafe fn exchange(
+   env: *mut JNIEnv,
+   request: &Request,
+   upload: Upload<'_>,
+) -> Result<Response, FetchError> {
    let url = request.url.as_str();
    // SAFETY: forwarded from the caller.
    unsafe {
       let (connection, http_class) = connect(env, request)?;
+      if let Some((body, len)) = upload {
+         stream_body(env, connection, http_class, body, len, url)?;
+      } else if let Some(body) = &request.body {
+         send_body(env, connection, http_class, body, url)?;
+      }
       let code = method(env, http_class, c"getResponseCode", signature!(() -> int))?;
       let status = jni!(env, CallIntMethodA, connection, code, ptr::null());
       if jni!(env, ExceptionCheck) {
@@ -292,11 +317,112 @@ unsafe fn connect(env: *mut JNIEnv, request: &Request) -> Result<(jobject, jclas
          return Err(java_error(env, url));
       }
 
-      if let Some(body) = &request.body {
-         send_body(env, connection, http_class, body, url)?;
-      }
       Ok((connection, http_class))
    }
+}
+
+/// Writes `len` bytes of `body` to the connection as they are read, so neither
+/// side holds it whole.
+///
+/// # Safety
+///
+/// As [`send_body`].
+unsafe fn stream_body(
+   env: *mut JNIEnv,
+   connection: jobject,
+   http_class: jclass,
+   body: &mut (dyn Read + Send),
+   len: u64,
+   url: &str,
+) -> Result<(), FetchError> {
+   let too_large = || {
+      FetchError::TooLarge {
+         url: url.to_owned(),
+      }
+   };
+   let total = i64::try_from(len).map_err(|_| too_large())?;
+   // SAFETY: forwarded from the caller. Each region written covers bytes of
+   // `chunk` and of the array, which are as long.
+   unsafe {
+      let set_output = method(
+         env,
+         http_class,
+         c"setDoOutput",
+         signature!((boolean) -> void),
+      )?;
+      jni!(
+         env,
+         CallVoidMethodA,
+         connection,
+         set_output,
+         [jvalue { z: true }].as_ptr()
+      );
+      // Without a length Java keeps the whole body until it is all there.
+      let set_length = method(
+         env,
+         http_class,
+         c"setFixedLengthStreamingMode",
+         signature!((long) -> void),
+      )?;
+      jni!(
+         env,
+         CallVoidMethodA,
+         connection,
+         set_length,
+         [jvalue { j: total }].as_ptr()
+      );
+      let output = method(
+         env,
+         http_class,
+         c"getOutputStream",
+         signature!(() -> OUTPUT_STREAM),
+      )?;
+      let stream = jni!(env, CallObjectMethodA, connection, output, ptr::null());
+      if stream.is_null() {
+         return Err(java_error(env, url));
+      }
+      let stream_class = jni!(env, GetObjectClass, stream);
+      let write = method(
+         env,
+         stream_class,
+         c"write",
+         signature!(([byte], int, int) -> void),
+      )?;
+      let close = method(env, stream_class, c"close", signature!(() -> void))?;
+
+      let mut chunk = vec![0; CHUNK as usize];
+      let (array, _) = new_bytes(env, &chunk).ok_or_else(too_large)?;
+      loop {
+         let read = body.read(&mut chunk).map_err(|err| {
+            FetchError::Platform {
+               url:     url.to_owned(),
+               message: format!("reading the body: {err}"),
+            }
+         })?;
+         if read == 0 {
+            break;
+         }
+         let read = jint::try_from(read).map_err(|_| too_large())?;
+         jni!(
+            env,
+            SetByteArrayRegion,
+            array,
+            0,
+            read,
+            chunk.as_ptr().cast::<jbyte>()
+         );
+         let args = [jvalue { l: array }, jvalue { i: 0 }, jvalue { i: read }];
+         jni!(env, CallVoidMethodA, stream, write, args.as_ptr());
+         if jni!(env, ExceptionCheck) {
+            return Err(java_error(env, url));
+         }
+      }
+      jni!(env, CallVoidMethodA, stream, close, ptr::null());
+      if jni!(env, ExceptionCheck) {
+         return Err(java_error(env, url));
+      }
+   }
+   Ok(())
 }
 
 /// Writes `body` to the connection's output stream.
