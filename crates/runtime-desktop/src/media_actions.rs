@@ -260,33 +260,16 @@ fn step(
 /// # Safety
 ///
 /// `out` is the selector's initialized return slot, on the UI thread.
-pub unsafe fn decorate(out: *mut u8, media: Media, shown: bool) {
+pub unsafe fn decorate(out: *mut u8, media: Media, shown: bool, filename: Option<&str>) {
    // SAFETY: `None` is a zero first word, else `out` holds the element.
-   if !active() || unsafe { out.cast::<u64>().read_unaligned() } == 0 {
+   if (!active() && filename.is_none()) || unsafe { out.cast::<u64>().read_unaligned() } == 0 {
       return;
    }
-   let Some((fade, slide)) = follow(media, shown) else {
+   // Filename-only hovers need no animation state or button hitboxes.
+   let animation = active().then(|| follow(media, shown)).flatten();
+   if animation.is_none() && filename.is_none() {
       return;
-   };
-   let buttons = BUTTONS.read().unwrap_or_else(PoisonError::into_inner);
-   let Some(mut row) = gpui::h_row(zoom_px(GAP_PX), false) else {
-      return;
-   };
-   gpui::style_div(&mut row, |s| {
-      s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(
-         s.at.inset[0],
-         zoomed(SLIDE_PX.mul_add(slide - 1.0, TOP_PX)),
-      );
-      s.length(s.at.inset[3], zoomed(LEFT_PX));
-      s.float(s.at.opacity, fade);
-   });
-   for button in buttons.iter() {
-      if let Some(mut element) = element(button) {
-         gpui::push_any(&mut row, &mut element);
-      }
    }
-   drop(buttons);
    let Some(mut layer) = gpui::raw_div() else {
       return;
    };
@@ -302,11 +285,50 @@ pub unsafe fn decorate(out: *mut u8, media: Media, shown: bool) {
       unsafe { ptr::write_unaligned(out.cast::<RawAnyElement>(), star) };
       return;
    }
-   let layer = gpui::push_div(layer, row);
-   gpui::write_any(layer, out.cast());
-   if !DRAWN.swap(true, Ordering::Relaxed) {
-      log::info!("media buttons: first drawn beside a star");
+   if let Some((fade, slide)) = animation
+      && let Some(row) = button_row(fade, slide)
+   {
+      layer = gpui::push_div(layer, row);
+      if !DRAWN.swap(true, Ordering::Relaxed) {
+         log::info!("media buttons: first drawn beside a star");
+      }
    }
+   if let Some(name) = filename
+      && let Some(mut label) =
+         gpui::text_line(name, gpui::argb_to_hsla(0xFFFF_FFFF), zoom_px(12.0), None)
+   {
+      gpui::style_div(&mut label, |s| {
+         s.set(s.at.position, POSITION_ABSOLUTE);
+         s.length(s.at.inset[2], zoomed(6.0));
+         s.length(s.at.inset[3], zoomed(6.0));
+         s.pad_xy(zoom_px(6.0), zoom_px(3.0));
+         s.lengths(&s.at.corner_radii, zoomed(4.0));
+         s.solid_background(gpui::argb_to_hsla(0xCC00_0000));
+      });
+      layer = gpui::push_div(layer, label);
+   }
+   gpui::write_any(layer, out.cast());
+}
+
+fn button_row(fade: f32, slide: f32) -> Option<gpui::RawDiv> {
+   let buttons = BUTTONS.read().unwrap_or_else(PoisonError::into_inner);
+   let mut row = gpui::h_row(zoom_px(GAP_PX), false)?;
+   gpui::style_div(&mut row, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(
+         s.at.inset[0],
+         zoomed(SLIDE_PX.mul_add(slide - 1.0, TOP_PX)),
+      );
+      s.length(s.at.inset[3], zoomed(LEFT_PX));
+      s.float(s.at.opacity, fade);
+   });
+   for button in buttons.iter() {
+      if let Some(mut element) = element(button) {
+         gpui::push_any(&mut row, &mut element);
+      }
+   }
+   drop(buttons);
+   Some(row)
 }
 
 /// The encoded length of `px` as the star scales its own, which leaves out the

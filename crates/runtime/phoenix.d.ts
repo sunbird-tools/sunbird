@@ -2100,6 +2100,10 @@ declare namespace Phoenix {
     /// avatars opened from then on. Desktop only, absent on runtimes from before it, and a no-op
     /// where the viewer could not be hooked.
     unlockAvatarViewer?(): Remover;
+    /// Shows the image or GIF filename on hover in chat, using the favorite star layer.
+    /// This also enables the star on still images. Long names are shortened and spoiler
+    /// names omitted. Available on desktop x86-64 builds with media and text support.
+    showImageFilenames?(): Remover;
     /// Unlocks Go Live's Nitro and boost tiers (HD, 1080p, 1440p, Source, 60 FPS) until the
     /// returned function runs. A no-op on mobile and where the checks could not be hooked.
     unlockStreamQuality?(): Remover;

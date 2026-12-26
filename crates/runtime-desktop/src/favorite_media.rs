@@ -134,6 +134,8 @@ static FINISH: OnceLock<FinishFn> = OnceLock::new();
 static COVER: OnceLock<CoverFn> = OnceLock::new();
 static FOUND: OnceLock<FavoriteMedia> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static VIDEO_STARS: AtomicBool = AtomicBool::new(false);
+static FILENAMES: AtomicBool = AtomicBool::new(false);
 /// Set once a star layer fails past the support checks, so the leaked Div and
 /// star happen once.
 static BROKEN: AtomicBool = AtomicBool::new(false);
@@ -353,8 +355,47 @@ pub fn ready() -> bool {
       && gpui::allocator().is_some()
 }
 
-pub fn enable(on: bool) {
-   ENABLED.store(on, Ordering::Release);
+pub fn filenames_ready() -> bool {
+   ready() && gpui::supports_accessories()
+}
+
+/// A still image needs the animated component to get the hover layer. Only
+/// Favorite Media needs the extra layers for video players and their posters.
+pub fn enable(stars: bool, filenames: bool) {
+   VIDEO_STARS.store(stars, Ordering::Release);
+   FILENAMES.store(filenames, Ordering::Release);
+   ENABLED.store(stars || filenames, Ordering::Release);
+}
+
+/// Only the last path segment belongs on screen. Split before decoding so a
+/// literal '+' remains a plus and signed query parameters never become text.
+fn image_filename(url: &[u8]) -> Option<String> {
+   let path = std::str::from_utf8(url).ok()?.split(['?', '#']).next()?;
+   let (_, path) = path.split_once("://")?.1.split_once('/')?;
+   let last = path.rsplit('/').next()?;
+   if last.len() > 3072 {
+      return None;
+   }
+   let name = String::from_utf8(crate::icon_packs::percent_decode(last)).ok()?;
+   let (stem, ext) = name.rsplit_once('.')?;
+   if stem.trim().is_empty()
+      || name.starts_with("SPOILER_")
+      || name.chars().any(|ch| {
+         ch.is_control()
+            || matches!(ch, '/' | '?' | '#' | '\\' | '\u{061c}')
+            || matches!(ch, '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+      })
+      || !(still_image(name.as_bytes())
+         || ["gif", "avif", "apng"].iter().any(|image| ext.eq_ignore_ascii_case(image)))
+   {
+      return None;
+   }
+   let mut chars = stem.chars();
+   let prefix: String = chars.by_ref().take(24).collect();
+   if chars.next().is_some() {
+      return Some(format!("{prefix}….{ext}"));
+   }
+   Some(name)
 }
 
 /// A `GifFavorite`'s values: the URL Discord keys it by, its source, size
@@ -583,8 +624,19 @@ extern "C" fn accessory(
       // `id` only counts the media of one message. The selector runs as the
       // row is laid out, after the attachment renderer has returned.
       let message = crate::accessories::last_rendered_message_id();
+      let name = if selected != 0
+         && enabled
+         && FILENAMES.load(Ordering::Acquire)
+         && let Some(found) = found
+         // SAFETY: the same live GifFavorite the selector just borrowed.
+         && let Some(meta) = unsafe { Favorite::read(favorite, &found.gif) }
+      {
+         image_filename(&meta.key).or_else(|| image_filename(&meta.src))
+      } else {
+         None
+      };
       // SAFETY: the selector initialized its return slot on the UI thread.
-      unsafe { crate::media_actions::decorate(out, (message, id), selected != 0) };
+      unsafe { crate::media_actions::decorate(out, (message, id), selected != 0, name.as_deref()) };
    }
    out
 }
@@ -906,7 +958,7 @@ extern "C" fn video_render(out: *mut u8, component: *mut u8, window: usize, app:
 
 extern "C" fn finish(out: *mut u8, root: *mut u8) -> *mut u8 {
    let (component, app) = RENDERING_VIDEO.get();
-   if ENABLED.load(Ordering::Acquire)
+   if VIDEO_STARS.load(Ordering::Acquire)
       && component != 0
       && let Some(found) = FOUND.get()
    {
@@ -1110,7 +1162,7 @@ impl Star {
 extern "C" fn cover(node: usize, a: usize, b: usize) -> usize {
    // SAFETY: forwards Discord's arguments unchanged.
    let node = unsafe { COVER.wait()(node, a, b) };
-   if !ENABLED.load(Ordering::Acquire) || !gpui::located() {
+   if !VIDEO_STARS.load(Ordering::Acquire) || !gpui::located() {
       return node;
    }
    let (Some(media), Some(found)) = (RENDERING_MEDIA.get(), FOUND.get()) else {
@@ -1170,7 +1222,7 @@ unsafe extern "C" fn call_star(
 ) -> *mut RawAnyElement {
    // SAFETY: the Rc holds the live Star until its drop.
    let star = unsafe { &*data.read() };
-   let element = if ENABLED.load(Ordering::Acquire)
+   let element = if VIDEO_STARS.load(Ordering::Acquire)
       && let Some(found) = FOUND.get()
       && let Some(poster) = &found.poster
    {
@@ -1200,7 +1252,47 @@ unsafe extern "C" fn call_star(
 mod tests {
    use phoenix_sigs::locate::favorite_media::GifLayout;
 
-   use super::{Cell, Favorite, RcDrop, release_target, still_image};
+   use super::{
+      Cell,
+      Favorite,
+      RcDrop,
+      image_filename,
+      release_target,
+      still_image,
+   };
+
+   #[test]
+   fn image_filename_uses_only_the_decoded_basename() {
+      let url = b"https://cdn.discordapp.com/attachments/1/2/%E2%98%83%20day+night.GIF?size=1#x";
+      assert_eq!(image_filename(url).as_deref(), Some("☃ day+night.GIF"));
+      let long = "花".repeat(32);
+      let url = format!("https://example.org/{long}.webp");
+      assert_eq!(
+         image_filename(url.as_bytes()),
+         Some(format!("{}….webp", "花".repeat(24)))
+      );
+   }
+
+   #[test]
+   fn image_filename_rejects_spoilers_and_non_image_paths() {
+      for path in [
+         "SPOILER_private.png",
+         "%53POILER_pic.png",
+         "bad%2Fname.png",
+         "fake.png%3Fbad.mp4",
+         "bad%5Cname.png",
+         "bad%0Aname.jpg",
+         "%FF.jpg",
+         "spoof%E2%80%AE.png",
+         "video.mp4?name=fake.gif",
+         "no-ext",
+         ".jpg",
+         "foo/",
+      ] {
+         let url = format!("https://example.org/{path}");
+         assert_eq!(image_filename(url.as_bytes()), None, "{path}");
+      }
+   }
 
    #[test]
    fn only_the_last_poster_releases_the_shared_context() {

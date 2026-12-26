@@ -3801,6 +3801,17 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       )?,
    )?;
 
+   #[cfg(x86_desktop)]
+   if crate::favorite_media::filenames_ready() {
+      let owner = plugin.to_owned();
+      ui.set(
+         "showImageFilenames",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            hold_handle(&ctx, &owner, Hold::ImageFilenames)
+         })?,
+      )?;
+   }
+
    for (name, hold) in [
       ("unlockAvatarViewer", Hold::AvatarViewer),
       ("unlockStreamQuality", Hold::StreamQuality),

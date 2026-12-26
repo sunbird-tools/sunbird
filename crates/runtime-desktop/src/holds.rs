@@ -52,6 +52,7 @@ pub enum Hold {
    CallIdleOff(Timer),
    AvatarViewer,
    FavoriteMedia,
+   ImageFilenames,
    StreamQuality,
    CollapsedChannels,
    FolderColumn,
@@ -98,6 +99,7 @@ impl Hold {
          Self::CallIdleOff(_) => "call idle timers",
          Self::AvatarViewer => "avatar viewer",
          Self::FavoriteMedia => "favorite media",
+         Self::ImageFilenames => "image filenames",
          Self::StreamQuality => "stream quality",
          Self::CollapsedChannels => "channel sidebar",
          Self::FolderColumn => "server folder column",
@@ -237,8 +239,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::AvatarViewer => avatar_viewer::ready(),
       #[cfg(x86_desktop)]
       Hold::FavoriteMedia => crate::favorite_media::ready(),
+      #[cfg(x86_desktop)]
+      Hold::ImageFilenames => crate::favorite_media::filenames_ready(),
       #[cfg(not(x86_desktop))]
-      Hold::FavoriteMedia => false,
+      Hold::FavoriteMedia | Hold::ImageFilenames => false,
       Hold::StreamQuality => stream::ready(),
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
@@ -306,6 +310,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          Hold::QuickReactions(_) => reactions_gone = true,
          Hold::AvatarViewer
          | Hold::FavoriteMedia
+         | Hold::ImageFilenames
          | Hold::FolderColumn
          | Hold::HorizontalServers(_)
          | Hold::NoMessageFade
@@ -374,7 +379,10 @@ fn apply(held: &[Held]) {
       }
    }));
    #[cfg(x86_desktop)]
-   crate::favorite_media::enable(held.iter().any(|entry| entry.hold == Hold::FavoriteMedia));
+   crate::favorite_media::enable(
+      held.iter().any(|entry| entry.hold == Hold::FavoriteMedia),
+      held.iter().any(|entry| entry.hold == Hold::ImageFilenames),
+   );
    #[cfg(target_os = "linux")]
    crate::titlebar::enable(held.iter().any(|entry| entry.hold == Hold::NativeTitlebar));
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
