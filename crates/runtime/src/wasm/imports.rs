@@ -914,7 +914,9 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
             .into_iter()
             .map(|json| {
                let id = guest.queueable(&event, &json)?;
-               Ok(crate::gateway::apply(id, json))
+               let queued = crate::gateway::apply(id, json);
+               lock(&guest.plugin.applying).push(queued.0);
+               Ok(queued)
             })
             .collect::<Vec<_>>()
       });
@@ -942,6 +944,9 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
                },
                None => applied.await.ok(),
             };
+            accessor.with(|mut access| {
+               lock(&access.get().plugin.applying).retain(|&other| other != entry);
+            });
             match applied {
                Some(Applied::Ran) => Ok(()),
                Some(Applied::Rejected) => Err(rewrite::ApplyError::Rejected),

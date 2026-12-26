@@ -187,6 +187,8 @@ thread_local! {
    static FULL_TOLD: Cell<bool> = const { Cell::new(false) };
    /// A settings change supersedes work started under the old settings.
    static CLEANSES: Cell<u64> = const { Cell::new(0) };
+   /// Set once the plugin is being turned off, after which nothing is hidden.
+   static STOPPED: Cell<bool> = const { Cell::new(false) };
    /// How many [`cleanse`]s run, so messages Discord sends meanwhile are noted.
    static CLEANSING: Cell<u32> = const { Cell::new(0) };
    /// Live deliveries and successful Hides supersede even a cache lookup
@@ -560,25 +562,30 @@ type Media = Vec<(&'static str, String)>;
 #[derive(Default)]
 struct Saved {
    order: VecDeque<u64>,
-   by_id: HashMap<u64, Media>,
+   by_id: HashMap<u64, Kept>,
+}
+
+struct Kept {
+   channel: u64,
+   media:   Media,
 }
 
 impl Saved {
    /// Keeps `media` for `id`, over what was kept under the same keys.
-   fn keep(&mut self, id: u64, media: Media) {
+   fn keep(&mut self, id: u64, channel: u64, media: Media) {
       if media.is_empty() {
          return;
       }
       if let Some(kept) = self.by_id.get_mut(&id) {
          for (key, text) in media {
-            match kept.iter_mut().find(|(known, _)| *known == key) {
+            match kept.media.iter_mut().find(|(known, _)| *known == key) {
                Some(slot) => slot.1 = text,
-               None => kept.push((key, text)),
+               None => kept.media.push((key, text)),
             }
          }
          return;
       }
-      self.by_id.insert(id, media);
+      self.by_id.insert(id, Kept { channel, media });
       self.order.push_back(id);
       while self.order.len() > MAX_SAVED {
          if let Some(old) = self.order.pop_front() {
@@ -592,20 +599,23 @@ impl Saved {
       let Some(kept) = self.by_id.get_mut(&id) else {
          return;
       };
-      kept.retain(|(key, _)| !keys.contains(key));
-      if kept.is_empty() {
+      kept.media.retain(|(key, _)| !keys.contains(key));
+      if kept.media.is_empty() {
          self.take(id);
       }
    }
 
    fn get(&self, id: u64) -> Media {
-      self.by_id.get(&id).cloned().unwrap_or_default()
+      self
+         .by_id
+         .get(&id)
+         .map(|kept| kept.media.clone())
+         .unwrap_or_default()
    }
 
-   fn take(&mut self, id: u64) -> Option<Media> {
-      let media = self.by_id.remove(&id)?;
+   fn take(&mut self, id: u64) {
+      self.by_id.remove(&id);
       self.order.retain(|other| *other != id);
-      Some(media)
    }
 }
 
@@ -775,6 +785,9 @@ fn touched(id: u64) {
 /// Hides the media of a message as Discord sends it, as asked or as the
 /// settings say. True when what is known of it changed and wants saving.
 fn conceal(message: &Message, options: &Options) -> bool {
+   if STOPPED.get() {
+      return false;
+   }
    let Some(id) = message.id() else {
       return false;
    };
@@ -824,7 +837,7 @@ fn conceal(message: &Message, options: &Options) -> bool {
    }
    SAVED.with_borrow_mut(|saved| {
       saved.drop_keys(id, &stale);
-      saved.keep(id, kept);
+      saved.keep(id, message.channel().unwrap_or_default(), kept);
    });
    let changed = RECORDS.with_borrow_mut(|records| {
       records.update(id, |record| {
@@ -841,6 +854,7 @@ fn conceal(message: &Message, options: &Options) -> bool {
 /// A manual Hide or a cached message awaiting the same acknowledgement.
 struct Staged {
    operation: Operation,
+   channel:   u64,
    kept:      Media,
    here:      Kinds,
    forwarded: Kinds,
@@ -854,6 +868,7 @@ impl Staged {
       if here | forwarded == 0 {
          return None;
       }
+      let channel = json.get("channel_id").and_then(|value| value.unsigned());
       let operation = Operation::begin(id, Choice::Hide)?;
       // Once a snapshot lost any media, only Discord has an intact copy.
       let new_forward = if record.forwarded != 0 { 0 } else { forwarded };
@@ -863,6 +878,7 @@ impl Staged {
       }
       Some(Self {
          operation,
+         channel: channel.unwrap_or_default(),
          kept,
          here,
          forwarded,
@@ -876,7 +892,7 @@ impl Staged {
       let updated = BUSY.with_borrow(|busy| busy.get(&id).map(|p| p.updated).unwrap_or_default());
       let newer = keys(updated.here, updated.forwarded);
       self.kept.retain(|(key, _)| !newer.contains(key));
-      SAVED.with_borrow_mut(|saved| saved.keep(id, self.kept));
+      SAVED.with_borrow_mut(|saved| saved.keep(id, self.channel, self.kept));
       RECORDS.with_borrow_mut(|records| {
          records.update(id, |record| {
             if manual {
@@ -988,7 +1004,7 @@ async fn cleanse(after_flush: bool) {
 async fn stage_all(options: &Options, hidden: Kinds) -> Result<(), String> {
    let generation = CLEANSES.get();
    let user = current_user();
-   let superseded = || CLEANSES.get() != generation || current_user() != user;
+   let superseded = || STOPPED.get() || CLEANSES.get() != generation || current_user() != user;
    let keys = cached(hidden).await?;
    for chunk in keys.chunks(CLEANSE_BATCH) {
       if superseded() {
@@ -1040,7 +1056,7 @@ async fn stage_all(options: &Options, hidden: Kinds) -> Result<(), String> {
 
 /// Only remember a Hide once Phoenix has accepted it.
 async fn hide_all(mut batch: Vec<Staged>, manual: bool) {
-   if batch.is_empty() {
+   if batch.is_empty() || STOPPED.get() {
       return;
    }
    let mut answers = give(
@@ -1072,7 +1088,9 @@ async fn hide_all(mut batch: Vec<Staged>, manual: bool) {
          invalidate(Some(id));
       }
    }
-   if let Some((id, why)) = last {
+   if let Some((id, why)) = last
+      && !STOPPED.get()
+   {
       let what = if manual {
          id.to_string()
       } else {
@@ -1225,6 +1243,54 @@ async fn show(message: &Message, id: u64, missing: Missing, record: Record) -> R
       .unwrap_or_else(|| Err("Phoenix gave no answer".to_owned()))
 }
 
+/// Gives Phoenix the media kept here back, as updates of the media alone, so
+/// a message keeps what it says by then. Discord sent every message on screen
+/// in this run, so only the media [`MAX_SAVED`] left no room for stay off
+/// until Discord restarts.
+async fn give_back() {
+   let updates = SAVED.with_borrow(|saved| {
+      let update = |&id: &u64| {
+         let kept = saved.by_id.get(&id)?;
+         let media = kept
+            .media
+            .iter()
+            .map(|(key, text)| format!(r#","{key}":{text}"#))
+            .collect::<String>();
+         let channel = kept.channel;
+         let json = format!(r#"{{"id":"{id}","channel_id":"{channel}"{media}}}"#);
+         let back = |key| kept.media.iter().any(|(known, _)| *known == key);
+         Some((
+            id,
+            json,
+            Kind::matching(|kind| back(kind.key())),
+            back(SNAPSHOTS),
+         ))
+      };
+      saved
+         .order
+         .iter()
+         .rev()
+         .filter_map(update)
+         .collect::<Vec<_>>()
+   });
+   for group in updates.chunks(APPLY_GROUP) {
+      let answers = give(group.iter().map(|(_, json, ..)| json.clone()).collect()).await;
+      RECORDS.with_borrow_mut(|records| {
+         for ((id, _, here, forwarded), answer) in group.iter().zip(answers) {
+            if answer.is_ok() {
+               records.update(*id, |record| {
+                  record.taken &= !here;
+                  if *forwarded {
+                     record.forwarded = 0;
+                  }
+               });
+            }
+         }
+         records.save();
+      });
+   }
+}
+
 /// A snapshot also contains text and any kinds left visible. Keep those
 /// from Phoenix, just as for the message itself.
 fn restore_forwards(message: &Value, text: &str, missing: Kinds) -> Result<(), String> {
@@ -1372,7 +1438,7 @@ struct HideMedia;
    // from, as Discord sent it.
    grants: [gateway, rewrite, discord_write, http],
    description: "Hides attachments, link previews and stickers until you show them",
-   version: "1.0.6",
+   version: "1.0.7",
    min_sunbird: "2026.12.22.1140",
    author: "DarkPhilosophy",
 )]
@@ -1426,6 +1492,19 @@ impl Plugin for HideMedia {
          TOUCHED.with_borrow_mut(HashSet::clear);
          cleanse(false).await;
       }
+   }
+
+   async fn stopping() {
+      // Nothing is hidden from here on.
+      STOPPED.set(true);
+      HOOKS.take();
+      RESPONSES.take();
+      DECORATOR.take();
+      // A Hide Phoenix is running right now is given back too.
+      while BUSY.with_borrow(|busy| !busy.is_empty()) {
+         sleep(10).await;
+      }
+      give_back().await;
    }
 
    fn rewrite(_tag: u32, payload: &Payload) -> Verdict {

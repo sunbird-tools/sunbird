@@ -82,6 +82,9 @@ const TICK: Duration = Duration::from_millis(1);
 /// How long async guest code may run without letting every task wait on the
 /// host, instantiation included.
 const ASYNC_BUDGET: Duration = Duration::from_secs(5);
+/// How long a plugin's last call may take, as long as `rewrite.apply` may
+/// wait for Discord to take a payload.
+const STOPPING: Duration = Duration::from_mins(1);
 /// Callbacks queued for a plugin before more are dropped.
 const QUEUED: usize = 256;
 /// Callbacks a plugin may have running at once, waiting on the host.
@@ -142,6 +145,40 @@ impl Session {
       if let Some(platform) = crate::platform() {
          platform.cancel_shortcut_recording(&self.shared.name);
       }
+   }
+
+   /// Lets a plugin with a `stopping-handler` put things back, then closes.
+   /// What it queued before and Discord did not take yet is dropped.
+   pub(crate) fn finish(self: &Arc<Self>) {
+      let Some(host) = host() else {
+         return self.close();
+      };
+      let told = lock(&self.live)
+         .as_ref()
+         .is_some_and(|live| live.instance.stopping.is_some());
+      let Some(exec) = exec().filter(|_| told) else {
+         return host.left(self);
+      };
+      lock(&self.jobs).clear();
+      for entry in lock(&self.shared.applying).drain(..) {
+         crate::gateway::give_up(entry);
+      }
+      // On the executor between steps, since a step holds the store this drops.
+      let close = move |session: Arc<Self>, wait| {
+         exec.after(wait, Box::new(move || host.left(&session)));
+      };
+      close(Arc::clone(self), STOPPING);
+      let session = Arc::clone(self);
+      self.run(Box::new(move |accessor, instance| {
+         Box::pin(async move {
+            let ended = match instance.stopping.as_ref() {
+               Some(handler) => handler.call_stopping(accessor).await,
+               None => Ok(()),
+            };
+            close(session, Duration::ZERO);
+            ended
+         })
+      }));
    }
 
    /// Queues async work, run by the executor.

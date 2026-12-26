@@ -754,6 +754,66 @@ scenario!(
    }
 );
 
+scenario!(turning_off_gives_the_media_back, |app| {
+   app.receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   assert!(app.edited().is_none());
+
+   app.turn(false);
+
+   let shown = app.edited().expect("the media comes back");
+   // Only the media, so an edit since is not undone.
+   assert_eq!(shown.content(), "");
+   assert_eq!(shown.files(), ["photo.png"]);
+   assert_eq!(shown.titles(), [""]);
+   assert!(app.requests().is_empty());
+   let next = app
+      .receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   assert_eq!(next.files(), ["photo.png"]);
+
+   // The cache holds what the plugin gave back.
+   app.cache_message(&post());
+   app.turn(true);
+   let hidden = app.edited().expect("the media goes away again");
+   assert!(hidden.files().is_empty());
+});
+
+scenario!(turning_off_remembers_what_it_could_not_give_back, |app| {
+   app.receive(Event::MessageCreate, &post()).unwrap();
+   // The file is no longer kept, only that it was hidden.
+   app.restart();
+   app.gateway_json(
+      Event::MessageUpdate,
+      r#"{"id":"900","channel_id":"500","embeds":[{"url":"https://example.com/"}]}"#,
+   );
+
+   app.turn(false);
+
+   let shown = app.edited().expect("the preview comes back");
+   assert_eq!(shown.titles().len(), 1);
+   assert!(shown.files().is_empty());
+   app.turn(true);
+   assert!(
+      app.action_labeled("Show media")
+         .shown_on(&Message::new(900).embed())
+   );
+});
+
+scenario!(a_js_plugin_in_its_place_takes_over_at_once, |app| {
+   app.receive(Event::MessageCreate, &post()).unwrap();
+
+   phoenix_runtime::save_source("hide-media", "const other = true;".to_owned())
+      .expect("the JS plugin is saved");
+
+   app.elapse(Duration::from_secs(1));
+   assert!(app.edited().is_none());
+   let next = app
+      .receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   assert_eq!(next.files(), ["photo.png"]);
+});
+
 scenario!(turning_off_cancels_a_hide_before_delivery, |app| {
    app.setting("hideAutomatically").switch(false);
    let hide = app.action_labeled("Hide media");
