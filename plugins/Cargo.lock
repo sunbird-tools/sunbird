@@ -49,6 +49,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "better-youtube-embeds"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "bigger-stream-preview"
 version = "1.0.0"
 dependencies = [

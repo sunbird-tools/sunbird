@@ -116,7 +116,9 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::FolderColumn
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons
-         | Tweak::Folders(_) => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::Folders(_)
+         | Tweak::YoutubeEmbedAds
+         | Tweak::YoutubeEmbedUnblock => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -149,6 +151,11 @@ impl Tweak {
          },
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
          Self::MiddleClickAutoscroll | Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
+         Self::YoutubeEmbedAds | Self::YoutubeEmbedUnblock
+            if !matches!(os, "windows" | "linux") || arch != "x86_64" =>
+         {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoHaptics => Err(UiRefusal::NotOnThisPlatform),

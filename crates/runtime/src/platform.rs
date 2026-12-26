@@ -247,6 +247,12 @@ pub enum Tweak {
    /// Discord's own sounds play at this percentage of their volume.
    SoundVolume(u8),
    StreamCodecs(crate::codecs::Preferences),
+   /// `YouTube` embeds strip the ads from the player's responses. Reaches the
+   /// next embed that opens. x86-64 Windows and Linux only.
+   YoutubeEmbedAds,
+   /// A `YouTube` embed the video's owner keeps off other sites reopens on
+   /// `youtube-nocookie.com`. x86-64 Windows and Linux only.
+   YoutubeEmbedUnblock,
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
 }
@@ -357,6 +363,8 @@ impl FromStr for Tweak {
          "spotify-keep-activity-when-idle" => Self::SpotifyKeepActivityWhenIdle,
          "spotify-free-listen-along" => Self::SpotifyFreeListenAlong,
          "unlock-stream-quality" => Self::UnlockStreamQuality,
+         "youtube-embed-ads" => Self::YoutubeEmbedAds,
+         "youtube-embed-unblock" => Self::YoutubeEmbedUnblock,
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,

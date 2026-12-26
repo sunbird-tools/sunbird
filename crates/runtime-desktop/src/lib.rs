@@ -44,6 +44,8 @@ mod edge_scroll;
 mod elements;
 mod double_click;
 mod edits;
+#[cfg(x86_desktop)]
+mod embed_script;
 mod emoji;
 #[cfg(x86_desktop)]
 mod favorite_media;
@@ -599,6 +601,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("context_menu", || context_menu::install(&image, &ix));
    feature("gif_menu", || gif_menu::install(&image, &ix));
    feature("completions", || completions::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("embed_script", || embed_script::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("clients", || clients::install(&image, &ix));
    feature("user_settings", || user_settings::install(&ix));
@@ -1475,6 +1479,8 @@ impl Platform for Desktop {
          Tweak::IdleTimeout(minutes) => Hold::IdleTimeout(minutes),
          Tweak::NoHaptics => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::NoF1 => Hold::NoF1,
+         Tweak::YoutubeEmbedAds => Hold::YoutubeEmbedAds,
+         Tweak::YoutubeEmbedUnblock => Hold::YoutubeEmbedUnblock,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

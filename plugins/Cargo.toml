@@ -4,6 +4,7 @@ members  = [
   "always-super",
   "anonymise-file-names",
   "better-folders",
+  "better-youtube-embeds",
   "bigger-stream-preview",
   "block-keywords",
   "blur-nsfw",

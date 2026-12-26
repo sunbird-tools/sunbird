@@ -48,6 +48,8 @@ pub mod folder_icon;
 #[cfg(desktop_locators)]
 pub mod elements;
 #[cfg(desktop_locators)]
+pub mod embed_script;
+#[cfg(desktop_locators)]
 pub mod mouse_input;
 #[cfg(desktop_locators)]
 pub mod paint;
@@ -1026,6 +1028,19 @@ pub const LOCATORS: &[Locator] = &[
          on_role_colors_target(ix, || {
             role_colors::voter_name(ix).map(|found| format!("{found:x?}"))
          })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "embed script",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::MachO
+            || ix.isa == crate::index::Isa::Aarch64
+         {
+            return Ok("Windows and Linux x86-64 only".to_owned());
+         }
+         embed_script::embed_script(ix).map(|found| format!("{found:x?}"))
       },
    },
    #[cfg(desktop_locators)]
