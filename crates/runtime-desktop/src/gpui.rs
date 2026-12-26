@@ -1017,6 +1017,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
 fn open_add_repository() {
    crate::modal::open_prompt(crate::modal::Prompt {
       title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
+      submit:    "Add",
       on_submit: Arc::new(confirm_repository),
    });
 }

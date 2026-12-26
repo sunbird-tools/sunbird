@@ -2549,6 +2549,7 @@ fn profile_sections<'js>(
                   on_press: Arc::new(move || {
                      modal::open_prompt(Prompt {
                         title:     title.clone(),
+                        submit:    "Send",
                         on_submit: Arc::new(move |text| invoke_page_button(btn_id, Some(text))),
                      });
                   }),

@@ -470,6 +470,8 @@ pub struct SettingField {
 #[derive(Clone)]
 pub struct Prompt {
    pub title:     String,
+   /// The label of the button that submits it.
+   pub submit:    &'static str,
    pub on_submit: Arc<dyn Fn(String) + Send + Sync>,
 }
 
@@ -1168,6 +1170,7 @@ fn wrap_scale_fade(
 /// render when `window` and `app` are live.
 struct FieldEntities {
    url:    Option<RawEntity>,
+   prompt: Option<RawEntity>,
    secret: Option<RawEntity>,
    code:   Option<RawEntity>,
    search: Option<RawEntity>,
@@ -1178,6 +1181,7 @@ impl FieldEntities {
       match which {
          FieldSlot::Secret => &mut self.secret,
          FieldSlot::Url => &mut self.url,
+         FieldSlot::Prompt => &mut self.prompt,
          FieldSlot::Code => &mut self.code,
          FieldSlot::Search => &mut self.search,
       }
@@ -1187,6 +1191,7 @@ impl FieldEntities {
 static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
    Mutex::new(FieldEntities {
       url:    None,
+      prompt: None,
       secret: None,
       code:   None,
       search: None,
@@ -1797,6 +1802,7 @@ pub fn prime_page(spec: &PageModalSpec, app: *mut c_void, window: *mut c_void) {
 enum FieldSlot {
    Secret,
    Url,
+   Prompt,
    Code,
    Search,
 }
@@ -2631,7 +2637,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
          match target {
             FieldTarget::Install => {},
             FieldTarget::Prompt(prompt) => {
-               let Some(raw) = read_field(app, FieldSlot::Url) else {
+               let Some(raw) = read_field(app, FieldSlot::Prompt) else {
                   set_install_status(FieldStatus::Failed(
                      "Could not read the text field".to_owned(),
                   ));
@@ -3782,6 +3788,35 @@ pub unsafe fn editor_text(app: *mut c_void, entity: *const u8) -> Option<String>
    // of its field, and the caller that `app` maps that id to an unleased
    // `RichTextState`.
    Some(unsafe { field_text(tf, field.as_ptr().cast(), app) })
+}
+
+/// Whether the one-line dialog's field still has to get the focus. Where no
+/// caret observer is located, on arm64 Linux and Windows, it waits for a click.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+static FOCUS_FIELD: AtomicBool = AtomicBool::new(false);
+
+/// Focuses the editor of the field `entity`, so typing goes to it at once.
+/// False until GPUI has laid that editor out.
+///
+/// # Safety
+///
+/// As [`read_field_text`], with the live `window` being drawn.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+unsafe fn focus_field(app: *mut c_void, window: *mut c_void, entity: &RawEntity) -> bool {
+   let Some(at) = FIELD_SYM.get().and_then(|tf| tf.layout.editor_id) else {
+      return false;
+   };
+   // SAFETY: the caller's.
+   let field = unsafe { field_ptr(app, entity) };
+   if field.is_null() || field as usize == 1 {
+      return false;
+   }
+   // SAFETY: a live `FieldState`, whose editor's id the locator found at `at`,
+   // and the caller's window.
+   unsafe {
+      let editor = field.cast::<u8>().add(at).cast::<u64>().read_unaligned();
+      crate::ctrl_enter::focus(window.cast(), editor)
+   }
 }
 
 unsafe fn read_field_text(app: *mut c_void, entity: &RawEntity) -> Option<String> {
@@ -6757,7 +6792,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             window,
             app,
             interactive,
-         );
+         )
+         .and_then(|body| panes::fit_short_window(msym, body, page, window, app));
          let buttons = spec.sections.iter().filter_map(|section| {
             match section {
                ModalSection::Footer(buttons) => Some(buttons),
@@ -6967,18 +7003,27 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          let mut body = gpui::v_stack(10.0);
          if let Some(ref mut b) = body {
             gpui::style_div(b, |s| s.length(s.at.size[0], W_FULL));
-            let placeholder = match &inst.target {
-               FieldTarget::Install => "https://example.com/plugin.js",
-               FieldTarget::Prompt(_) => "",
+            let (slot, placeholder) = match &inst.target {
+               FieldTarget::Install => (FieldSlot::Url, "https://example.com/plugin.js"),
+               FieldTarget::Prompt(_) => (FieldSlot::Prompt, ""),
             };
             if let Some(tf) = FIELD_SYM.get()
-               && let Some(ent) =
-                  unsafe { ensure_field_entity(app, window, FieldSlot::Url, placeholder) }
+               && let Some(ent) = unsafe { ensure_field_entity(app, window, slot, placeholder) }
             {
                if let Some(init) = &inst.pending_init {
                   // SAFETY: the render's live `app` and `window`, and `ent` is
                   // the one-line field, which nothing leases here.
                   unsafe { set_field_text(app, window, &ent, init) };
+                  #[cfg(any(x86_desktop, target_os = "macos"))]
+                  FOCUS_FIELD.store(true, Ordering::Release);
+               }
+               #[cfg(any(x86_desktop, target_os = "macos"))]
+               // SAFETY: as above.
+               if interactive
+                  && FOCUS_FIELD.load(Ordering::Acquire)
+                  && unsafe { focus_field(app, window, &ent) }
+               {
+                  FOCUS_FIELD.store(false, Ordering::Release);
                }
                // SAFETY: `ent` is the live URL field's entity.
                let mut ti_any = unsafe { field_element(tf, ent, None, placeholder) };
@@ -7008,9 +7053,9 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             ModalAction::Close,
          ));
          if !matches!(inst.status, FieldStatus::Working(_)) {
-            let submit = match inst.target {
+            let submit = match &inst.target {
                FieldTarget::Install => "Install Plugin",
-               FieldTarget::Prompt(_) => "Send",
+               FieldTarget::Prompt(prompt) => prompt.submit,
             };
             footer.extend(footer_button(
                "sunbird-url-install",
