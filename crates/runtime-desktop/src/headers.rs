@@ -7,8 +7,9 @@
 //! which adds the decorations' icons as Discord's node SVG leaves right after,
 //! and their text as nodes of its own ([`header::node_text`]).
 //!
-//! The header only knows the message id, so a worker looks its author up in
-//! Phoenix's message store once per message.
+//! The header only knows the message id. Its enclosing row supplies the
+//! author and server before the header draws. A worker can look up a missing
+//! author for decorations that don't need the server.
 //!
 //! A message tint also colors the name: the name producer takes the role color
 //! as an argument ([`header::name_color`]), which a detour swaps for the tint.
@@ -27,7 +28,13 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
-use phoenix_runtime::Decoration;
+use phoenix_runtime::{
+   Decoration,
+   wasm::{
+      decorations,
+      entities::snowflake,
+   },
+};
 use phoenix_sigs::locate::{
    Frame,
    header,
@@ -44,6 +51,8 @@ use crate::{
    gpui::{
       NodeStyleFn,
       Style,
+      gpui_px,
+      zoomed,
    },
    members::{
       HEADERS,
@@ -256,6 +265,12 @@ fn keep(text: &str, cap: usize) -> Option<&'static str> {
 }
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
+static AUTHOR_TEXT: OnceLock<()> = OnceLock::new();
+
+/// A header can accept text only with both a name hook and a text builder.
+pub fn has_author_text() -> bool {
+   AUTHOR_TEXT.get().is_some()
+}
 
 /// The name style's scale, which Discord gives its chrome too: px times the
 /// zoom, without the chat font size the rem size also carries.
@@ -289,6 +304,9 @@ static ZOOM: OnceLock<(ReadFn, usize)> = OnceLock::new();
 /// Takes Discord's zoom for [`zoom_px`], where it is found.
 #[cfg(x86_desktop)]
 pub fn locate_zoom(ix: &crate::located::LazyIndex<'_>) {
+   if ZOOM.get().is_some() {
+      return;
+   }
    match crate::located::ZOOM.get(ix) {
       Ok(zoom) => {
          // SAFETY: the locator found this reader in Discord's own scale.
@@ -423,6 +441,7 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
       name_detour::<2> as *const () as usize,
    ];
    let child_node = symbols.nodes.child_node as usize;
+   let has_text = symbols.nodes.text.is_some();
    if SYMBOLS.set(symbols).is_err() {
       return;
    }
@@ -434,6 +453,9 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
       // stored above.
       match unsafe { image.hook_call(site, &frame, detour) } {
          Ok(target) if target == child_node => {
+            if has_text {
+               let _ = AUTHOR_TEXT.set(());
+            }
             log::info!("desktop headers: hooked the header name @ {site:#x}");
          },
          Ok(target) => log::warn!("desktop headers: {site:#x} called {target:#x}"),
@@ -594,6 +616,10 @@ fn text_fns(ix: &crate::located::LazyIndex<'_>) -> Option<TextFns> {
       .ok();
    #[cfg(not(x86_desktop))]
    let style = None::<header::NameStyle>;
+   #[cfg(x86_desktop)]
+   if style.is_some() {
+      locate_zoom(ix);
+   }
    let node = crate::located::NODE_STYLE
       .get(ix)
       .inspect_err(|err| log::warn!("desktop headers: {err}, long text keeps its width"))
@@ -621,53 +647,111 @@ fn text_fns(ix: &crate::located::LazyIndex<'_>) -> Option<TextFns> {
    }
 }
 
-/// Message id to author id, `0` while the lookup is pending or found nothing.
-static AUTHORS: LazyLock<RwLock<BoundedCache<u64>>> =
+/// Message id to author, `None` while the lookup is pending or found nothing.
+static AUTHORS: LazyLock<RwLock<BoundedCache<Option<Author>>>> =
    LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_AUTHORS)));
 static RESOLVER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
 const MAX_AUTHORS: usize = 8192;
 
-#[derive(serde::Deserialize)]
-struct Authored {
-   author: Author,
+#[derive(Clone, Copy)]
+enum Origin {
+   Guild(u64),
+   Channel(u64),
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct Author {
-   id: String,
+   id:     u64,
+   origin: Option<Origin>,
+}
+
+impl Author {
+   fn from_json(json: &str) -> Option<Self> {
+      #[derive(serde::Deserialize)]
+      struct Authored {
+         author:     User,
+         guild_id:   Option<serde_json::Value>,
+         channel_id: Option<serde_json::Value>,
+      }
+      #[derive(serde::Deserialize)]
+      struct User {
+         id: serde_json::Value,
+      }
+      let message = serde_json::from_str::<Authored>(json).ok()?;
+      let origin = match message.guild_id {
+         Some(id) => snowflake(&id).map(Origin::Guild),
+         None => {
+            message
+               .channel_id
+               .as_ref()
+               .and_then(snowflake)
+               .map(Origin::Channel)
+         },
+      };
+      Some(Self {
+         id: snowflake(&message.author.id).filter(|&id| id != 0)?,
+         origin,
+      })
+   }
+
+   // The channel can become known after the first draw. A DM never inherits
+   // the guild selected in another pane.
+   fn guild(self, by_channel: impl FnOnce(u64) -> Option<u64>) -> Option<u64> {
+      match self.origin? {
+         Origin::Guild(id) => Some(id),
+         Origin::Channel(id) => by_channel(id),
+      }
+      .filter(|&id| id != 0)
+   }
 }
 
 /// Learns the author of the row about to render `message_id` from its live
 /// JSON ([`crate::rows`]), so its header icons draw with it. A new message
 /// renders before Phoenix stores it, where [`author_of`] otherwise reads.
 pub fn rendered(message_id: u64, json: Option<&str>) {
-   if !HEADERS.active() || message_id < MIN_SNOWFLAKE {
+   let names = HEADERS.active();
+   if message_id < MIN_SNOWFLAKE
+      || !(names || phoenix_runtime::wasm_decorates(Decoration::MessageAuthor))
+   {
       return;
    }
-   let author = json
-      .and_then(|json| serde_json::from_str::<Authored>(json).ok())
-      .and_then(|authored| authored.author.id.parse::<u64>().ok());
-   let Some(author) = author else {
-      // The store lookup, when Discord's serializer was not found.
-      let _ = author_of(message_id);
+   let Some(author) = json.and_then(Author::from_json) else {
+      if let Ok(mut map) = AUTHORS.write() {
+         map.remove(message_id);
+      }
+      if names {
+         let _ = author_of(message_id);
+      }
       return;
    };
    if let Ok(mut map) = AUTHORS.write() {
-      map.insert(message_id, author);
+      map.insert(message_id, Some(author));
    }
-   let _ = HEADERS.lookup(author);
+   if names {
+      let _ = HEADERS.lookup(author.id);
+   }
 }
 
-/// The author of `message_id`, queueing the store lookup when unknown.
-fn author_of(message_id: u64) -> Option<u64> {
+/// Only unscoped name decorators can use the worker's author id alone.
+fn author_of(message_id: u64) -> Option<Author> {
    if let Some(&author) = AUTHORS.read().ok()?.get(message_id) {
-      return (author != 0).then_some(author);
+      return author;
+   }
+   // An already visible message can predate the first decorator.
+   if let Some(author) = crate::rows::json(message_id).and_then(|json| Author::from_json(&json)) {
+      if let Ok(mut map) = AUTHORS.write() {
+         map.insert(message_id, Some(author));
+      }
+      return Some(author);
+   }
+   if !HEADERS.active() {
+      return None;
    }
    let queue = AUTHORS.write().is_ok_and(|mut map| {
       if map.contains_key(message_id) {
          return false;
       }
-      map.insert(message_id, 0);
+      map.insert(message_id, None);
       true
    });
    if queue {
@@ -684,7 +768,7 @@ fn resolver() -> &'static mpsc::Sender<u64> {
          .spawn(move || {
             while let Ok(message_id) = rx.recv() {
                let Some(revision) = AUTHORS.read().ok().and_then(|map| {
-                  if map.get(message_id) == Some(&0) {
+                  if matches!(map.get(message_id), Some(None)) {
                      map.revision(message_id)
                   } else {
                      None
@@ -695,9 +779,14 @@ fn resolver() -> &'static mpsc::Sender<u64> {
                let Some(author) = crate::js::ui::cached_author(message_id) else {
                   continue;
                };
-               let stored = AUTHORS
-                  .write()
-                  .is_ok_and(|mut map| map.replace_at(message_id, revision, author).is_some());
+               let unscoped = Author {
+                  id:     author,
+                  origin: None,
+               };
+               let stored = AUTHORS.write().is_ok_and(|mut map| {
+                  map.replace_at(message_id, revision, Some(unscoped))
+                     .is_some()
+               });
                // Queues the decorations, or redraws with ones already known.
                if stored && HEADERS.lookup(author).is_some() {
                   redraw();
@@ -716,6 +805,7 @@ static WITH_HEADER: LazyLock<RwLock<BoundedCache<()>>> =
 /// Whether a wasm plugin draws on messages where their header takes it.
 fn wasm_in_headers() -> bool {
    phoenix_runtime::wasm_decorates(Decoration::MessageHeader)
+      || phoenix_runtime::wasm_decorates(Decoration::MessageAuthor)
       || phoenix_runtime::wasm_decorates(Decoration::MessageMark)
 }
 
@@ -739,9 +829,12 @@ fn drawn_for_message(message_id: u64) -> Vec<RenderedAccessory> {
    if message_id < MIN_SNOWFLAKE {
       return Vec::new();
    }
-   let mut drawn = if HEADERS.active() {
-      author_of(message_id)
-         .and_then(|author| HEADERS.lookup(author))
+   let names = HEADERS.active();
+   let scoped = phoenix_runtime::wasm_decorates(Decoration::MessageAuthor);
+   let author = (names || scoped).then(|| author_of(message_id)).flatten();
+   let mut drawn = if names {
+      author
+         .and_then(|author| HEADERS.lookup(author.id))
          .unwrap_or_default()
    } else {
       Vec::new()
@@ -752,7 +845,11 @@ fn drawn_for_message(message_id: u64) -> Vec<RenderedAccessory> {
       {
          seen.insert(message_id, ());
       }
-      drawn.extend(accessories::header_items(message_id));
+      let labels = author.filter(|_| scoped).and_then(|author| {
+         let guild = author.guild(decorations::guild_for_channel)?;
+         decorations::published(Decoration::MessageAuthor, guild, author.id, None)
+      });
+      drawn.extend(accessories::header_items(message_id, labels));
    }
    drawn
 }
@@ -821,25 +918,42 @@ fn append_icons(
    }
 }
 
-/// Adds `text` to `node` as a node of its own, in the name's typography and
-/// `color` or the header's. With `clip`, it is cut where the row runs out
-/// of space before the name gets any shorter.
+#[derive(Clone, Copy, Default)]
+struct TextStyle {
+   color: Option<u32>,
+   badge: Option<(u32, NameRow)>,
+   clip:  bool,
+   hit:   Option<[f32; 4]>,
+}
+
+/// A tag sizes its own line. Ordinary text inherits the name's typography.
 fn append_text(
    node: *mut c_void,
    child_node: ChildNodeFn,
    fns: &TextFns,
    text: &str,
-   color: Option<u32>,
-   clip: bool,
-   fill: Option<[f32; 4]>,
+   paint: TextStyle,
 ) -> *mut c_void {
    let text = SmolStr::new(text);
+   let badge = paint
+      .badge
+      .filter(|_| fns.node.is_some() && crate::gpui::layout().is_some());
+   // Without a background, keep the label legible on light themes too.
+   let color = if badge.is_some() {
+      paint.color
+   } else {
+      paint
+         .badge
+         .map(|(background, _)| background)
+         .or(paint.color)
+   };
    // SAFETY: runs on the render thread inside the header builder, where
    // Discord makes its own nodes; each call takes a live handle and returns
    // one, and `push_text` moves the 24 bytes of a `SmolStr` that owns nothing.
    unsafe {
       let mut piece = (fns.new)();
       if !piece.is_null()
+         && badge.is_none()
          && let Some(name) = &fns.style
       {
          piece = (name.typography)(piece, name.style);
@@ -852,13 +966,16 @@ fn append_text(
       {
          piece = (fns.color)(piece, accessories::argb_to_rgba(argb));
       }
-      if (clip || fill.is_some())
+      if (paint.clip || paint.hit.is_some() || badge.is_some())
          && !piece.is_null()
          && let Some(style) = fns.node.and_then(|node| Style::of_node(node, piece))
       {
-         if let Some(fill) = fill {
+         if let Some((background, row)) = badge {
+            style.name_badge(background, row);
+         } else if let Some(fill) = paint.hit {
             style.mark_icon(fill);
-         } else {
+         }
+         if paint.clip && paint.hit.is_none() {
             style.clip_name_suffix();
          }
       }
@@ -866,10 +983,25 @@ fn append_text(
          piece = (fns.push)(piece, &raw const text);
       }
       if piece.is_null() {
-         node
-      } else {
-         child_node(node, piece)
+         return node;
       }
+      // The hit marker is a transparent background. Keep it on the parent
+      // so it never replaces the tag's visible color.
+      if badge.is_some()
+         && let (Some(hit), Some(getter)) = (paint.hit, fns.node)
+      {
+         let holder = (fns.new)();
+         if !holder.is_null() {
+            if let Some(style) = Style::of_node(getter, holder) {
+               style.mark_icon(hit);
+            }
+            piece = child_node(holder, piece);
+            if piece.is_null() {
+               return node;
+            }
+         }
+      }
+      child_node(node, piece)
    }
 }
 
@@ -917,6 +1049,40 @@ pub enum NameRow {
    Message(u64),
    Member,
    Profile,
+}
+
+impl NameRow {
+   /// APP tags follow the chat font size in messages, but only window zoom
+   /// in the member list. Called on the UI thread while building the row.
+   pub fn badge_lengths(self) -> (u64, u64) {
+      self.scaled_badge_lengths(
+         || {
+            let name = SYMBOLS.get()?.nodes.text.as_ref()?.style.as_ref()?;
+            // SAFETY: the name's own scale, called from the same render.
+            Some(unsafe { name.scale.apply(1.0) })
+         },
+         || {
+            #[cfg(x86_desktop)]
+            if ZOOM.get().is_some() {
+               return Some(zoom_px(1.0));
+            }
+            None
+         },
+      )
+   }
+
+   fn scaled_badge_lengths(
+      self,
+      chat: impl FnOnce() -> Option<f32>,
+      window: impl FnOnce() -> Option<f32>,
+   ) -> (u64, u64) {
+      let (size, height, scale) = match self {
+         Self::Message(_) => (12.8, 15.0, chat()),
+         Self::Member | Self::Profile => (12.0, 16.0, window()),
+      };
+      let length = |px| scale.map_or_else(|| zoomed(px), |factor| gpui_px(px * factor));
+      (length(size), length(height))
+   }
 }
 
 /// Appends `drawn` to `node` as the member list's name builder hook does, its
@@ -975,12 +1141,13 @@ fn append_drawn(
       if item.icons.is_empty() && item.text.is_empty() {
          continue;
       }
+      let badge = item.badge.is_some() && item.icons.is_empty();
       if !spaced
          && let Some(fns) = &nodes.text
-         && (first || after_text)
-         && !item.icons.is_empty()
+         && (((first || after_text) && !item.icons.is_empty())
+            || (badge && (after_text || (message_header && after_icons))))
       {
-         node = append_text(node, nodes.child_node, fns, " ", None, false, None);
+         node = append_text(node, nodes.child_node, fns, " ", TextStyle::default());
          if node.is_null() {
             return node;
          }
@@ -989,22 +1156,19 @@ fn append_drawn(
       let fill = message.and_then(|id| crate::double_click::header_icon_fill(id, item.owner));
       node = match &nodes.text {
          Some(fns) if item.icons.is_empty() && !item.text.is_empty() => {
-            let text = if !spaced && (after_text || (message_header && after_icons)) {
+            let text = if !spaced && !badge && (after_text || (message_header && after_icons)) {
                format!(" {}", item.text)
             } else {
                item.text
             };
             after_text = true;
             after_icons = false;
-            append_text(
-               node,
-               nodes.child_node,
-               fns,
-               &text,
-               item.color,
-               !message_header,
-               fill,
-            )
+            append_text(node, nodes.child_node, fns, &text, TextStyle {
+               color: item.color,
+               badge: item.badge.map(|background| (background, row)),
+               clip:  !message_header,
+               hit:   fill,
+            })
          },
          _ => {
             after_text = false;
@@ -1020,7 +1184,7 @@ fn append_drawn(
       && (after_icons || after_text)
       && let Some(fns) = &nodes.text
    {
-      node = append_text(node, nodes.child_node, fns, " ", None, false, None);
+      node = append_text(node, nodes.child_node, fns, " ", TextStyle::default());
    }
    node
 }
@@ -1181,7 +1345,10 @@ pub mod arm64 {
             tints,
          }
       };
-      let _ = SYMBOLS.set(symbols);
+      let has_text = symbols.nodes.text.is_some();
+      if SYMBOLS.set(symbols).is_ok() && has_text {
+         let _ = super::AUTHOR_TEXT.set(());
+      }
       CHILD_NODE_ADDR.store(header.child_node, std::sync::atomic::Ordering::Release);
       log::info!(
          "desktop headers: hooked name @ {:#x} and child_node @ {:#x}",
@@ -1288,6 +1455,39 @@ pub mod arm64 {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn only_message_badges_follow_the_chat_font_scale() {
+      let chat = || Some(1.5);
+      let window = || Some(1.25);
+      assert_eq!(
+         NameRow::Message(1).scaled_badge_lengths(chat, window),
+         (gpui_px(19.2), gpui_px(22.5))
+      );
+      assert_eq!(
+         NameRow::Member.scaled_badge_lengths(chat, window),
+         (gpui_px(15.0), gpui_px(20.0))
+      );
+   }
+
+   #[test]
+   fn only_an_unscoped_message_uses_its_own_channel() {
+      let message = Author::from_json(r#"{"author":{"id":"57"},"channel_id":31}"#).unwrap();
+      assert_eq!(message.id, 57);
+      assert_eq!(message.guild(|_| None), None);
+      assert_eq!(message.guild(|id| (id == 31).then_some(9)), Some(9));
+      assert_eq!(message.guild(|_| Some(0)), None);
+      for (guild, expected) in [("7", Some(7)), ("0", None), ("bad", None)] {
+         let json = format!(r#"{{"author":{{"id":57}},"guild_id":"{guild}","channel_id":"31"}}"#);
+         let author = Author::from_json(&json).unwrap();
+         assert_eq!(
+            author.guild(|_| panic!("explicit guild was ignored")),
+            expected
+         );
+      }
+      let dm = Author::from_json(r#"{"author":{"id":"57"}}"#).unwrap();
+      assert_eq!(dm.guild(|_| Some(9)), None);
+   }
 
    #[test]
    fn smol_str_inlines_short_text_and_borrows_long_text() {

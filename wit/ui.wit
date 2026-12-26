@@ -356,18 +356,34 @@ interface ui {
       /// Under a message's content, also the color of its author and text. At `message-text`,
       /// mixed into the body text's own color with its alpha as the share. Up to two additional
       /// stops can follow as color-only pieces, each mixed by its own alpha. At `message-row`
-      /// washed over the row's background, its alpha the strength.
+      /// washed over the row's background, its alpha the strength. At `message-author`
+      /// and `guild-member-name`, draws text on a compact rounded tag of this color.
+      /// Icons replace the tag. This never changes the username or message color.
       tint: option<argb>,
    }
 
    /// Dropping it takes the UI down.
    resource mounted;
 
+   /// One drawing shared by users in a single server. No drawing means that
+   /// the answer is known to be empty, for example after losing a role.
+   record member-labels {
+      guild: snowflake,
+      users: list<snowflake>,
+      style: option<rendered>,
+      /// Omit this label on a member row with Discord's own crown.
+      skip-crown: bool,
+   }
+
    /// Draws through `ui-handler.render` per item, kept until `invalidate`. Dropping it takes its
    /// drawings down.
    resource decorator {
       /// Asks again for `id`, or for every item without one.
       invalidate: func(id: option<snowflake>);
+      /// Prepares names for guild-member-name or message-author. Updates
+      /// replace the listed memberships. A full invalidate clears them.
+      /// Hosts can evict entries and ask render on a miss.
+      publish-members: func(groups: list<member-labels>);
    }
 
    /// A row in a menu or a picker.
@@ -574,6 +590,13 @@ interface ui {
 
    /// The channel open on screen, which composer and header buttons act on.
    current-place: func() -> place;
+   record member-context {
+      guild: snowflake,
+      /// Whether Discord already draws an owner crown. None when unknown.
+      owner-crown: option<bool>,
+   }
+   /// The row as it was queued for a `guild-member-name` render. None outside that render.
+   render-member: func() -> option<member-context>;
    /// Types `text` at the cursor in the open channel's message box on Desktop, and after its text
    /// on phones.
    insert-composer: func(text: string) -> result<_, ui-error>;

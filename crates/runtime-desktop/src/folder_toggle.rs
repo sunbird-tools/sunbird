@@ -79,6 +79,9 @@ struct Seen {
 }
 
 static TOGGLE: OnceLock<Toggle> = OnceLock::new();
+// The member list still needs the selection when a folder setter is missing.
+#[cfg(all(windows, x86_desktop))]
+static SELECTION: OnceLock<Selected> = OnceLock::new();
 /// The held acts, a bit each.
 static ACTS: AtomicU8 = AtomicU8::new(0);
 /// Set by a press on Home until the next render.
@@ -91,13 +94,14 @@ thread_local! {
 /// Finds the folder setter and the selected server, from
 /// `server_list::install` once the list's render is hooked.
 pub fn install(ix: &crate::located::LazyIndex<'_>) {
-   let found = crate::located::RAIL_FOLDERS.get(ix).and_then(|folders| {
-      Ok((
-         folders,
-         crate::located::FOLDER_TOGGLE.get(ix)?,
-         crate::located::SELECTED_SERVER.get(ix)?,
-      ))
-   });
+   let selected = crate::located::SELECTED_SERVER.get(ix);
+   #[cfg(all(windows, x86_desktop))]
+   if let Ok(&selected) = selected.as_ref() {
+      let _ = SELECTION.set(selected);
+   }
+   let found = crate::located::RAIL_FOLDERS
+      .get(ix)
+      .and_then(|folders| Ok((folders, crate::located::FOLDER_TOGGLE.get(ix)?, selected?)));
    let (folders, toggle, selected) = match found {
       Ok(found) => found,
       Err(err) => {
@@ -131,6 +135,11 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
 /// Whether folders can be opened and closed on this build.
 pub fn ready() -> bool {
    TOGGLE.get().is_some() && crate::server_list::ready()
+}
+
+#[cfg(all(windows, x86_desktop))]
+pub fn tracks_selection() -> bool {
+   SELECTION.get().is_some()
 }
 
 /// Holds exactly `acts`.
@@ -203,6 +212,18 @@ unsafe fn home_press(
 /// its live `Rail` and `Context<Rail>`, before Discord's render reads them.
 pub fn apply(rail: *mut u8, cx: *mut c_void) {
    let home = HOME.swap(false, Ordering::AcqRel);
+   #[cfg(all(windows, x86_desktop))]
+   if let Some(&location) = SELECTION.get() {
+      // A read-only channel may have no composer. The rail still knows
+      // its server, even when no plugin is managing folders.
+      let guild = if rail.is_null() {
+         None
+      } else {
+         // SAFETY: the list render supplies its live Rail on the UI thread.
+         unsafe { selected(rail, location) }
+      };
+      crate::members::GUILD_MEMBERS.select(guild);
+   }
    if ACTS.load(Ordering::Acquire) == 0 || rail.is_null() || cx.is_null() {
       SEEN.set(None);
       return;

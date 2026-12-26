@@ -715,7 +715,15 @@ pub fn wasm_decorates(decoration: Decoration) -> bool {
 /// Blocks on each plugin, so call it off Discord's UI threads.
 #[must_use]
 pub fn wasm_decorate(decoration: Decoration, id: u64) -> Vec<Rendered> {
-   wasm::decorations::render(decoration, id)
+   wasm::decorations::render(decoration, id, None)
+}
+
+/// What server member decorators draw for this particular membership.
+/// Like [`wasm_decorate`], this can block and belongs on a worker.
+#[must_use]
+pub fn wasm_decorate_member(guild: u64, user: u64, owner_crown: Option<bool>) -> Vec<Rendered> {
+   let member = wasm::MemberContext { guild, owner_crown };
+   wasm::decorations::render(Decoration::GuildMemberName, user, Some(member))
 }
 
 /// Non-blocking variant of [`wasm_decorate`] for UI-thread fast paths:

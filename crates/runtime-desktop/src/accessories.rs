@@ -106,10 +106,22 @@ pub enum Header {
    /// From a `message-header` decorator: drawn after the author's name where
    /// the message has a header, under its content where it has none.
    Piece,
+   /// Belongs to the author's name. A grouped continuation has no name.
+   Author,
    /// From a `message-mark` decorator: a header piece too, but where the
    /// message has no header, drawn beside its text while the pointer is over
    /// the message, when a row can tell.
    Mark,
+}
+
+impl Header {
+   const fn in_body(self, has_header: bool) -> bool {
+      match self {
+         Self::No => true,
+         Self::Piece | Self::Mark => !has_header,
+         Self::Author => false,
+      }
+   }
 }
 
 /// One rendered plugin message accessory line for Desktop GPUI.
@@ -119,6 +131,8 @@ pub struct RenderedAccessory {
    pub text:       String,
    pub color:      Option<u32>,
    pub tint:       Option<u32>,
+   /// Background of a small text tag next to a name. Never tints the message.
+   pub badge:      Option<u32>,
    /// Mixed into the body text's own color, its alpha the share. Only the body
    /// text takes it, and a tint wins over it.
    pub text_color: Option<BodyColor>,
@@ -168,6 +182,7 @@ impl RenderedAccessory {
          text: rendered.text(),
          color: rendered.color(),
          tint: rendered.tint,
+         badge: None,
          text_color: None,
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          side,
@@ -180,6 +195,12 @@ impl RenderedAccessory {
          gray: false,
          owner: None,
       }
+   }
+
+   pub fn guild_member(rendered: &Rendered) -> Self {
+      let mut item = Self::from_wasm(rendered, Side::Start);
+      item.badge = item.tint.take();
+      item
    }
 
    fn extend_message(items: &mut Vec<Self>, decoration: Decoration, rendered: Rendered, mid: u64) {
@@ -210,9 +231,14 @@ impl RenderedAccessory {
          Decoration::MessageToolbar => item.bare = true,
          Decoration::MessageMedia => item.gray = true,
          _ => {
-            item.tint = rendered.tint;
+            if decoration == Decoration::MessageAuthor {
+               item.badge = rendered.tint;
+            } else {
+               item.tint = rendered.tint;
+            }
             item.header = match decoration {
                Decoration::MessageHeader => Header::Piece,
+               Decoration::MessageAuthor => Header::Author,
                Decoration::MessageMark => Header::Mark,
                _ => Header::No,
             };
@@ -222,6 +248,7 @@ impl RenderedAccessory {
                   Self {
                      priority: item.priority,
                      tint: item.tint,
+                     badge: item.badge,
                      header: item.header,
                      markup: (decoration == Decoration::MessageContentMarkup)
                         .then(|| crate::markup::prepare(&piece.text, mid))
@@ -248,6 +275,7 @@ impl RenderedAccessory {
       gpui::Piece {
          text:  piece.text.clone(),
          color: piece.color,
+         badge: None,
          icons: piece.icons.iter().take(8).filter_map(icon_of).collect(),
          owner: None,
       }
@@ -257,6 +285,7 @@ impl RenderedAccessory {
       gpui::Piece {
          text:  self.text.clone(),
          color: self.color,
+         badge: self.badge,
          icons: self.icons.clone(),
          owner: self.owner,
       }
@@ -337,9 +366,10 @@ pub fn active() -> bool {
 }
 
 /// The places wasm decorators draw on a message.
-const MESSAGE_PLACES: [Decoration; 10] = [
+const MESSAGE_PLACES: [Decoration; 11] = [
    Decoration::MessageContent,
    Decoration::MessageHeader,
+   Decoration::MessageAuthor,
    Decoration::TimeoutTooltip,
    Decoration::MessageContentMarkup,
    Decoration::MessageText,
@@ -551,7 +581,7 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
          .get(message_id)?
          .shown()
          .iter()
-         .filter(|item| !(in_header && item.header != Header::No))
+         .filter(|item| item.header.in_body(in_header))
          .cloned()
          .collect::<Vec<_>>();
       (!items.is_empty()).then_some(items)
@@ -611,10 +641,10 @@ pub fn render_now<T>(slow: &AtomicBool, render: impl FnOnce(&Engine) -> T) -> Op
 /// workers.
 pub const INLINE_BUDGET: Duration = Duration::from_millis(2);
 
-/// What `message-header` and `message-mark` decorators drew for `message_id`,
-/// for its header. While they draw anew, it is what they drew last.
-pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
-   CACHE
+/// Published author labels take precedence over the worker's last answer,
+/// including when all author decorators now draw nothing.
+pub fn header_items(message_id: u64, labels: Option<Vec<Rendered>>) -> Vec<RenderedAccessory> {
+   let mut items: Vec<_> = CACHE
       .read()
       .ok()
       .as_deref()
@@ -624,9 +654,23 @@ pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
             .shown()
             .iter()
             .filter(|item| item.header != Header::No)
+            .filter(|item| labels.is_none() || item.header != Header::Author)
             .cloned()
             .collect()
-      })
+      });
+   if let Some(labels) = labels {
+      for rendered in labels {
+         RenderedAccessory::extend_message(
+            &mut items,
+            Decoration::MessageAuthor,
+            rendered,
+            message_id,
+         );
+      }
+      // Match MESSAGE_PLACES when priorities tie: header, author, mark.
+      items.sort_by_key(|item| (item.priority, item.header == Header::Mark));
+   }
+   items
 }
 
 /// Fast read-only tint lookup for the header detours (called inside
@@ -1302,11 +1346,65 @@ mod tests {
    use super::*;
 
    #[test]
+   fn published_author_replaces_only_the_workers_author() {
+      let id = (1 << 52) + 43;
+      let cached = [
+         (Header::Piece, "header"),
+         (Header::Author, "old"),
+         (Header::Mark, "mark"),
+         (Header::No, "body"),
+      ]
+      .map(|(header, text)| {
+         RenderedAccessory {
+            header,
+            text: text.to_owned(),
+            ..RenderedAccessory::default()
+         }
+      });
+      CACHE
+         .write()
+         .unwrap()
+         .insert(id, CacheEntry::Pending(cached.into()));
+      let text = |labels| {
+         header_items(id, labels)
+            .into_iter()
+            .map(|item| item.text)
+            .collect::<Vec<_>>()
+      };
+      let new = Rendered {
+         priority:  0,
+         tint:      Some(17),
+         decorator: 9,
+         pieces:    vec![Piece {
+            index: 0,
+            text:  "new".to_owned(),
+            color: None,
+            icons: Vec::new(),
+         }],
+      };
+      assert_eq!(text(None), ["header", "old", "mark"]);
+      assert_eq!(text(Some(vec![new])), ["header", "new", "mark"]);
+      assert_eq!(text(Some(vec![])), ["header", "mark"]);
+      CACHE.write().unwrap().remove(id);
+   }
+
+   #[test]
+   fn author_labels_never_become_a_row_under_a_message() {
+      for has_header in [true, false] {
+         assert!(!Header::Author.in_body(has_header));
+         assert_eq!(Header::Piece.in_body(has_header), !has_header);
+         assert_eq!(Header::Mark.in_body(has_header), !has_header);
+         assert!(Header::No.in_body(has_header));
+      }
+   }
+
+   #[test]
    fn message_pieces_keep_their_original_hits_and_styles() {
       for (place, header) in [
          (Decoration::MessageContent, Header::No),
          (Decoration::MessageContentMarkup, Header::No),
          (Decoration::MessageHeader, Header::Piece),
+         (Decoration::MessageAuthor, Header::Author),
          (Decoration::MessageMark, Header::Mark),
       ] {
          let rendered = Rendered {
@@ -1329,6 +1427,8 @@ mod tests {
          assert_eq!(items.len(), 2);
          for (item, index) in items.iter().zip([0, 2]) {
             assert_eq!(item.header, header);
+            assert_eq!(item.badge, (place == Decoration::MessageAuthor).then_some(17));
+            assert_eq!(item.tint, (place != Decoration::MessageAuthor).then_some(17));
             assert_eq!(
                item.markup.is_some(),
                place == Decoration::MessageContentMarkup

@@ -1265,6 +1265,47 @@ mod tests {
       }))
    }
 
+   #[test]
+   fn name_badges_match_app_typography_in_each_row() {
+      use crate::{
+         gpui::{
+            argb_to_hsla,
+            zoomed,
+         },
+         headers::NameRow,
+      };
+
+      let at = Box::leak(Box::new(StyleOffsets {
+         corner_radii: [0x90, 0x98, 0xA0, 0xA8],
+         padding: [0xB0, 0xB8, 0xC0, 0xC8],
+         align_self: 0xD0,
+         ..*offsets()
+      }));
+      let mut bytes = [0_u8; 0x100];
+      // SAFETY: the buffer holds the whole test refinement.
+      let style = unsafe { Style::at(bytes.as_mut_ptr(), at) };
+      for (row, size, height) in [
+         (NameRow::Message(1), 12.8, 15.0),
+         (NameRow::Member, 12.0, 16.0),
+      ] {
+         style.name_badge(0xFF36_66CF, row);
+         assert_eq!(style.read::<u64>(at.font_size), Some(zoomed(size)));
+         assert_eq!(style.read::<u64>(at.line_height), Some(zoomed(height)));
+         assert_eq!(style.read::<u32>(0x64), Some(600.0_f32.to_bits()));
+      }
+      assert_eq!(style.solid(), Some(argb_to_hsla(0xFF36_66CF)));
+      for field in at
+         .corner_radii
+         .into_iter()
+         .chain([at.padding[1], at.padding[3]])
+      {
+         assert_eq!(style.read::<u64>(field), Some(zoomed(4.0)));
+      }
+      for field in [at.padding[0], at.padding[2]] {
+         assert_eq!(style.read::<u64>(field), Some(0));
+      }
+   }
+
    /// A tint recolors only a solid background Discord set, its alpha times
    /// the tint's, and the later of two tints wins; a flex keyword is written
    /// where the refinement keeps it.

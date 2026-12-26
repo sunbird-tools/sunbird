@@ -365,6 +365,9 @@ names! {
       /// After the timestamp on phones. Desktop draws it after the author or below a
       /// headerless message.
       MessageHeader = "message-header",
+      /// After the name in a desktop message header, never under grouped messages.
+      /// The id is the message's. Set `tint` for a rounded background behind the text.
+      MessageAuthor = "message-author",
       /// A small mark on a message, like an icon that tells its state. Desktop draws it after
       /// the author's name, and on a message that shows no name beside its text while the
       /// pointer is over the message, so it takes no line: three icons fit there, and any past
@@ -385,6 +388,10 @@ names! {
       /// After a name in the member and DM lists, and after the display name on phone
       /// profiles. The id is the user's.
       MemberName = "member-name",
+      /// Only in the server member list on Windows x64. The id is the user's.
+      /// Read the row's server and native crown state with `ui::render_member()` during render.
+      /// Set `tint` for a rounded background behind the text.
+      GuildMemberName = "guild-member-name",
       /// After the author's name in message headers. The id is the user's.
       AuthorName = "author-name",
       /// Before a channel's name in the channel list, on Desktop. The id is the channel's.

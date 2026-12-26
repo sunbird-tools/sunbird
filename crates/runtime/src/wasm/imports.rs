@@ -1254,7 +1254,11 @@ pub fn after(event: EventId, name: &str, json: &str, parsed: Option<Parsed>) {
       Doc::shared(parsed)
    };
    let store = crate::gateway::handling_store();
-   let hooks = hooks_for(event, false, &lock(&current).parsed);
+   let hooks = {
+      let doc = lock(&current);
+      super::decorations::observe_channels(name, &doc.parsed);
+      hooks_for(event, false, &doc.parsed)
+   };
    for (session, tag) in hooks {
       let Some(session) = session.upgrade() else {
          continue;
@@ -4062,6 +4066,10 @@ impl ui::Host for Guest {
 
    fn current_place(&mut self) -> Place {
       place_here()
+   }
+
+   fn render_member(&mut self) -> Option<ui::MemberContext> {
+      self.render_member
    }
 
    fn insert_composer(&mut self, text: String) -> Result<(), ui::UiError> {

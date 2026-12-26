@@ -4,7 +4,10 @@
 //! A row struct holds only fields that build writes, and not all of them.
 
 use std::{
-   collections::BTreeSet,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    path::Path,
 };
 
@@ -142,11 +145,37 @@ pub struct Me {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Properties {}
+#[serde(untagged)]
+pub enum Decimal {
+   Text(String),
+   Number(u64),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Properties {
+   #[serde(skip_serializing_if = "Option::is_none")]
+   pub owner_id: Option<Decimal>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Role {
+   pub id:          Option<Decimal>,
+   pub permissions: Decimal,
+}
+
+/// Phoenix writes roles as a list or indexed by id.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Roles {
+   ById(BTreeMap<String, Role>),
+   List(Vec<Role>),
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Guild {
    pub properties:   Properties,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   pub roles:        Option<Roles>,
    pub member_count: u32,
    pub joined_at_ms: u64,
 }
@@ -295,6 +324,19 @@ impl Drift {
 #[cfg(test)]
 mod tests {
    use super::{ReadState, Table};
+
+   #[test]
+   fn guild_roles_can_be_a_list_or_indexed_by_id() {
+      for roles in [
+         r#"[{"id":42,"permissions":8}]"#,
+         r#"{"42":{"permissions":"8"}}"#,
+      ] {
+         let row = format!(
+            r#"{{"properties":{{"owner_id":"7"}},"member_count":1,"joined_at_ms":0,"roles":{roles}}}"#
+         );
+         Table::Guilds.check(&row).unwrap();
+      }
+   }
 
    #[test]
    fn read_states_can_omit_zero_counters_and_flags() {

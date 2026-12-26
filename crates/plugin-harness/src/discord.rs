@@ -54,6 +54,8 @@ enum Cached {
 
 struct Server {
    muted:    bool,
+   owner:    Option<u64>,
+   roles:    BTreeMap<u64, u64>,
    channels: Vec<u64>,
    members:  Vec<(u64, Member)>,
    /// How many members it has, and how many of them are online.
@@ -63,6 +65,7 @@ struct Server {
 #[derive(Default)]
 struct Member {
    nick:      Option<String>,
+   roles:     Vec<u64>,
    /// When their timeout ends, as Discord stamps it.
    timed_out: Option<String>,
 }
@@ -371,6 +374,8 @@ impl Discord {
       let id = self.next();
       self.servers.push((id, Server {
          muted:    false,
+         owner:    None,
+         roles:    BTreeMap::from([(id, 0)]),
          channels: Vec::new(),
          members:  Vec::new(),
          counts:   (0, 0),
@@ -403,6 +408,24 @@ impl Discord {
 
    pub fn join(&mut self, server: u64, user: u64) {
       self.member(server, user);
+   }
+
+   pub fn set_owner(&mut self, server: u64, user: u64) {
+      if let Some(server) = self.server(server) {
+         server.owner = Some(user);
+      }
+   }
+
+   pub fn set_role(&mut self, server: u64, role: u64, permissions: u64) {
+      if let Some(server) = self.server(server) {
+         server.roles.insert(role, permissions);
+      }
+   }
+
+   pub fn set_roles(&mut self, server: u64, user: u64, roles: &[u64]) {
+      if let Some(member) = self.member(server, user) {
+         roles.clone_into(&mut member.roles);
+      }
    }
 
    pub fn nick(&mut self, server: u64, user: u64, nick: &str) {
@@ -443,8 +466,17 @@ impl Discord {
          })?);
       }
       for (id, server) in &self.servers {
+         let roles = server.roles.iter().map(|(id, permissions)| {
+            (id.to_string(), cache::Role {
+               id:          Some(cache::Decimal::Text(id.to_string())),
+               permissions: cache::Decimal::Text(permissions.to_string()),
+            })
+         });
          rows.push(Row::new(Table::Guilds, cache::key(*id), &cache::Guild {
-            properties:   cache::Properties {},
+            properties:   cache::Properties {
+               owner_id: server.owner.map(|owner| cache::Decimal::Text(owner.to_string())),
+            },
+            roles:        Some(cache::Roles::ById(roles.collect())),
             member_count: u32::try_from(server.members.len()).unwrap_or(u32::MAX),
             joined_at_ms: 0,
          })?);
@@ -453,7 +485,7 @@ impl Discord {
                user_id: user.to_string(),
                nick: member.nick.clone(),
                communication_disabled_until: member.timed_out.clone(),
-               roles: Vec::new(),
+               roles: member.roles.iter().map(u64::to_string).collect(),
                deaf: false,
                mute: false,
                pending: false,

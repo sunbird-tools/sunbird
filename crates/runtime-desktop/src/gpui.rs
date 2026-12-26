@@ -1285,6 +1285,23 @@ impl Style {
       self.float(self.at.flex_shrink, 0.0);
    }
 
+   /// A single-line tag, centered within the name's existing line box.
+   pub fn name_badge(&self, background: u32, row: crate::headers::NameRow) {
+      const CENTER: u8 = 4;
+      const NOWRAP: u8 = 1;
+      self.solid_background(argb_to_hsla(background));
+      self.set(self.at.align_self, CENTER);
+      self.set(self.at.white_space, NOWRAP);
+      self.lengths(&self.at.corner_radii, zoomed(4.0));
+      self.lengths(&[self.at.padding[1], self.at.padding[3]], zoomed(4.0));
+      let (font_size, line_height) = row.badge_lengths();
+      self.length(self.at.font_size, font_size);
+      self.length(self.at.line_height, line_height);
+      if let Some(weight) = self.at.font_weight {
+         self.float(weight, 600.0);
+      }
+   }
+
    /// A name loses a pixel as soon as it shrinks at all. Give its suffix
    /// almost all the negative space, leaving the name and icons intact.
    pub fn clip_name_suffix(&self) {
@@ -2584,6 +2601,7 @@ fn accessory_muted() -> [f32; 4] {
 pub struct Piece {
    pub text:  String,
    pub color: Option<u32>,
+   pub badge: Option<u32>,
    pub icons: Vec<Icon>,
    /// The decorator that drew it on a message, told of a click on it.
    pub owner: Option<DecorationHit>,
@@ -3069,7 +3087,7 @@ fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Opti
       if let Some(icons) = icon_row(b, &piece.icons, hsla, font_px) {
          row = b.push_decoration(row, icons, piece.owner);
       } else if !piece.text.is_empty()
-         && let Some(line) = b.text_line_sized(
+         && let Some(mut line) = b.text_line_sized(
             &piece.text,
             hsla,
             zoomed(font_px),
@@ -3077,6 +3095,11 @@ fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Opti
             weight,
          )
       {
+         if let Some(background) = piece.badge {
+            b.style_div(&mut line, |style| {
+               style.name_badge(background, crate::headers::NameRow::Member);
+            });
+         }
          row = b.push_decoration(row, line, piece.owner);
       }
    }
@@ -3376,6 +3399,7 @@ mod tests {
             super::Piece {
                text:  "text".to_owned(),
                color: None,
+               badge: None,
                owner: None,
                icons: vec![
                   super::Icon {

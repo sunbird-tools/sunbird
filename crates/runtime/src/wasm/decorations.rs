@@ -3,6 +3,7 @@
 //! drawing workers.
 
 use std::sync::{
+   Arc,
    Mutex,
    Weak,
    atomic::{
@@ -37,12 +38,23 @@ struct Registration {
    decorator: WasmDecorator,
    session:   Weak<Session>,
    tag:       u32,
+   members:   members::Labels,
 }
+
+mod members;
+pub use members::{
+   guild_for_channel,
+   published,
+};
+pub(super) use members::{
+   observe_channels,
+   reset_members,
+};
 
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 17] = [const { AtomicUsize::new(0) }; 17];
+static COUNTS: [AtomicUsize; 19] = [const { AtomicUsize::new(0) }; 19];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -63,6 +75,8 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::MessageMark => 14,
       Decoration::ComposerCount => 15,
       Decoration::TimeoutTooltip => 16,
+      Decoration::MessageAuthor => 17,
+      Decoration::GuildMemberName => 18,
    }
 }
 
@@ -74,10 +88,12 @@ pub fn named(name: &str) -> Option<Decoration> {
       "message-content" => Decoration::MessageContent,
       "message-content-markup" => Decoration::MessageContentMarkup,
       "message-header" => Decoration::MessageHeader,
+      "message-author" => Decoration::MessageAuthor,
       "message-mark" => Decoration::MessageMark,
       "timeout-tooltip" => Decoration::TimeoutTooltip,
       "message-text" => Decoration::MessageText,
       "member-name" => Decoration::MemberName,
+      "guild-member-name" => Decoration::GuildMemberName,
       "author-name" => Decoration::AuthorName,
       "channel-start" => Decoration::ChannelStart,
       "channel-end" => Decoration::ChannelEnd,
@@ -137,6 +153,7 @@ impl Guest {
          decorator: decorator.clone(),
          session: self.session.clone(),
          tag,
+         members: members::Labels::default(),
       });
       if let Some(platform) = crate::platform() {
          platform.decorator_added(&decorator);
@@ -150,7 +167,58 @@ impl ui::HostDecorator for Guest {
       if let Ok(decorator) = self.table.get(&decorator)
          && let Some(platform) = crate::platform()
       {
+         if id.is_none()
+            && let Some(registration) = lock(&REGISTRATIONS)
+               .iter_mut()
+               .find(|reg| reg.decorator.id == decorator.0.id)
+         {
+            registration.members = members::Labels::default();
+         }
          platform.redecorate(&decorator.0, id);
+      }
+   }
+
+   fn publish_members(&mut self, resource: Resource<Decorator>, groups: Vec<ui::MemberLabels>) {
+      let Ok(Decorator(decorator)) = self.table.get(&resource) else {
+         return;
+      };
+      let at = decorator.decoration;
+      if !matches!(at, Decoration::GuildMemberName | Decoration::MessageAuthor) {
+         return;
+      }
+      let batches = groups
+         .into_iter()
+         .map(|group| {
+            let style = group
+               .style
+               .and_then(|style| {
+                  drawing(
+                     style,
+                     decorator.id,
+                     decorator.priority,
+                     at,
+                     &self.plugin.permissions,
+                  )
+               })
+               .map(Arc::new);
+            (group.guild, group.users, style, group.skip_crown)
+         })
+         .collect::<Vec<_>>();
+      let mut changed = false;
+      {
+         let mut all = lock(&REGISTRATIONS);
+         let Some(reg) = all.iter_mut().find(|reg| reg.decorator.id == decorator.id) else {
+            return;
+         };
+         for (guild, users, style, skip) in batches {
+            for user in users {
+               changed |= reg.members.insert((guild, user), (style.clone(), skip));
+            }
+         }
+         drop(all);
+      }
+      if changed && let Some(platform) = crate::platform() {
+         platform.published_members(at);
       }
    }
 
@@ -199,14 +267,17 @@ fn settle<T>(decorators: Vec<u64>, mut ask: impl FnMut(u64) -> Result<Option<T>,
 /// What each plugin decorating at `decoration` draws for `id`, by priority.
 /// Blocks on each plugin, and on a busy one more than once.
 #[must_use]
-pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
-   // Plugins may register or drop decorators, so the lock goes before calling them.
+pub fn render(decoration: Decoration, id: u64, member: Option<ui::MemberContext>) -> Vec<Rendered> {
+   // Plugins may register or drop decorators, so the lock goes before calling
+   // them.
    let decorators = lock(&REGISTRATIONS)
       .iter()
       .filter(|registration| registration.decorator.decoration == decoration)
       .map(|registration| registration.decorator.id)
       .collect::<Vec<_>>();
-   let mut drawn = settle(decorators, |decorator| render_one(decorator, id));
+   let mut drawn = settle(decorators, |decorator| {
+      render_one_with(decorator, id, true, member)
+   });
    drawn.sort_by_key(|rendered| rendered.priority);
    drawn
 }
@@ -233,7 +304,7 @@ pub fn try_render(decoration: Decoration, id: u64) -> Option<Vec<Rendered>> {
       .collect::<Vec<_>>();
    let mut drawn = Vec::new();
    for decorator in decorators {
-      if let Some(rendered) = render_one_with(decorator, id, false).ok()? {
+      if let Some(rendered) = render_one_with(decorator, id, false, None).ok()? {
          drawn.push(rendered);
       }
    }
@@ -248,10 +319,15 @@ pub fn try_render(decoration: Decoration, id: u64) -> Option<Vec<Rendered>> {
 /// Plugins may register or drop decorators, so the lock goes before calling
 /// them.
 pub fn render_one(decorator: u64, id: u64) -> Result<Option<Rendered>, Busy> {
-   render_one_with(decorator, id, true)
+   render_one_with(decorator, id, true, None)
 }
 
-fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendered>, Busy> {
+fn render_one_with(
+   decorator: u64,
+   id: u64,
+   wait: bool,
+   member: Option<ui::MemberContext>,
+) -> Result<Option<Rendered>, Busy> {
    let Some((session, tag, priority, decoration)) = lock(&REGISTRATIONS)
       .iter()
       .find(|registration| registration.decorator.id == decorator)
@@ -270,15 +346,39 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       return Ok(None);
    };
    let call = async |accessor: &wasmtime::component::Accessor<crate::wasm::Guest>,
-                     exports: &crate::wasm::Exports| match exports.ui.as_ref() {
-      Some(handler) => handler.call_render(accessor, tag, id).await,
-      None => Ok(None),
+                     exports: &crate::wasm::Exports| {
+      let Some(handler) = exports.ui.as_ref() else {
+         return Ok(None);
+      };
+      let Some(member) = member else {
+         return handler.call_render(accessor, tag, id).await;
+      };
+      accessor.with(|mut access| access.get().render_member = Some(member));
+      let result = handler.call_render(accessor, tag, id).await;
+      accessor.with(|mut access| access.get().render_member = None);
+      result
    };
    let Some(Some(rendered)) =
       session.blocking_or_busy(wait, format_args!("render {decoration:?}"), call)?
    else {
       return Ok(None);
    };
+   Ok(drawing(
+      rendered,
+      decorator,
+      priority,
+      decoration,
+      &session.shared.permissions,
+   ))
+}
+
+fn drawing(
+   rendered: ui::Rendered,
+   decorator: u64,
+   priority: i32,
+   decoration: Decoration,
+   permissions: &Permissions,
+) -> Option<Rendered> {
    let pieces = rendered
       .pieces
       .into_iter()
@@ -286,12 +386,12 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       .map(|(piece, index)| {
          Piece {
             index,
-            text:  piece.text,
+            text: piece.text,
             color: piece.color,
             icons: piece
                .icons
                .into_iter()
-               .map(|icon| glyph(icon, &session.shared.permissions))
+               .map(|icon| glyph(icon, permissions))
                .collect(),
          }
       })
@@ -308,12 +408,12 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
          decoration,
          Decoration::MessageToolbar | Decoration::MessageMedia
       );
-   Ok(draws.then_some(Rendered {
+   draws.then_some(Rendered {
       priority,
       pieces,
       tint: rendered.tint,
       decorator,
-   }))
+   })
 }
 
 /// `icon` for the platform, without a `uri` the plugin has no grant for.
@@ -382,7 +482,11 @@ mod tests {
             _ => Ok(Some(decorator)),
          }
       });
-      assert_eq!(drawn, [1, 3], "the busy one draws in its place once its plugin is free");
+      assert_eq!(
+         drawn,
+         [1, 3],
+         "the busy one draws in its place once its plugin is free"
+      );
       assert_eq!(asks, [1, 2, 3, 1, 1], "only the busy one is asked again");
    }
 

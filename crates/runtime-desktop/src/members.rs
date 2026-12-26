@@ -6,6 +6,12 @@
 //! found by [`rows::member_row`], the calls adding the member's name to its
 //! row are pointed at a detour that adds plugin decorations right after it.
 
+#[cfg(all(windows, x86_desktop))]
+mod guild;
+
+#[cfg(all(windows, x86_desktop))]
+pub use guild::GUILD_MEMBERS;
+
 use std::{
    ffi::c_void,
    sync::{
@@ -118,6 +124,8 @@ impl Place {
          Decoration::MessageContent
          | Decoration::MessageContentMarkup
          | Decoration::MessageHeader
+         | Decoration::MessageAuthor
+         | Decoration::GuildMemberName
          | Decoration::MessageMark
          | Decoration::TimeoutTooltip
          | Decoration::MessageText
@@ -154,6 +162,43 @@ pub struct Decorations {
 pub static MEMBERS: Decorations = Decorations::new(Place::Members);
 pub static HEADERS: Decorations = Decorations::new(Place::Headers);
 pub static CHANNELS: Decorations = Decorations::new(Place::Channels);
+
+/// A DM, profile or friend may refer to the same user while a server is
+/// still selected. Only the member list can ask for that server's labels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+   /// Whether Discord prepared its own crown, if known for this row.
+   Member(Option<bool>),
+   User,
+}
+
+impl Row {
+   fn active(self) -> bool {
+      #[cfg(all(windows, x86_desktop))]
+      if matches!(self, Self::Member(_)) && guild::active() {
+         return true;
+      }
+      MEMBERS.active()
+   }
+
+   fn lookup(self, user: u64) -> Option<Vec<RenderedAccessory>> {
+      let common = if MEMBERS.active() {
+         MEMBERS.lookup(user)
+      } else {
+         None
+      };
+      #[cfg(all(windows, x86_desktop))]
+      if let Some(mut labels) = GUILD_MEMBERS.lookup(self, user) {
+         if let Some(mut common) = common {
+            common.append(&mut labels);
+            common.sort_by_key(|item| item.priority);
+            return Some(common);
+         }
+         return Some(labels);
+      }
+      common
+   }
+}
 
 impl Decorations {
    const fn new(place: Place) -> Self {
@@ -405,15 +450,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    #[cfg(x86_desktop)]
    if let Ok(MemberRow {
       func,
-      name: MemberName::Builder {
-         sites,
-         stack_args,
-         adds,
-      },
+      name:
+         MemberName::Builder {
+            sites,
+            stack_args,
+            adds,
+            owner_labels,
+         },
       ..
    }) = &member
    {
-      install_builder(image, *func, sites, *stack_args, adds);
+      install_builder(image, *func, sites, *stack_args, adds, owner_labels);
    }
    if !gpui::supports_accessories() {
       log::warn!("desktop members: GPUI text/push primitives unavailable, skipping");
@@ -676,7 +723,11 @@ fn install_name(
       // only sets the fourth argument register, which the three-argument
       // `Div::child` does not read.
       match unsafe { image.hook_call(site, &island, name_child_detour as *const () as usize) } {
-         Ok(_) => log::info!("desktop members: hooked the member name @ {site:#x}"),
+         Ok(_) => {
+            #[cfg(all(windows, x86_desktop))]
+            GUILD_MEMBERS.installed();
+            log::info!("desktop members: hooked the member name @ {site:#x}");
+         },
          Err(err) => log::warn!("desktop members: member name hook failed: {err}"),
       }
    }
@@ -697,7 +748,12 @@ type AddNameFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
 #[cfg(x86_desktop)]
 const ADDS: usize = 4;
 #[cfg(x86_desktop)]
-static ORIG_ADDS: [OnceLock<AddNameFn>; ADDS] = [const { OnceLock::new() }; ADDS];
+struct NameAdd {
+   original:    AddNameFn,
+   owner_label: Option<usize>,
+}
+#[cfg(x86_desktop)]
+static ORIG_ADDS: [OnceLock<NameAdd>; ADDS] = [const { OnceLock::new() }; ADDS];
 
 #[cfg(x86_desktop)]
 std::thread_local! {
@@ -716,8 +772,10 @@ fn install_builder(
    sites: &[usize],
    stack_args: usize,
    adds: &[usize],
+   owner_labels: &[Option<usize>],
 ) {
-   let registers = phoenix_hook::x86::Abi::of(image).arg_regs().len();
+   let abi = phoenix_hook::x86::Abi::of(image);
+   let registers = abi.arg_regs().len();
    if registers + stack_args > 8 {
       log::warn!(
          "desktop members: the member name builder reads {stack_args} stack arguments, skipping"
@@ -748,17 +806,26 @@ fn install_builder(
       add_name_detour::<2> as *const () as usize,
       add_name_detour::<3> as *const () as usize,
    ];
-   for ((&site, detour), orig) in adds.iter().zip(detours).zip(&ORIG_ADDS) {
+   let island = Frame::of(abi).island(abi.arg(2));
+   for (index, (&site, detour)) in adds.iter().zip(detours).enumerate() {
       let Some(target) = callee_at(image, site) else {
          continue;
       };
       // SAFETY: `target` is the call's own two-argument add, stored before
       // the call can reach the detour.
-      let _ = orig.set(unsafe { std::mem::transmute::<usize, AddNameFn>(target) });
-      // SAFETY: runs from `prepare` before Discord threads execute, with no
-      // island code; the detour forwards both arguments.
-      match unsafe { image.hook_call(site, &[], detour) } {
-         Ok(_) => log::info!("desktop members: hooked the member name add @ {site:#x}"),
+      let original = unsafe { std::mem::transmute::<usize, AddNameFn>(target) };
+      let _ = ORIG_ADDS[index].set(NameAdd {
+         original,
+         owner_label: owner_labels.get(index).copied().flatten(),
+      });
+      // SAFETY: the two-argument add leaves the third argument register
+      // free for the caller's frame. The detour forwards both arguments.
+      match unsafe { image.hook_call(site, &island, detour) } {
+         Ok(_) => {
+            #[cfg(all(windows, x86_desktop))]
+            GUILD_MEMBERS.installed();
+            log::info!("desktop members: hooked the member name add @ {site:#x}");
+         },
          Err(err) => log::warn!("desktop members: member name add hook failed: {err}"),
       }
    }
@@ -785,7 +852,14 @@ fn install_node_row(image: &Image<'static>, row: rows::NodeRow) {
    // SAFETY: runs from `prepare` before Discord threads execute; the island
    // only sets the third argument register, which the add does not read.
    match unsafe { image.hook_call(row.add, &island, node_add_detour as *const () as usize) } {
-      Ok(_) => log::info!("desktop members: hooked the plain member name add @ {:#x}", row.add),
+      Ok(_) => {
+         #[cfg(all(windows, x86_desktop))]
+         GUILD_MEMBERS.installed();
+         log::info!(
+            "desktop members: hooked the plain member name add @ {:#x}",
+            row.add
+         );
+      },
       Err(err) => log::warn!("desktop members: plain member name hook failed: {err}"),
    }
 }
@@ -803,7 +877,7 @@ unsafe extern "C" fn node_add_detour(
    };
    // SAFETY: forwards the add's own arguments.
    let row = unsafe { orig(row, name) };
-   if row.is_null() || frame.is_null() || !MEMBERS.active() {
+   if row.is_null() || frame.is_null() || !Row::Member(None).active() {
       return row;
    }
    // SAFETY: the locator found the row keeping the member's user id in this
@@ -817,7 +891,7 @@ unsafe extern "C" fn node_add_detour(
    if user_id < MIN_SNOWFLAKE {
       return row;
    }
-   match std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) {
+   match std::panic::catch_unwind(|| Row::Member(None).lookup(user_id)) {
       Ok(Some(drawn)) => {
          crate::headers::append_to_node(row, drawn, ICON_SIZE, crate::headers::NameRow::Member)
       },
@@ -831,17 +905,23 @@ unsafe extern "C" fn node_add_detour(
 unsafe extern "C" fn add_name_detour<const SITE: usize>(
    row: *mut c_void,
    parts: *mut c_void,
+   frame: *const u8,
 ) -> *mut c_void {
    let Some(orig) = ORIG_ADDS[SITE].get() else {
       return row;
    };
    // SAFETY: forwards the add's own arguments.
-   let row = unsafe { orig(row, parts) };
+   let row = unsafe { (orig.original)(row, parts) };
    let user_id = BUILT_FOR.replace(0);
-   if user_id < MIN_SNOWFLAKE || row.is_null() || !MEMBERS.active() {
+   if user_id < MIN_SNOWFLAKE || row.is_null() || !Row::Member(None).active() {
       return row;
    }
-   match std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) {
+   let crown = orig.owner_label.filter(|_| !frame.is_null()).map(|offset| {
+      // SAFETY: the row initializes this byte in both branches before the
+      // name and copies it to the owner child afterwards. None is 0xff.
+      unsafe { frame.add(offset).read() != u8::MAX }
+   });
+   match std::panic::catch_unwind(|| Row::Member(crown).lookup(user_id)) {
       Ok(Some(drawn)) => {
          crate::headers::append_to_node(row, drawn, ICON_SIZE, crate::headers::NameRow::Member)
       },
@@ -882,7 +962,7 @@ unsafe extern "C" fn name_child_detour(
    };
    // SAFETY: forwards `Div::child`'s own arguments.
    let row = unsafe { orig(out, div, child) };
-   if !MEMBERS.active() || row.is_null() || frame.is_null() {
+   if !Row::Member(None).active() || row.is_null() || frame.is_null() {
       return row;
    }
    // SAFETY: `frame` is the closure's environment, or what its decoded slot
@@ -905,24 +985,28 @@ unsafe extern "C" fn name_child_detour(
       }
       id.read_unaligned()
    };
-   decorate(row, user_id, 0.0);
+   append_pieces(row, Row::Member(None), user_id, 0.0);
    row
 }
 
 /// Appends what the member decorations drew for `user_id` to `row`, `lead`
 /// pixels after the name.
 pub fn decorate(row: *mut c_void, user_id: u64, lead: f32) {
+   append_pieces(row, Row::User, user_id, lead);
+}
+
+fn append_pieces(row: *mut c_void, kind: Row, user_id: u64, lead: f32) {
    if user_id < MIN_SNOWFLAKE {
       return;
    }
-   if let Some(lines) = lines_for(user_id) {
+   if let Some(lines) = lines_for(kind, user_id) {
       let _ = std::panic::catch_unwind(|| gpui::append_pieces(row, &lines, Some(lead)));
    }
 }
 
 /// The text decorations drew for `user_id`, queueing them when unknown.
-fn lines_for(user_id: u64) -> Option<Vec<gpui::Piece>> {
-   let lines = MEMBERS
+fn lines_for(kind: Row, user_id: u64) -> Option<Vec<gpui::Piece>> {
+   let lines = kind
       .lookup(user_id)?
       .iter()
       .filter(|item| !item.text.is_empty() || !item.icons.is_empty())
