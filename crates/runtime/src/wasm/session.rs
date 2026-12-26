@@ -73,6 +73,13 @@ use crate::wasm::{
 /// plugin. Steps on the Fold ran 3 to 6 ms with storage writes and up to
 /// 50 ms in fakenitro's reload, and a skipped hook loses its rewrite.
 const LOCK_WAIT: Duration = Duration::from_millis(20);
+/// How long a click waits for busy plugins in all, since the user has to repeat
+/// one that is skipped. Phones ask on a thread that draws nothing.
+pub(crate) const CLICK_WAIT: Duration = if cfg!(any(target_os = "android", target_os = "ios")) {
+   Duration::from_secs(1)
+} else {
+   LOCK_WAIT
+};
 /// Thread CPU time a blocking call may use. Hooks measured at most 0.87 ms on
 /// the Fold.
 const BLOCKING_BUDGET: Duration = Duration::from_millis(100);
@@ -182,6 +189,17 @@ impl Session {
       call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
    ) -> Option<R> {
       self.blocking_or_busy(true, hook, call).ok().flatten()
+   }
+
+   /// [`Self::blocking`] for a click, which waits for the store up to `until`.
+   pub(crate) fn clicking<R>(
+      self: &Arc<Self>,
+      until: Instant,
+      call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
+   ) -> Option<R> {
+      let wait = until.saturating_duration_since(Instant::now());
+      let live = self.hold(Some(wait))?;
+      self.run_held(live, "message click", call)
    }
 
    /// Like [`Self::blocking`], telling a store another step still holds apart

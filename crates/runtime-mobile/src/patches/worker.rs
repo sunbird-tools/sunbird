@@ -203,7 +203,7 @@ pub enum Job {
       event:      Key,
       payload:    Value,
       aid:        Option<String>,
-      message_id: Option<String>,
+      place:      Option<Place>,
       frame:      Option<Vec<u8>>,
    },
    /// A node matching one or more `phoenix.ui.onNode` watchers was created.
@@ -252,6 +252,7 @@ static WORKER: LazyLock<Worker> = LazyLock::new(|| {
 });
 
 struct Worker {
+   #[cfg_attr(test, expect(dead_code, reason = "a test keeps its own jobs"))]
    sender:   Sender<Job>,
    receiver: Mutex<Option<Receiver<Job>>>,
 }
@@ -266,7 +267,6 @@ pub fn take_jobs() -> Option<Receiver<Job>> {
       .take()
 }
 
-#[cfg(not(test))]
 pub fn queue(job: Job) {
    let _ = try_queue(job);
 }
@@ -278,8 +278,14 @@ thread_local! {
 
 /// Keeps `job` for the test on this thread to read with [`queued`].
 #[cfg(test)]
-pub fn queue(job: Job) {
+fn send(job: Job) -> bool {
    QUEUED.with_borrow_mut(|jobs| jobs.push(job));
+   true
+}
+
+#[cfg(not(test))]
+fn send(job: Job) -> bool {
+   WORKER.sender.send(job).is_ok()
 }
 
 /// The jobs this thread's test queued since it last asked.
@@ -290,7 +296,7 @@ pub fn queued() -> Vec<Job> {
 
 /// [`queue`], returning whether the worker took the job.
 pub fn try_queue(job: Job) -> bool {
-   let sent = WORKER.sender.send(job).is_ok();
+   let sent = send(job);
    if !sent {
       log::warn!("patches: the worker is gone");
    }
@@ -369,7 +375,7 @@ pub fn run(job: Job) -> Vec<Op> {
          event,
          payload,
          aid,
-         message_id,
+         place,
          frame,
       } => {
          view_event(
@@ -377,7 +383,7 @@ pub fn run(job: Job) -> Vec<Op> {
             event,
             &payload,
             aid.as_deref(),
-            message_id.as_deref(),
+            place.as_ref(),
             frame,
          )
       },
@@ -631,10 +637,10 @@ fn view_event(
    event: Key,
    payload: &Value,
    aid: Option<&str>,
-   message_id: Option<&str>,
+   place: Option<&Place>,
    frame: Option<Vec<u8>>,
 ) -> Vec<Op> {
-   let context = message_id.map(|id| press_context(&Place::Message(id.to_owned())));
+   let context = place.map(press_context);
    let message = context.as_ref().and_then(|context| context.message.as_deref());
    if message.is_some_and(|message| double_tap::tapped(node, event, payload, message)) {
       return Vec::new();
