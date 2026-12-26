@@ -664,6 +664,8 @@ pub struct InFlight {
    logged:  Option<u64>,
    /// Callers of [`await_response`] it answers.
    awaited: Vec<mpsc::Sender<i32>>,
+   /// The sign-in it is, whose token [`crate::spoof`] reads off the answer.
+   sign_in: Option<crate::spoof::SigningIn>,
    /// How Free Listen Along answers it, when it is a Spotify request.
    spotify: SpotifyAnswer,
 }
@@ -910,7 +912,8 @@ fn hooked(method: &str, path: &str, body: &[u8], wait: Option<Duration>) -> Obse
    })
 }
 
-/// The `onResponse` hooks waiting for the response to `method url`, if any.
+/// What waits for the response to `method url`, if anything: matching
+/// `onResponse` hooks, or the platform a sign-in presented.
 #[must_use]
 pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
    if let Some(spotify) = spotify_answer(method, url) {
@@ -921,6 +924,7 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
          at: Instant::now(),
          logged: None,
          awaited: Vec::new(),
+         sign_in: None,
          spotify,
       });
    }
@@ -937,7 +941,8 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
       .into_iter()
       .map(|awaited| awaited.status)
       .collect::<Vec<_>>();
-   (!hooks.is_empty() || !awaited.is_empty()).then(|| {
+   let sign_in = crate::spoof::sent(method, path);
+   (!hooks.is_empty() || !awaited.is_empty() || sign_in.is_some()).then(|| {
       InFlight {
          method: method.to_owned(),
          path: path.to_owned(),
@@ -945,6 +950,7 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
          at: Instant::now(),
          logged: None,
          awaited,
+         sign_in,
          spotify: SpotifyAnswer::Untouched,
       }
    })
@@ -977,6 +983,7 @@ pub fn watch_logged(
          at:      Instant::now(),
          logged:  None,
          awaited: Vec::new(),
+         sign_in: None,
          spotify: SpotifyAnswer::Untouched,
       }
    });
@@ -1027,6 +1034,9 @@ pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i
    }
    for awaited in &in_flight.awaited {
       let _ = awaited.send(status);
+   }
+   if let Some(sign_in) = in_flight.sign_in {
+      crate::spoof::answered(sign_in, status, &body);
    }
    match in_flight.spotify {
       SpotifyAnswer::Premium => return (status, premium_profile(&body).unwrap_or(body)),

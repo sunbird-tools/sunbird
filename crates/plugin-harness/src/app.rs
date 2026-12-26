@@ -1644,6 +1644,38 @@ impl App {
       Some(serde_json::from_slice(&body).expect("the plugin leaves a message"))
    }
 
+   /// The gateway frame `frame` as the client sends it, past the platform a
+   /// plugin asked for and the send hooks. `None` when a hook drops it.
+   #[must_use]
+   pub fn gateway_sends(&self, frame: &str) -> Option<String> {
+      match phoenix_runtime::gateway::observe_send(frame) {
+         phoenix_runtime::gateway::SendAction::Replace(frame) => Some(frame),
+         phoenix_runtime::gateway::SendAction::Pass => Some(frame.to_owned()),
+         phoenix_runtime::gateway::SendAction::Drop => None,
+      }
+   }
+
+   /// The `X-Super-Properties` `value` as the client's API requests without
+   /// a token carry it.
+   #[must_use]
+   pub fn super_properties(&self, value: &str) -> String {
+      self.api_properties("GET", "/experiments", None, value)
+   }
+
+   /// The `X-Super-Properties` a client request for `method path` goes out
+   /// with, given the `token` and `value` it carries.
+   #[must_use]
+   pub fn api_properties(
+      &self,
+      method: &str,
+      path: &str,
+      token: Option<&str>,
+      value: &str,
+   ) -> String {
+      phoenix_runtime::spoof::request(method, path, token, value)
+         .unwrap_or_else(|| value.to_owned())
+   }
+
    /// The body of the client's own `POST` to `endpoint` of the open channel
    /// as the plugin left it, or `None` when the plugin kept it from Discord.
    fn outgoing(&self, endpoint: &str, body: Vec<u8>) -> Option<Vec<u8>> {

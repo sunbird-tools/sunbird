@@ -54,6 +54,10 @@ use phoenix_runtime::{
       watch_response,
    },
    fetch::Response,
+   spoof::{
+      Unpresentable,
+      rewrite_headers,
+   },
 };
 use phoenix_sigs::locate::http;
 use serde::Deserialize;
@@ -734,8 +738,14 @@ unsafe fn send_detour(self_ptr: *const c_void, req: *mut c_void) -> RawPinnedFut
    } else {
       panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: `req` is a live owned `TransportRequest` passed by
-         // `libdiscord_http`, laid out as the locator found.
+         // libdiscord_http, laid out as the locator found.
          let fields = unsafe { fields(req, installed.request) };
+         // SAFETY: `req` is a live owned `TransportRequest`, whose header map
+         // comes first.
+         if let Err(err) = unsafe { spoof_identity(req.cast(), &fields) } {
+            log::error!("platform: a request is kept from Discord: {err}");
+            return (Observed::Now(RequestAction::Drop), None);
+         }
          // SAFETY: as above, and `self_ptr` is the transport sending it.
          unsafe { outgoing::observe(self_ptr, req, &fields) };
          observe(&fields.method, &fields.url, &fields.headers, fields.body)
@@ -1473,6 +1483,58 @@ fn replace_body(req: &mut HostRequest<'_>, body: Vec<u8>) {
    }
 }
 
+/// Writes into the request's `X-Super-Properties` the platform its token
+/// signed in as, or the one asked for when it has no token: Discord ends a
+/// token which speaks as another platform than its sign-in did. When that is
+/// not possible the request must not go out.
+///
+/// # Safety
+///
+/// `map` is the live header map of a request `send` owns, which `fields` were
+/// read from.
+unsafe fn spoof_identity(map: *mut RawHeaderMap, fields: &Fields<'_>) -> Result<(), Unpresentable> {
+   // SAFETY: forwarded from the caller.
+   let map = unsafe { &*map };
+   if map.entries_ptr.is_null() || map.entries_len > MOST_HEADERS {
+      return Ok(());
+   }
+   let mut headers = fields.headers.clone();
+   rewrite_headers(&fields.method, &fields.url, &mut headers, fields.body)?;
+   // Only its `X-Super-Properties` ever change.
+   let Some(replacement) = headers
+      .into_iter()
+      .zip(&fields.headers)
+      .find_map(|((_, new), (_, old))| (new != *old).then_some(new))
+   else {
+      return Ok(());
+   };
+   for index in 0..map.entries_len {
+      // SAFETY: `entries_ptr` holds `entries_len` initialized buckets, and
+      // the request is ours to change until `send` takes it on.
+      let bucket = unsafe { &mut *map.entries_ptr.cast_mut().add(index) };
+      if bucket.tag & 0xFF == 2 {
+         continue;
+      }
+      // SAFETY: as above.
+      let Some(name) = (unsafe { header_name(bucket) }) else {
+         continue;
+      };
+      if bucket.value.vtable.is_null() {
+         continue;
+      }
+      if !name.eq_ignore_ascii_case("x-super-properties") {
+         continue;
+      }
+      let old = &bucket.value;
+      // SAFETY: drops the old `Bytes` through its own vtable, then puts ours
+      // in its place.
+      unsafe { ((*old.vtable).drop)(old.data.load(Ordering::Relaxed), old.ptr, old.len) };
+      bucket.value = make_owned_bytes(replacement.into_bytes());
+      break;
+   }
+   Ok(())
+}
+
 /// Points an API request at [`missing`]'s local 404. False when the listener
 /// is down or the URL can't be replaced, and the request is left as it was.
 fn redirect_to_missing(req: &mut HostRequest<'_>) -> bool {
@@ -1860,7 +1922,92 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
 
 #[cfg(test)]
 mod tests {
+   use std::sync::atomic::AtomicU64;
+
+   use base64::{
+      Engine as _,
+      engine::general_purpose::STANDARD,
+   };
+   use phoenix_runtime::spoof;
+
    use super::*;
+
+   /// Has Discord answer a sign-in which presents a console with `token`, so
+   /// that speaks as one from then on. No other test's sign-in is in its way.
+   pub(super) fn sign_in_on_a_console(token: &str) {
+      static ASKED: AtomicU64 = AtomicU64::new(1);
+
+      let native = STANDARD.encode(r#"{"os":"Linux","browser":"Discord Client"}"#);
+      let id = ASKED.fetch_add(1, Ordering::Relaxed);
+      spoof::ask(id, spoof::Platform {
+         os:      Some("Playstation".to_owned()),
+         browser: "Discord Embedded".to_owned(),
+      });
+      assert!(spoof::request("POST", "/auth/login", None, &native).is_some());
+      let login = watch_response("POST", "https://discord.com/api/v9/auth/login")
+         .expect("its answer is watched");
+      let _ = run_response_hooks(login, 200, format!(r#"{{"token":"{token}"}}"#).into_bytes());
+      spoof::withdraw(id);
+   }
+
+   #[test]
+   fn only_a_request_that_would_end_its_token_is_kept_back() {
+      let console = "MjAw.issued.fixture";
+      // Held since long before any sign-in here.
+      let held = "MjAx.AAAAAA.fixture";
+      sign_in_on_a_console(console);
+      // The properties a request leaves with, `None` when it must not.
+      let leaves = |token: &str, properties: &str| {
+         let headers = [("authorization", token), ("x-super-properties", properties)]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()));
+         let mut buckets = headers.clone().map(|(name, value)| {
+            RawHeaderBucket {
+               tag:       0,
+               links:     [0; 2],
+               value:     make_owned_bytes(value.into_bytes()),
+               sensitive: 0,
+               name:      make_owned_bytes(name.into_bytes()),
+               hash:      0,
+            }
+         });
+         let mut map = RawHeaderMap {
+            danger:      [0; 3],
+            entries_cap: buckets.len(),
+            entries_ptr: buckets.as_mut_ptr(),
+            entries_len: buckets.len(),
+            extra_cap:   0,
+            extra_ptr:   ptr::null(),
+            extra_len:   0,
+            indices_ptr: ptr::null(),
+            indices_len: 0,
+            mask:        0,
+         };
+         let fields = Fields {
+            method:  "GET".to_owned(),
+            url:     "https://discord.com/api/v9/users/@me".to_owned(),
+            headers: headers.to_vec(),
+            body:    &[],
+         };
+         // SAFETY: `map` holds live buckets, the ones `fields` tell of, and
+         // nothing else reads it.
+         unsafe {
+            spoof_identity(&raw mut map, &fields).ok()?;
+            read_headers(&map).pop()
+         }
+      };
+      let properties =
+         |token: &str, properties: &str| leaves(token, properties).map(|(_, value)| value);
+      let native = STANDARD.encode(r#"{"os":"Linux","browser":"Discord Client"}"#);
+      let partial = STANDARD.encode(r#"{"browser":"Discord Client"}"#);
+      assert_eq!(
+         properties(console, &native),
+         Some(STANDARD.encode(r#"{"os":"Playstation","browser":"Discord Embedded"}"#))
+      );
+      for unfit in [&*partial, "unreadable"] {
+         assert_eq!(properties(console, unfit), None);
+         assert_eq!(properties(held, unfit).as_deref(), Some(unfit));
+      }
+   }
 
    #[test]
    fn extracts_send_channel_id() {

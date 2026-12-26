@@ -17,10 +17,11 @@ pub enum Method {
    KeyboardDismiss,
    HapticsPerform,
    UpdatesRestart,
+   WebSocketSendText,
 }
 
 impl Method {
-   pub const ALL: [Self; 12] = [
+   pub const ALL: [Self; 13] = [
       Self::NetworkingRequest,
       Self::LinkingOpenUrl,
       Self::SystemOverlayToast,
@@ -33,6 +34,7 @@ impl Method {
       Self::KeyboardDismiss,
       Self::HapticsPerform,
       Self::UpdatesRestart,
+      Self::WebSocketSendText,
    ];
 
    #[must_use]
@@ -50,6 +52,7 @@ impl Method {
          Self::KeyboardDismiss => "Keyboard.dismiss",
          Self::HapticsPerform => "Haptics.perform",
          Self::UpdatesRestart => "Updates.restart",
+         Self::WebSocketSendText => "WebSocket.sendText",
       }
    }
 

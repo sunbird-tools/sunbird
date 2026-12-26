@@ -27,6 +27,7 @@ use std::{
          Ordering,
       },
    },
+   time::Duration,
 };
 
 #[cfg(target_os = "ios")] use ios as backend;
@@ -37,8 +38,12 @@ use phoenix_ui_mobile::{
    encode,
    scale_radii,
 };
+use phoenix_wire::HostCall;
 
-use crate::discord;
+use crate::{
+   discord,
+   socket,
+};
 
 /// What to do with an observed frame.
 pub enum Action {
@@ -140,9 +145,53 @@ fn haptics_locks(change: impl FnOnce(&mut Vec<(u64, String)>)) {
    HAPTICS_DISABLED.store(!locks.is_empty(), Ordering::Release);
 }
 
+/// How long the guest's calls are held back for the host's names while a
+/// token may speak as another platform than the real one. Reading them takes
+/// 50 to 100 ms, and nothing once a start saved them.
+const NAMES_WAIT: Duration = Duration::from_secs(5);
+
+/// `call` as the frame which goes out in place of `frame`, the one it was
+/// read from. What a [`HostCall`] does not hold of the frame's header stays
+/// as the guest wrote it.
+pub fn reencoded(frame: &[u8], call: &HostCall) -> Vec<u8> {
+   const KEPT: [std::ops::Range<usize>; 2] = [1..2, 6..12];
+
+   let mut out = call.encode();
+   for kept in KEPT {
+      if let (Some(own), Some(written)) = (out.get_mut(kept.clone()), frame.get(kept)) {
+         own.copy_from_slice(written);
+      }
+   }
+   out
+}
+
+/// Holds the guest's first calls back until the host's names are read, when
+/// one of them may have to change before it leaves: without the names no
+/// request and no Identify can be told from any other call, and one which
+/// left as the guest wrote it would end a token that signed in as another
+/// platform.
+fn await_names() {
+   static GAVE_UP: AtomicBool = AtomicBool::new(false);
+
+   if crate::host::table().is_some()
+      || GAVE_UP.load(Ordering::Acquire)
+      || !phoenix_runtime::spoof::engaged()
+   {
+      return;
+   }
+   if !crate::host::wait(NAMES_WAIT) && !GAVE_UP.swap(true, Ordering::AcqRel) {
+      log::error!(
+         "platform: the host's names are not read, requests go out as the client wrote them"
+      );
+   }
+}
+
 /// A guest-to-host call that is not a UI batch. `frame` reads the whole frame,
-/// which only Discord's requests and theme need.
+/// which only Discord's requests, gateway frames and theme need.
 fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
+   if crate::PRESENTS_PLATFORMS {
+      await_names();
+   }
    if phoenix_runtime::remote::enabled()
       && let Some((module, method)) = phoenix_wire::HostCall::target(head)
    {
@@ -172,6 +221,8 @@ fn host_call(head: &[u8], frame: impl FnOnce() -> Vec<u8>) -> Action {
    }
    if discord::wants(head) {
       discord::intercept_call(&frame())
+   } else if socket::wants(head) {
+      socket::called(head, frame)
    } else {
       Action::Pass
    }

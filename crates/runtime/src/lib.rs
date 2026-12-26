@@ -69,6 +69,7 @@ pub mod presence;
 pub mod remote;
 pub mod repos;
 mod settings;
+pub mod spoof;
 pub mod store;
 pub mod timestamps;
 pub mod traffic;

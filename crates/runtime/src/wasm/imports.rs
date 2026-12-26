@@ -1531,6 +1531,47 @@ impl gateway_send::Host for Guest {
       };
       Ok(Ok(self.table.push(GatewaySendHook { id })?))
    }
+
+   fn spoof_platform(
+      &mut self,
+      platform: gateway_send::ClientPlatform,
+   ) -> wasmtime::Result<Resource<PlatformSpoof>> {
+      let id = NEXT_SPOOF.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      crate::spoof::ask(id, crate::spoof::Platform {
+         os:      platform.os.filter(|os| !os.trim().is_empty()),
+         browser: platform.browser,
+      });
+      Ok(self.table.push(PlatformSpoof { id })?)
+   }
+
+   fn current_platform(&mut self) -> Option<gateway_send::ClientPlatform> {
+      crate::spoof::current().map(|platform| {
+         gateway_send::ClientPlatform {
+            os:      platform.os,
+            browser: platform.browser,
+         }
+      })
+   }
+}
+
+/// A plugin's `gateway-send.spoof-platform` request, withdrawn when dropped.
+pub struct PlatformSpoof {
+   id: u64,
+}
+
+impl Drop for PlatformSpoof {
+   fn drop(&mut self) {
+      crate::spoof::withdraw(self.id);
+   }
+}
+
+static NEXT_SPOOF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl gateway_send::HostPlatformSpoof for Guest {
+   fn drop(&mut self, spoof: Resource<PlatformSpoof>) -> wasmtime::Result<()> {
+      self.table.delete(spoof)?;
+      Ok(())
+   }
 }
 
 impl gateway_send::HostSendHook for Guest {

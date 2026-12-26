@@ -470,6 +470,11 @@ struct FrameOp {
 /// they left.
 #[must_use]
 pub fn observe_send(frame_json: &str) -> SendAction {
+   // An Identify leaves as the platform its token signed in as. Neither it
+   // nor a Resume ever reaches the hooks.
+   if let Some(frame) = crate::spoof::frame(frame_json) {
+      return SendAction::Replace(frame);
+   }
    if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 || IN_JS.get() {
       return SendAction::Pass;
    }
