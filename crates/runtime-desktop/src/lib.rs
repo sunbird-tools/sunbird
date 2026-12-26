@@ -812,7 +812,6 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       discord_version::read_date(&ix);
       discord::install(&image, &ix);
       gateway_send::install(&image, &ix);
-      gateway_send::install_voice(&image, &ix);
       observers::install(&image, &ix);
       phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled)
    })();
