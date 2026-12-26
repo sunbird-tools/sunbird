@@ -1138,6 +1138,15 @@ pub struct MessageFold {
    pub other: String,
 }
 
+/// Why a plugin's secret could not be read or kept.
+#[derive(Clone, Debug, flub::Error)]
+pub enum SecretError {
+   #[error("this system keeps no secrets for plugins yet")]
+   NotOnThisPlatform,
+   #[error("{0}")]
+   Failed(String),
+}
+
 /// Why a theme or font change did not happen.
 #[derive(Clone, Debug)]
 pub enum LookError {
@@ -1783,6 +1792,22 @@ pub trait Platform: Sync {
    /// Show an existing export directory in the file manager. Blocks.
    fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The secret plugin `plugin` keeps as `name` in the system's store. Blocks,
+   /// also while the system asks the user to unlock the store.
+   fn secret(&self, _plugin: &str, _name: &str) -> Result<Option<String>, SecretError> {
+      Err(SecretError::NotOnThisPlatform)
+   }
+
+   /// Keeps `value` there, or removes what was kept when `None`. Blocks.
+   fn set_secret(
+      &self,
+      _plugin: &str,
+      _name: &str,
+      _value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      Err(SecretError::NotOnThisPlatform)
    }
 
    /// Native Save As dialog. Blocks until the user chooses a path or cancels.

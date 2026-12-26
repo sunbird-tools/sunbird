@@ -10,6 +10,7 @@ use std::{
       c_char,
       c_void,
    },
+   fmt::Write as _,
    io::Write as _,
    path::{
       Path,
@@ -87,11 +88,57 @@ fn osascript(line: &str, title: &str, body: &str) -> Option<String> {
       .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// What `security` exits with for an item that isn't there.
+const NOT_IN_KEYCHAIN: i32 = 44;
+
+/// Runs `security` on the user's keychain, `None` when the item isn't there.
+/// `input` goes to its stdin, since anyone can read a command line.
+fn security(args: &[&str], input: &str) -> Result<Option<String>, Error> {
+   let failed = |err: std::io::Error| platform(format!("security: {err}"));
+   let mut child = Command::new("/usr/bin/security")
+      .env_remove("DYLD_INSERT_LIBRARIES")
+      .args(args)
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .map_err(failed)?;
+   if let Some(mut stdin) = child.stdin.take() {
+      // A `security` that quit early says why itself.
+      let _ = stdin.write_all(input.as_bytes());
+   }
+   let output = child.wait_with_output().map_err(failed)?;
+   if output.status.success() {
+      return Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()));
+   }
+   if output.status.code() == Some(NOT_IN_KEYCHAIN) {
+      return Ok(None);
+   }
+   Err(platform(
+      String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+   ))
+}
+
+/// The service a plugin's keychain items are under.
+fn service(owner: &str) -> String {
+   format!("Sunbird plugin {owner}")
+}
+
 const AGENT_LABEL: &str = "tools.sunbird.launcher";
 
 fn launch_agent() -> Option<PathBuf> {
    std::env::var_os("HOME")
       .map(|home| PathBuf::from(home).join(format!("Library/LaunchAgents/{AGENT_LABEL}.plist")))
+}
+
+/// The text `hex` spells, two digits a byte.
+fn unhex(hex: &str) -> Option<String> {
+   let bytes = hex
+      .as_bytes()
+      .chunks(2)
+      .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
+      .collect::<Option<Vec<_>>>()?;
+   String::from_utf8(bytes).ok()
 }
 
 /// `&`, `<` and `>` escaped for a plist string.
@@ -196,6 +243,31 @@ impl DesktopHost for Host {
       } else {
          Err(fail("pbcopy failed".to_owned()))
       }
+   }
+
+   fn secret(owner: &str, name: &str) -> Result<Option<String>, Error> {
+      let item = ["find-generic-password", "-w", "-a", name, "-s"];
+      let Some(hex) = security(&[&item[..], &[&service(owner)]].concat(), "")? else {
+         return Ok(None);
+      };
+      unhex(hex.trim())
+         .map(Some)
+         .ok_or_else(|| platform("the keychain item is not one Sunbird made".to_owned()))
+   }
+
+   fn set_secret(owner: &str, name: &str, value: Option<&str>) -> Result<(), Error> {
+      let service = service(owner);
+      let Some(value) = value else {
+         let item = ["delete-generic-password", "-a", name, "-s", &service];
+         return security(&item, "").map(drop);
+      };
+      // As hex, which needs no quoting here and which `find` prints as it is.
+      let mut line = format!("add-generic-password -U -a {name} -s \"{service}\" -w ");
+      for byte in value.bytes() {
+         let _ = write!(line, "{byte:02x}");
+      }
+      line.push('\n');
+      security(&["-i"], &line).map(drop)
    }
 
    fn open(target: &str) -> Result<(), Error> {

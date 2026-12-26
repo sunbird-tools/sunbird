@@ -1039,6 +1039,118 @@ unsafe extern "system" {
       asynchronous: i32,
    ) -> i32;
    fn RegCloseKey(key: isize) -> i32;
+   fn CredReadW(
+      target: *const u16,
+      kind: u32,
+      flags: u32,
+      credential: *mut *mut CredentialW,
+   ) -> i32;
+   fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+   fn CredDeleteW(target: *const u16, kind: u32, flags: u32) -> i32;
+   fn CredFree(buffer: *mut c_void);
+}
+
+const CRED_TYPE_GENERIC: u32 = 1;
+/// Kept past the sign-in, and never roamed to the user's other machines.
+const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+const ERROR_NOT_FOUND: i32 = 1168;
+
+#[repr(C)]
+struct CredentialW {
+   flags:           u32,
+   kind:            u32,
+   target_name:     *const u16,
+   comment:         *const u16,
+   last_written:    [u32; 2],
+   blob_size:       u32,
+   blob:            *const u8,
+   persist:         u32,
+   attribute_count: u32,
+   attributes:      *const c_void,
+   target_alias:    *const u16,
+   user_name:       *const u16,
+}
+
+/// The credential `owner` keeps `name` under. Windows ignores the case of a
+/// target, so a capital is marked to keep `Code` and `code` apart.
+fn secret_target(owner: &str, name: &str) -> Vec<u16> {
+   let mut target = "Sunbird plugin ".to_owned();
+   for letter in owner.chars().chain(['/']).chain(name.chars()) {
+      if letter.is_ascii_uppercase() {
+         target.push('^');
+      }
+      target.push(letter);
+   }
+   wide(&target)
+}
+
+/// Whether credential call `call`, which returned `done`, found its target.
+fn found(done: i32, call: &str) -> Result<bool, Error> {
+   if done != 0 {
+      return Ok(true);
+   }
+   let err = std::io::Error::last_os_error();
+   if err.raw_os_error() == Some(ERROR_NOT_FOUND) {
+      return Ok(false);
+   }
+   Err(Error::Platform {
+      message: format!("{call}: {err}"),
+   })
+}
+
+fn secret(owner: &str, name: &str) -> Result<Option<String>, Error> {
+   let target = secret_target(owner, name);
+   let mut credential = ptr::null_mut();
+   // SAFETY: `target` is NUL-terminated, and `credential` takes the pointer.
+   let read = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut credential) };
+   if !found(read, "CredReadW")? {
+      return Ok(None);
+   }
+   // SAFETY: a read credential is live until it is freed here, and its blob is
+   // null only when it is empty.
+   let blob = unsafe {
+      let CredentialW { blob, blob_size, .. } = *credential;
+      let bytes = if blob.is_null() {
+         Vec::new()
+      } else {
+         std::slice::from_raw_parts(blob, blob_size as usize).to_vec()
+      };
+      CredFree(credential.cast());
+      bytes
+   };
+   String::from_utf8(blob).map(Some).map_err(|_| {
+      Error::Platform {
+         message: "the credential is not one Sunbird made".to_owned(),
+      }
+   })
+}
+
+fn set_secret(owner: &str, name: &str, value: Option<&str>) -> Result<(), Error> {
+   let target = secret_target(owner, name);
+   let Some(value) = value else {
+      // SAFETY: `target` is NUL-terminated.
+      let deleted = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+      return found(deleted, "CredDeleteW").map(drop);
+   };
+   let credential = CredentialW {
+      flags:           0,
+      kind:            CRED_TYPE_GENERIC,
+      target_name:     target.as_ptr(),
+      comment:         ptr::null(),
+      last_written:    [0; 2],
+      blob_size:       u32::try_from(value.len()).unwrap_or(u32::MAX),
+      blob:            value.as_ptr(),
+      persist:         CRED_PERSIST_LOCAL_MACHINE,
+      attribute_count: 0,
+      attributes:      ptr::null(),
+      target_alias:    ptr::null(),
+      user_name:       ptr::null(),
+   };
+   // SAFETY: `target` and `value` outlive the call, which copies them.
+   if unsafe { CredWriteW(&raw const credential, 0) } == 0 {
+      return Err(os_err("CredWriteW"));
+   }
+   Ok(())
 }
 
 /// `launcher` quoted and followed by `args`, as a Run value. UTF-16 keeps a
@@ -1430,6 +1542,14 @@ impl DesktopHost for Host {
 
    fn pick_path(pick: &Pick, save: Option<&str>) -> Result<Option<PathBuf>, Error> {
       pick_path(pick, save)
+   }
+
+   fn secret(owner: &str, name: &str) -> Result<Option<String>, Error> {
+      secret(owner, name)
+   }
+
+   fn set_secret(owner: &str, name: &str, value: Option<&str>) -> Result<(), Error> {
+      set_secret(owner, name, value)
    }
 
    fn notify(title: &str, body: &str) {
@@ -2005,5 +2125,33 @@ mod toast {
          };
          (updated == S_OK).then_some(())
       })
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn credentials_keep_owners_names_and_capitals_apart() {
+      // Plugin owners escape dots, so this test cannot replace a plugin's credential.
+      let owner = format!("test.{}", std::process::id());
+      let other = format!("{owner}-other");
+      let read = |owner: &str, name: &str| secret(owner, name).unwrap();
+      let most = "\u{e9}".repeat(512);
+
+      assert!(read(&owner, "code").is_none());
+      assert!(read(&owner, "Code").is_none());
+      set_secret(&owner, "code", Some("one")).unwrap();
+      set_secret(&owner, "code", Some(&most)).unwrap();
+      set_secret(&owner, "Code", Some("capital")).unwrap();
+      assert_eq!(read(&owner, "code"), Some(most));
+      assert_eq!(read(&other, "code"), None);
+
+      set_secret(&owner, "code", None).unwrap();
+      set_secret(&owner, "code", None).unwrap();
+      assert_eq!(read(&owner, "code"), None);
+      assert_eq!(read(&owner, "Code").as_deref(), Some("capital"));
+      set_secret(&owner, "Code", None).unwrap();
    }
 }

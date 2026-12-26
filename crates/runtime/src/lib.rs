@@ -132,6 +132,7 @@ pub use platform::{
    RoleColorPlace,
    RowAlign,
    RowLook,
+   SecretError,
    SelectEntry,
    Share,
    ShareSource,

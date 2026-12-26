@@ -33,7 +33,7 @@ const UTF8: usize = 4;
 unsafe extern "C" {}
 
 /// An autoreleased `NSString` of `text`.
-fn string(text: &str) -> Id {
+pub fn string(text: &str) -> Id {
    let allocated = send!(class(c"NSString"), "alloc"; Id);
    let string = send!(
       allocated,
@@ -46,7 +46,7 @@ fn string(text: &str) -> Id {
    send!(string, "autorelease"; Id)
 }
 
-fn text(string: Id) -> String {
+pub fn text(string: Id) -> String {
    if string.is_null() {
       return String::new();
    }

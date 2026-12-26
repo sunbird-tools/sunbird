@@ -28,6 +28,7 @@ pub mod json;
 pub mod pages;
 pub mod picks;
 pub mod regex;
+mod secrets;
 pub mod session;
 pub mod tabs;
 
@@ -166,12 +167,13 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 27] = [
+const GRANTED: [(&str, Option<Permission>); 28] = [
    ("types", None),
    ("entities", None),
    ("host", None),
    ("log", None),
    ("storage", None),
+   ("secrets", None),
    ("settings", None),
    ("ui", None),
    ("tweaks", None),

@@ -256,6 +256,7 @@ Both TypeScript manifests and Rust plugin attributes accept a single target (`pl
 | `phoenix.commands` | Slash commands in the message box. |
 | `phoenix.messages` | Local-only messages and interceptors for text you send. |
 | `phoenix.settings`, `phoenix.storage`, `phoenix.log` | Settings controls, per-plugin JSON storage, and log lines. |
+| `phoenix.secrets` | Small values in the system's own secret store. |
 | `phoenix.stores` | Read-only SQL over Phoenix's local cache. |
 | `phoenix.discord` | Discord API calls in your session, plus request and response interceptors. |
 | `phoenix.fetch` | HTTP requests to other hosts. |

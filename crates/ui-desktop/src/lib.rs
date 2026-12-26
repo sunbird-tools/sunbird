@@ -248,6 +248,17 @@ trait DesktopHost {
       Err(Error::Unsupported)
    }
 
+   /// The secret kept as `name` for `owner`. Blocks, also while the system asks
+   /// the user to unlock its store.
+   fn secret(_owner: &str, _name: &str) -> Result<Option<String>, Error> {
+      Err(Error::Unsupported)
+   }
+
+   /// Keeps `value`, or removes what was kept when `None`. Blocks.
+   fn set_secret(_owner: &str, _name: &str, _value: Option<&str>) -> Result<(), Error> {
+      Err(Error::Unsupported)
+   }
+
    fn notify(_title: &str, _body: &str) {}
 
    fn notify_caps() -> NotifyCaps {
@@ -500,6 +511,17 @@ pub fn save_path(suggested: &str) -> Result<Option<PathBuf>, Error> {
       ..Pick::ANY
    };
    Os::pick_path(&pick, Some(suggested))
+}
+
+/// The secret kept as `name` for `owner` in the user's keyring. Both hold only
+/// ASCII letters, digits, `-` and `_`. Blocks.
+pub fn secret(owner: &str, name: &str) -> Result<Option<String>, Error> {
+   Os::secret(owner, name)
+}
+
+/// Keeps `value` there, or removes what was kept when `None`. Blocks.
+pub fn set_secret(owner: &str, name: &str, value: Option<&str>) -> Result<(), Error> {
+   Os::set_secret(owner, name, value)
 }
 
 /// The pointer now, or `None` where this OS has no reader yet.

@@ -207,6 +207,7 @@ use phoenix_runtime::{
    Picker,
    Platform,
    Plugin,
+   SecretError,
    ShortcutSpec,
    SoundSource,
    Started,
@@ -273,6 +274,13 @@ static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::
 
 /// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
+
+fn secret_error(err: phoenix_ui_desktop::Error) -> SecretError {
+   match err {
+      phoenix_ui_desktop::Error::Unsupported => SecretError::NotOnThisPlatform,
+      phoenix_ui_desktop::Error::Platform { message } => SecretError::Failed(message),
+   }
+}
 
 /// What a wasm plugin's `floating-panel` record draws around its nodes.
 const fn panel_chrome(look: &FloatingPanelLook) -> floating_panels::Chrome {
@@ -1717,6 +1725,19 @@ impl Platform for Desktop {
 
    fn show_folder(&self, dir: &Path) -> Result<(), UiRefusal> {
       gpui_theme::show_dir(dir).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn secret(&self, plugin: &str, name: &str) -> Result<Option<String>, SecretError> {
+      phoenix_ui_desktop::secret(plugin, name).map_err(secret_error)
+   }
+
+   fn set_secret(
+      &self,
+      plugin: &str,
+      name: &str,
+      value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      phoenix_ui_desktop::set_secret(plugin, name, value).map_err(secret_error)
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {

@@ -42,6 +42,10 @@ use sunbird::plugin::{
       PatternFlags,
    },
    rewrite::intercept,
+   secrets::{
+      self,
+      SecretError,
+   },
    storage,
    types::{
       Icon,
@@ -125,6 +129,7 @@ enum Hook {
    Profile,
    Echo,
    Notes,
+   Secret,
    Send,
    Dialog,
    Color,
@@ -147,6 +152,7 @@ struct Held {
    _profile:  Option<Decorator>,
    _echo:     Option<Command>,
    _notes:    Option<Command>,
+   _secret:   Option<Command>,
    _send:     SendHook,
    typo:      Pattern,
 }
@@ -434,6 +440,46 @@ fn notes() -> CommandShape {
    ])
 }
 
+/// `/example-secret` demonstrates the secret store with disposable values.
+fn secret() -> CommandShape {
+   let option = |name: &str| {
+      CommandOption {
+         name: name.to_owned(),
+         description: format!("The {name}"),
+         kind: OptionKind::Text,
+         required: true,
+         ..Default::default()
+      }
+   };
+   let leaf = |name: &str, description: &str, options| {
+      Branch::Subcommand(Subcommand {
+         name: name.to_owned(),
+         description: description.to_owned(),
+         options,
+      })
+   };
+   CommandShape::Subcommands(vec![
+      leaf("get", "Checks whether the secret is stored", vec![option("name")]),
+      leaf("set", "Store a test value, not a real secret", vec![
+         option("name"),
+         option("value"),
+      ]),
+      leaf("delete", "Forgets a secret", vec![option("name")]),
+   ])
+}
+
+async fn change_secret(action: &str, name: String, value: String) -> Result<String, SecretError> {
+   match action {
+      "set" => secrets::set(name, value).await.map(|()| "kept".to_owned()),
+      "delete" => secrets::delete(name).await.map(|()| "forgotten".to_owned()),
+      // Desktop logs command replies, so never return the value.
+      _ => Ok(match secrets::get(name).await? {
+         Some(_) => "present".to_owned(),
+         None => "(nothing)".to_owned(),
+      }),
+   }
+}
+
 fn button(tag: Hook, label: &str, icon: &str) -> Result<(Node, Mounted), String> {
    let node = Node::create(tag.into(), &Component::Button(Button {
       label:    label.to_owned(),
@@ -520,6 +566,14 @@ impl Plugin for Example {
             "Shows what each kind of option gives a plugin",
             None,
             &notes(),
+         )
+         .ok(),
+         _secret:   declare_command(
+            Hook::Secret.into(),
+            "example-secret",
+            "Keeps a value in the system's secret store",
+            None,
+            &secret(),
          )
          .ok(),
          _send:     hook_send(Hook::Send.into()),
@@ -649,7 +703,19 @@ impl Plugin for Example {
       Outcome::Reply(text.unwrap_or_else(|| "(nothing)".to_owned()))
    }
 
-   async fn invoked(_tag: Hook, invocation: Invocation, _place: Place) -> Outcome {
+   async fn invoked(tag: Hook, invocation: Invocation, _place: Place) -> Outcome {
+      if let Hook::Secret = tag {
+         let mut texts = invocation.arguments.into_iter().map(|argument| {
+            match argument.value {
+               OptionValue::Text(text) => text,
+               _ => String::new(),
+            }
+         });
+         let name = texts.next().unwrap_or_default();
+         let value = texts.next().unwrap_or_default();
+         let done = change_secret(&invocation.path.concat(), name, value).await;
+         return Outcome::Reply(done.unwrap_or_else(|err| err.name().to_owned()));
+      }
       let values = invocation
          .arguments
          .into_iter()

@@ -16,6 +16,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
 mod history;
+#[cfg(target_os = "ios")] mod keychain;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
 mod icons;
@@ -26,6 +27,7 @@ mod js;
 #[cfg(any(target_os = "android", target_os = "ios"))] mod located;
 mod patches;
 mod picker;
+#[cfg(target_os = "android")] mod secrets;
 mod settings;
 mod socket;
 #[cfg(target_os = "android")] mod staff;
@@ -33,6 +35,7 @@ mod socket;
 mod themes;
 
 #[cfg(target_os = "ios")] pub use foundation::force_engine;
+#[cfg(target_os = "ios")] use keychain as secrets;
 
 pub(crate) use phoenix_runtime::highlight;
 
@@ -67,6 +70,7 @@ use phoenix_runtime::{
    PageSpec,
    Platform,
    Plugin,
+   SecretError,
    Started,
    ThemeInfo,
    Tweak,
@@ -156,6 +160,19 @@ impl Platform for Mobile {
 
    fn authorize(&self, request: &Authorization) -> Result<String, DiscordError> {
       discord::authorize(request)
+   }
+
+   fn secret(&self, plugin: &str, name: &str) -> Result<Option<String>, SecretError> {
+      secrets::get(plugin, name).map_err(SecretError::Failed)
+   }
+
+   fn set_secret(
+      &self,
+      plugin: &str,
+      name: &str,
+      value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      secrets::set(plugin, name, value).map_err(SecretError::Failed)
    }
 
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {

@@ -51,6 +51,7 @@ use phoenix_runtime::{
    PanelSpec,
    Picker,
    Platform,
+   SecretError,
    Share,
    ShareSources,
    ShortcutSpec,
@@ -174,6 +175,8 @@ struct State {
    pressing: VecDeque<ShortcutSpec>,
    /// The plugin's own settings page is on screen, which a recording needs.
    settings: bool,
+   /// The system's secret store, by owner and name.
+   secrets:  BTreeMap<(String, String), String>,
    discord:  Discord,
 }
 
@@ -340,6 +343,7 @@ impl Recorder {
             global:   Vec::new(),
             pressing: VecDeque::new(),
             settings: false,
+            secrets:  BTreeMap::new(),
             discord:  Discord::default(),
          }
       }))
@@ -778,6 +782,27 @@ impl Platform for Recorder {
 
    fn authorize(&self, _request: &Authorization) -> Result<String, DiscordError> {
       Err(DiscordError::Unsupported)
+   }
+
+   fn secret(&self, plugin: &str, name: &str) -> Result<Option<String>, SecretError> {
+      let key = (plugin.to_owned(), name.to_owned());
+      Ok(self.with(|state| state.secrets.get(&key).cloned()))
+   }
+
+   fn set_secret(
+      &self,
+      plugin: &str,
+      name: &str,
+      value: Option<&str>,
+   ) -> Result<(), SecretError> {
+      let key = (plugin.to_owned(), name.to_owned());
+      self.with(|state| {
+         match value {
+            Some(value) => state.secrets.insert(key, value.to_owned()),
+            None => state.secrets.remove(&key),
+         }
+      });
+      Ok(())
    }
 
    fn mark_read(&self, guilds: &[u64]) -> Result<(), DiscordError> {
