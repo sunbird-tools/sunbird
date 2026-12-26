@@ -860,6 +860,15 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "gif tab row",
+      families: DESKTOP,
+      run:      |ix| {
+         gif_picker::gif_tab_row(ix)
+            .map(|site| site.map_or_else(|| "no GIF tab".to_owned(), |site| format!("{site:#x}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "gif front page",
       families: DESKTOP,
       run:      |ix| gif_picker::gif_front_page(ix).and_then(|func| hookable(ix, func)),

@@ -617,7 +617,8 @@ pub struct ChannelToolbar {
    /// `button(out, id, id_len, icon: u16, tooltip: &mut SharedString,
    /// selected, _, cx) -> out`, the toolbar icon button builder.
    pub button:       usize,
-   /// Windows 2.0.101989 passes the app immediately after the selected flag.
+   /// Whether the builder takes the app right after the selected flag, as
+   /// from 2.0.101989.
    pub short_button: bool,
    /// `append(out, &mut toolbar, &mut button) -> out`, which pushes the button
    /// into the toolbar in place and then moves the toolbar to `out`.
@@ -638,11 +639,7 @@ pub struct ChannelToolbar {
 /// takes the id, sets its click handler, and appends it to the toolbar it
 /// returns with the last call before its first return past the build.
 pub fn channel_toolbar(ix: &Index<'_>) -> Found<ChannelToolbar> {
-   if ix.isa != (Isa::X86_64 { win64: true }) {
-      let (load, id) = exact_load(ix, TOOLBAR_MEMBERS_ID)?;
-      return toolbar_at(ix, load, id);
-   }
-   // Windows 2.0.101989 reuses the member list id in other views.
+   // From 2.0.101989 other views use the member list id too.
    let loads = ix
       .text(TOOLBAR_MEMBERS_ID)
       .into_iter()
@@ -754,34 +751,54 @@ fn toolbar_at(ix: &Index<'_>, load: usize, members_id: usize) -> Found<ChannelTo
    })
 }
 
-/// Distinguish the Windows builders by their complete trailing argument layout.
+/// Distinguish the builders by their complete trailing argument layout, on
+/// x86-64 in the stack slots. arm64 takes it all in registers, where the
+/// builder passes the app on as the last argument of its one call.
 fn short_toolbar_button(ix: &Index<'_>, button: usize) -> Found<bool> {
-   Ok(if ix.isa == (Isa::X86_64 { win64: true }) {
-      let func = ix.func(button)?;
-      match super::stack_arity(ix, &func) {
-         Some(8) => false,
-         Some(7) => {
-            let mut sizes = [0; 3];
-            flow::walk(ix.isa, &super::framed_steps(&func), |_, step, vals| {
-               if let Op::Load {
-                  base, offset, size, ..
-               } = step.op
-                  && let Val::Stack(at) = vals[usize::from(base)]
-                  && let Some(arg @ 4..=6) = super::stack_arg(ix, at + offset)
-               {
-                  sizes[arg - 4] = sizes[arg - 4].max(size);
-               }
-            });
-            if sizes != [8, 1, 8] {
-               return Err("unrecognized toolbar button arguments".into());
+   const APP_PASSED: Reg = 7;
+   let func = ix.func(button)?;
+   if ix.isa == Isa::Aarch64 {
+      let steps = func.flat_steps();
+      let passes_on = |app: Reg| {
+         let mut passed = false;
+         flow::follow(ix.isa, &steps, app, |step, holds| {
+            passed |= flow::calls(step) && holds(APP_PASSED);
+         });
+         passed
+      };
+      return match (passes_on(5), passes_on(6)) {
+         (true, false) => Ok(true),
+         (false, true) => Ok(false),
+         _ => Err("unknown toolbar button signature".into()),
+      };
+   }
+   match super::stack_arity(ix, &func) {
+      Some(8) => Ok(false),
+      Some(7) => {
+         let mut sizes = [0; 3];
+         flow::walk(ix.isa, &super::framed_steps(&func), |_, step, vals| {
+            if let Op::Load {
+               base, offset, size, ..
+            } = step.op
+               && let Val::Stack(at) = vals[usize::from(base)]
+               && let Some(arg @ 4..=6) = super::stack_arg(ix, at + offset)
+            {
+               sizes[arg - 4] = sizes[arg - 4].max(size);
             }
-            true
-         },
-         _ => return Err("unknown toolbar button signature".into()),
-      }
-   } else {
-      false
-   })
+         });
+         // System V has the tooltip and the selected flag in registers.
+         let trailing = if ix.isa == (Isa::X86_64 { win64: true }) {
+            [8, 1, 8]
+         } else {
+            [0, 0, 8]
+         };
+         if sizes != trailing {
+            return Err("unrecognized toolbar button arguments".into());
+         }
+         Ok(true)
+      },
+      _ => Err("unknown toolbar button signature".into()),
+   }
 }
 
 /// Where a click handler setter stores the handler in the button it takes,

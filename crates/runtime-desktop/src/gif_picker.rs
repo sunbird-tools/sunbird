@@ -34,6 +34,7 @@ use crate::{
    },
    gpui::{
       self,
+      RawAnyElement,
       RawDiv,
       RcFnVtbl,
       gpui_px,
@@ -69,6 +70,7 @@ const SELECT_REMS: f32 = 10.0;
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    hook_front_page(image, ix);
+   hook_tab(image, ix);
    let found = match crate::located::get("gif_picker::gif_picker", || gif_picker::gif_picker(ix)) {
       Ok(found) => found,
       Err(err) => {
@@ -93,6 +95,74 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    }
    hook_bar(image, &found);
+}
+
+type TabRowFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+
+static TAB_ROW: OnceLock<TabRowFn> = OnceLock::new();
+
+/// Hooks the header row of the GIF tab that newer builds open in the picker's
+/// place.
+fn hook_tab(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let site = match crate::located::get("gif_picker::gif_tab_row", || gif_picker::gif_tab_row(ix)) {
+      Ok(Some(site)) => site,
+      Ok(None) => return,
+      Err(err) => {
+         log::warn!("gif picker: {err}, plugin buttons stay out of Discord's GIF tab");
+         return;
+      },
+   };
+   if !crate::X86_CODE {
+      log::info!("gif picker: call sites are hooked on x86-64 only, no buttons in the GIF tab");
+      return;
+   }
+   // SAFETY: runs from `prepare` before Discord's threads, and `child` takes
+   // the row and the search box and returns the row.
+   if let Some(orig) = unsafe {
+      crate::hook_call::<TabRowFn>(image, site, tab_row as *const () as usize, "gif tab row")
+   } {
+      let _ = TAB_ROW.set(orig);
+      log::info!("gif picker: hooked the GIF tab's row @ {site:#x}");
+   }
+}
+
+/// `child(row, search)`, with the plugin buttons after the search box.
+unsafe extern "C" fn tab_row(row: *mut c_void, search: *mut c_void) -> *mut c_void {
+   let orig = *TAB_ROW
+      .get()
+      .expect("the detour only runs once TAB_ROW is set");
+   // SAFETY: the call's own arguments.
+   let row = unsafe { orig(row, search) };
+   // This tab's searches are not seen, so a provider change opens it again.
+   *lock(&SEARCHED) = None;
+   if lock(&BUTTONS).is_empty() {
+      return row;
+   }
+   buttons::push_component(row, "sunbird-gif-tab", &raw const TAB_VTBL)
+}
+
+static TAB_VTBL: RcFnVtbl = RcFnVtbl::for_u64(call_tab as *const c_void);
+
+/// `Fn::call(&self, (&mut Window, &mut App)) -> AnyElement` on x86-64.
+unsafe extern "C" fn call_tab(
+   out: *mut RawAnyElement,
+   _data: *const u64,
+   _window: usize,
+   app: usize,
+) -> *mut RawAnyElement {
+   let row = || {
+      let row = h_row(0.0, false)?;
+      Some(
+         cells()
+            .into_iter()
+            .fold(row, |row, (cell, _)| push_div(row, cell)),
+      )
+   };
+   if let Some(element) = buttons::component_element(app, row) {
+      // SAFETY: `out` is Discord's `AnyElement` return slot.
+      unsafe { out.write(element) };
+   }
+   out
 }
 
 type FrontPageFn = unsafe extern "C" fn(*mut u64, usize, usize) -> *mut u64;
@@ -391,7 +461,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 pub fn buttons_ready() -> bool {
-   SEARCH_BAR.get().is_some() || ROW_CHILD.get().is_some()
+   SEARCH_BAR.get().is_some() || ROW_CHILD.get().is_some() || TAB_ROW.get().is_some()
 }
 
 /// Adds or replaces the button with `button.id` and redraws.
