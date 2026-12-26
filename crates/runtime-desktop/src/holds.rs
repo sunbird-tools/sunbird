@@ -76,6 +76,7 @@ pub enum Hold {
    Autoscroll,
    NativeTitlebar,
    NoMessageFade,
+   StillTypingDots,
    RoleColors(RoleColorPlace),
    CtrlEnterSend,
    GifPaste,
@@ -121,6 +122,7 @@ impl Hold {
          Self::Autoscroll => "middle-click scrolling",
          Self::NativeTitlebar => "titlebar",
          Self::NoMessageFade => "message fade",
+         Self::StillTypingDots => "typing dots",
          Self::RoleColors(RoleColorPlace::Mentions) => "mention role colors",
          Self::RoleColors(RoleColorPlace::MemberList) => "member list role colors",
          Self::RoleColors(RoleColorPlace::VoiceUsers) => "voice user role colors",
@@ -209,6 +211,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::NoMessageFade => crate::message_fade::ready(),
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::StillTypingDots => crate::typing_dots::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::StillTypingDots => false,
       #[cfg(x86_desktop)]
       Hold::RoleColors(place) => crate::role_colors::ready(place),
       #[cfg(not(x86_desktop))]
@@ -309,6 +315,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::FolderColumn
          | Hold::HorizontalServers(_)
          | Hold::NoMessageFade
+         | Hold::StillTypingDots
          | Hold::RoleColors(_)
          | Hold::NoDeleteConfirm
          | Hold::NativeTitlebar
@@ -380,6 +387,8 @@ fn apply(held: &[Held]) {
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
+   #[cfg(all(windows, x86_desktop))]
+   crate::typing_dots::enable(held.iter().any(|entry| entry.hold == Hold::StillTypingDots));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]

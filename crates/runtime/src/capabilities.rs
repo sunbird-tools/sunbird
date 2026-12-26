@@ -109,6 +109,7 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::WheelLineHeight
          | Tweak::MiddleClickAutoscroll
          | Tweak::NoAnimationMessageFade
+         | Tweak::NoAnimationTypingDots
          | Tweak::RoleColors(_)
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
@@ -139,7 +140,9 @@ impl Tweak {
          Self::RoleColors(_) if arch != "x86_64" || !matches!(os, "windows" | "linux") => {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::ExpandedMessageToolbar if (os, arch) != ("windows", "x86_64") => {
+         Self::ExpandedMessageToolbar | Self::NoAnimationTypingDots
+            if (os, arch) != ("windows", "x86_64") =>
+         {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
@@ -167,6 +170,17 @@ mod tests {
       Tweak,
       UiRefusal,
    };
+
+   #[test]
+   fn typing_dots_require_windows_x64() {
+      let dots = "no-animation-typing-dots".parse::<Tweak>().unwrap();
+      assert_eq!(dots, Tweak::NoAnimationTypingDots);
+      assert!(dots.check_desktop(("windows", "x86_64")).is_ok());
+      for host in [("windows", "aarch64"), ("linux", "x86_64"), ("macos", "x86_64")] {
+         assert!(matches!(dots.check_desktop(host), Err(UiRefusal::NotOnThisPlatform)));
+      }
+      assert!(MobileTweak::try_from(dots).is_err());
+   }
 
    #[test]
    fn role_colors_require_a_supported_desktop() {

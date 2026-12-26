@@ -126,6 +126,8 @@ pub mod stream;
 #[cfg(desktop_locators)]
 pub mod stream_source;
 #[cfg(desktop_locators)]
+pub mod typing_dots;
+#[cfg(desktop_locators)]
 pub mod user_link;
 #[cfg(desktop_locators)]
 pub mod user_panel;
@@ -1454,6 +1456,18 @@ pub const LOCATORS: &[Locator] = &[
             Ok("arm64 not supported yet".to_owned())
          } else {
             message_fade::message_fade(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "typing dots",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            typing_dots::pulse(ix).map(|site| format!("pulse {site:#x}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
          }
       },
    },

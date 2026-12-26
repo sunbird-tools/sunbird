@@ -187,6 +187,8 @@ names! {
       /// New and deleted messages appear and disappear without fading.
       /// x86-64 only.
       NoAnimationMessageFade = "no-animation-message-fade",
+      /// Keep the native typing dots still. Windows x86-64 only.
+      NoAnimationTypingDots = "no-animation-typing-dots",
       /// User mentions in messages take the member's role color, text and pill, as
       /// Discord's own mentions of a role do. x86-64 desktop.
       RoleColorMentions = "role-color-mentions",
