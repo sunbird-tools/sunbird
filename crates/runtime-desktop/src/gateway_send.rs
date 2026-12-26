@@ -5,6 +5,11 @@
 use std::{
    collections::VecDeque,
    ffi::c_void,
+   hash::{
+      DefaultHasher,
+      Hash as _,
+      Hasher as _,
+   },
    panic::{
       self,
       AssertUnwindSafe,
@@ -28,12 +33,14 @@ use phoenix_hook::image::Image;
 use phoenix_runtime::gateway::{
    SendAction,
    observe_send,
+   observe_voice_send,
 };
 use phoenix_sigs::{
    Found,
    locate::gateway::{
       self,
       GatewayRecv,
+      VoiceGatewaySend,
       WS_MESSAGE_TEXT_TAG,
    },
 };
@@ -102,6 +109,58 @@ struct Stream {
 
 static FRAMES: Mutex<VecDeque<Frame>> = Mutex::new(VecDeque::new());
 static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
+
+// sret (Poll<Result<(), WsError>>), this (Send), &mut Context
+type VoiceSendPollFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
+// sret (Bytes), &mut Vec<u8>
+type BytesFromVecFn = unsafe extern "C" fn(*mut c_void, *mut RawVec) -> *mut c_void;
+// &mut Message
+type DropMsgFn = unsafe extern "C" fn(*mut c_void);
+
+struct VoiceInstalled {
+   send_poll:      VoiceSendPollFn,
+   bytes_from_vec: BytesFromVecFn,
+   drop_msg:       DropMsgFn,
+   host_alloc:     Option<HostAllocFn>,
+   layout:         VoiceGatewaySend,
+}
+
+static VOICE: OnceLock<VoiceInstalled> = OnceLock::new();
+static VOICE_QUEUED: Mutex<QueuedFrames> = Mutex::new(QueuedFrames(VecDeque::new()));
+const MAX_VOICE_MSG_SIZE: usize = 128;
+const MAX_VOICE_QUEUED: usize = 64;
+
+/// The frames the hooks already ran on that still wait in their `Send` future,
+/// by the future's address. The text's hash tells a retry from a new frame,
+/// since a canceled future leaves its entry behind and its address is reused.
+/// The text itself can hold the voice session's token, so it is never kept.
+struct QueuedFrames(VecDeque<(usize, u64)>);
+
+impl QueuedFrames {
+   fn holds(&self, future: usize, text: &str) -> bool {
+      self.0.contains(&(future, hash(text)))
+   }
+
+   /// Records what `future` holds after a poll, `None` once it sent its frame.
+   fn update(&mut self, future: usize, text: Option<&str>) {
+      self.0.retain(|(at, _)| *at != future);
+      if let Some(text) = text {
+         if self.0.len() == MAX_VOICE_QUEUED {
+            self.0.pop_front();
+         }
+         self.0.push_back((future, hash(text)));
+      }
+   }
+}
+
+fn hash(text: &str) -> u64 {
+   let mut hasher = DefaultHasher::new();
+   text.hash(&mut hasher);
+   hasher.finish()
+}
+
+#[repr(C, align(8))]
+struct MsgBuf([u8; MAX_VOICE_MSG_SIZE]);
 
 #[derive(Serialize)]
 struct Dispatch<'a, T> {
@@ -486,3 +545,234 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
    vec.len = new_len;
 }
 
+/// Hooks Discord Phoenix's voice gateway `Send::poll` for
+/// `phoenix.voice.onSend` and `gateway-send.intercept-voice`.
+pub fn install_voice(image: &Image<'static>, ix: &LazyIndex<'_>) {
+   let layout = match crate::located::get("gateway::voice_send", || gateway::voice_send(ix)) {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("voice gateway send: {err}, phoenix.voice.onSend inactive");
+         return;
+      },
+   };
+   if layout.msg_size > MAX_VOICE_MSG_SIZE {
+      log::warn!(
+         "voice gateway send: Option<Message> size {:#x} exceeds buffer limit, inactive",
+         layout.msg_size
+      );
+      return;
+   }
+   let bytes_from_vec_addr = match crate::sret_wrap(layout.bytes_from_vec) {
+      Ok(addr) => addr,
+      Err(err) => {
+         log::warn!("voice gateway send: {err}");
+         return;
+      },
+   };
+   // SAFETY: `layout.send_poll` is the verified voice `Send::poll` entry, and
+   // `voice_send_poll_detour` matches its x86-order sret ABI (`hook_sret` wraps
+   // arm64).
+   let Some(send_poll) = (unsafe {
+      crate::hook_sret::<VoiceSendPollFn>(
+         image,
+         layout.send_poll,
+         voice_send_poll_detour as *const () as usize,
+         "voice gateway send",
+      )
+   }) else {
+      return;
+   };
+   // SAFETY: verified `Bytes::from(Vec<u8>)` (behind `sret_wrap` on arm64) and
+   // `drop_in_place::<Message>` entries.
+   let (bytes_from_vec, drop_msg) = unsafe {
+      (
+         std::mem::transmute::<usize, BytesFromVecFn>(bytes_from_vec_addr),
+         std::mem::transmute::<usize, DropMsgFn>(layout.drop_msg),
+      )
+   };
+   let (host_alloc, _) = host_allocator();
+   if host_alloc.is_none() {
+      log::warn!("voice gateway send: no host allocator, frames can't be replaced");
+   }
+   let _ = VOICE.set(VoiceInstalled {
+      send_poll,
+      bytes_from_vec,
+      drop_msg,
+      host_alloc,
+      layout,
+   });
+   log::info!(
+      "voice gateway send: hooked Send::poll at {:#x} (msg {:#x}, ptr +{:#x}, len +{:#x})",
+      layout.send_poll,
+      layout.msg_size,
+      layout.ptr_offset,
+      layout.len_offset
+   );
+}
+
+unsafe extern "C" fn voice_send_poll_detour(
+   sret: *mut c_void,
+   this: *mut c_void,
+   cx: *mut c_void,
+) -> *mut c_void {
+   let voice = VOICE
+      .get()
+      .expect("voice_send_poll_detour only runs after VOICE is set");
+   if this.is_null() {
+      // SAFETY: forwards to the original voice `Send::poll`.
+      return unsafe { (voice.send_poll)(sret, this, cx) };
+   }
+
+   let layout = voice.layout;
+   let mut dropped = false;
+
+   let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+      // SAFETY: `this` is a live `Send` future, and `text` is not used once a
+      // verdict replaces or drops its message.
+      let Some(text) = (unsafe { queued_text(this, &layout) }) else {
+         return;
+      };
+      if !text.trim_start().starts_with('{')
+         || VOICE_QUEUED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .holds(this.addr(), text)
+      {
+         return;
+      }
+      match observe_voice_send(text) {
+         SendAction::Pass => {},
+         SendAction::Drop => {
+            // SAFETY: drops the live `Message::Text` and replaces it with
+            // `None`.
+            unsafe {
+               (voice.drop_msg)(this);
+               this.cast::<u64>().write(layout.none_tag);
+            }
+            dropped = true;
+         },
+         SendAction::Replace(new_json) => {
+            // SAFETY: `this` holds a live `Message::Text`.
+            unsafe { replace_voice_message(this, new_json.as_bytes(), voice) };
+         },
+      }
+   }))
+   .map_err(|_| log::error!("voice gateway send: detour panicked"));
+
+   if dropped {
+      if !sret.is_null() {
+         // SAFETY: `sret` points to `Poll<Result<(), WsError>>`; writing
+         // `layout.ok_tag` produces `Ready(Ok(()))`.
+         unsafe { sret.cast::<u8>().write(layout.ok_tag) };
+      }
+      return sret;
+   }
+
+   // SAFETY: forwards to original voice `Send::poll`.
+   let res = unsafe { (voice.send_poll)(sret, this, cx) };
+   // SAFETY: `sret` holds the `Poll<Result<(), WsError>>` discriminant byte.
+   let pending = !sret.is_null() && unsafe { sret.cast::<u8>().read() } == layout.pending_tag;
+   // A poll that waits only on the flush has already taken the message.
+   // SAFETY: the caller still owns the `Send` future it polled.
+   let text = pending
+      .then(|| unsafe { queued_text(this, &layout) })
+      .flatten();
+   VOICE_QUEUED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .update(this.addr(), text);
+   res
+}
+
+/// The text frame `future` has yet to hand to its socket.
+///
+/// # Safety
+///
+/// `future` points to a live voice `Send` future, which starts with
+/// `Option<Message>`, and its message outlives the returned text.
+unsafe fn queued_text<'a>(future: *mut c_void, layout: &VoiceGatewaySend) -> Option<&'a str> {
+   // SAFETY: the tag is the future's first word.
+   if unsafe { future.cast::<u64>().read() } != layout.text_tag {
+      return None;
+   }
+   // SAFETY: `layout.ptr_offset` and `layout.len_offset` are verified offsets
+   // inside `Message::Text(Utf8Bytes)` within `layout.msg_size`.
+   let (ptr, len) = unsafe {
+      (
+         future
+            .byte_add(layout.ptr_offset)
+            .cast::<*const u8>()
+            .read(),
+         future.byte_add(layout.len_offset).cast::<usize>().read(),
+      )
+   };
+   if ptr.is_null() || len == 0 || len > MAX_FRAME_LEN {
+      return None;
+   }
+   // SAFETY: `ptr` points to `len` valid bytes of the `Utf8Bytes` payload.
+   str::from_utf8(unsafe { slice::from_raw_parts(ptr, len) }).ok()
+}
+
+/// Replaces the live `Message::Text` at `this` with `new_bytes` allocated via
+/// the host allocator, or logs why it kept the original.
+///
+/// # Safety
+///
+/// `this` points to a live `Message::Text` of size `voice.layout.msg_size`.
+unsafe fn replace_voice_message(this: *mut c_void, new_bytes: &[u8], voice: &VoiceInstalled) {
+   let Some(alloc) = voice.host_alloc else {
+      log::warn!("voice.onSend: cannot replace payload without host allocator");
+      return;
+   };
+   let new_len = new_bytes.len();
+   if new_len == 0 || new_len > MAX_FRAME_LEN {
+      log::warn!("voice.onSend: replacement of {new_len} bytes refused, original sent");
+      return;
+   }
+   // SAFETY: host `__rust_alloc(new_len, 1)`.
+   let new_ptr = unsafe { alloc(new_len, 1) };
+   if new_ptr.is_null() {
+      return;
+   }
+   // SAFETY: freshly allocated buffer of `new_len` bytes.
+   unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), new_ptr, new_len) };
+
+   let layout = voice.layout;
+   let mut raw = RawVec {
+      cap: new_len,
+      ptr: new_ptr,
+      len: new_len,
+   };
+   let mut buf = MsgBuf([0u8; MAX_VOICE_MSG_SIZE]);
+   buf.0[..8].copy_from_slice(&layout.text_tag.to_le_bytes());
+   // SAFETY: `buf` is 8-byte aligned and at least `layout.msg_size` bytes.
+   // `bytes_from_vec` consumes `raw` and initializes `Bytes` at `bytes_offset`.
+   unsafe {
+      let bytes_out = buf.0.as_mut_ptr().add(layout.bytes_offset).cast::<c_void>();
+      (voice.bytes_from_vec)(bytes_out, &raw mut raw);
+      (voice.drop_msg)(this);
+      ptr::copy_nonoverlapping(buf.0.as_ptr(), this.cast::<u8>(), layout.msg_size);
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn queued_frames_tell_retries_from_new_frames() {
+      let mut queued = QueuedFrames(VecDeque::new());
+      queued.update(1, Some("a"));
+      assert!(queued.holds(1, "a"));
+      // A new frame at a canceled future's address.
+      assert!(!queued.holds(1, "b"));
+      queued.update(1, None);
+      assert!(!queued.holds(1, "a"));
+
+      for future in 0..=MAX_VOICE_QUEUED {
+         queued.update(future, Some("a"));
+      }
+      assert!(!queued.holds(0, "a"));
+      assert!(queued.holds(1, "a"));
+   }
+}

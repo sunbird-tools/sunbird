@@ -898,6 +898,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "voice gateway send",
+      families: DESKTOP,
+      run:      |ix| gateway::voice_send(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "voice join",
       families: DESKTOP,
       run:      |ix| {

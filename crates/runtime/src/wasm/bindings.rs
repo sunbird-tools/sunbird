@@ -6,6 +6,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/entities.[method]message.json": trappable,
       "sunbird:plugin/gateway.[method]payload.json": trappable,
       "sunbird:plugin/gateway-send.intercept": trappable,
+      "sunbird:plugin/gateway-send.intercept-voice": trappable,
       "sunbird:plugin/messages.hook-send": trappable,
       "sunbird:plugin/messages.hook-emoji-picks": trappable,
       "sunbird:plugin/messages.hook-sticker-picks": trappable,

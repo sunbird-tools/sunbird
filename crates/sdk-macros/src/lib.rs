@@ -882,6 +882,37 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "voice-send-handler",
+         grant:   Some(("gateway_send", gateway_send)),
+         methods: &["voice_send"],
+         items:   quote! {
+            /// A voice gateway JSON frame the client is about to send, with an
+            /// opcode `gateway_send::intercept_voice` hooked. `d` is its `d` as
+            /// JSON. Desktop only.
+            fn voice_send(
+               _tag: Tag,
+               _op: u32,
+               _d: String,
+            ) -> #handlers::gateway_send_handler::Verdict {
+               #handlers::gateway_send_handler::Verdict::Keep
+            }
+         },
+         forward: quote! {
+            impl #handlers::voice_send_handler::Guest for SunbirdExports {
+               fn on_voice_send(
+                  tag: u32,
+                  op: u32,
+                  d: String,
+               ) -> #handlers::gateway_send_handler::Verdict {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::gateway_send_handler::Verdict::Keep;
+                  };
+                  <#ty as Plugin>::voice_send(tag, op, d)
+               }
+            }
+         },
+      },
+      Handler {
          export:  "discord-handler",
          grant:   Some(("discord_read", discord)),
          methods: &["discord_response"],
@@ -1036,6 +1067,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       .into_iter()
       .filter(|handler| {
          (handler.export == "settings-handler" && plugin.settings.is_some())
+            // `voice-send-handler` takes its verdict type from this interface.
+            || (handler.export == "gateway-send-handler"
+               && implemented.iter().any(|name| name == "voice_send"))
             || handler
                .methods
                .iter()

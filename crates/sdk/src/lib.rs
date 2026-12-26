@@ -6,7 +6,7 @@
 //! decoration places and account switches by name, so a new one never changes
 //! it and plugins built before it keep loading. [`Event`], [`Tweak`], [`Api`],
 //! [`Slot`], [`Decoration`] and [`AccountSwitch`] type the names this SDK
-//! knows, and [`SendOp`] the opcodes.
+//! knows, and [`SendOp`] and [`VoiceSendOp`] the opcodes.
 
 pub use sunbird_sdk_macros::{
    Choice,
@@ -122,6 +122,50 @@ impl TryFrom<u32> for SendOp {
          3 => Ok(Self::PresenceUpdate),
          4 => Ok(Self::VoiceStateUpdate),
          8 => Ok(Self::RequestGuildMembers),
+         other => Err(other),
+      }
+   }
+}
+
+/// Opcodes of voice gateway JSON frames the client sends.
+///
+/// Used with `gateway_send::intercept_voice`. Any other opcode works too,
+/// except Voice Identify (0) and Resume (7), which carry the voice session's
+/// credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VoiceSendOp {
+   SelectProtocol,
+   Heartbeat,
+   Speaking,
+   Video,
+   SinkWants,
+}
+
+impl VoiceSendOp {
+   /// The opcode the host takes.
+   #[must_use]
+   pub const fn op(self) -> u32 {
+      match self {
+         Self::SelectProtocol => 1,
+         Self::Heartbeat => 3,
+         Self::Speaking => 5,
+         Self::Video => 12,
+         Self::SinkWants => 15,
+      }
+   }
+}
+
+impl TryFrom<u32> for VoiceSendOp {
+   type Error = u32;
+
+   fn try_from(op: u32) -> Result<Self, u32> {
+      match op {
+         1 => Ok(Self::SelectProtocol),
+         3 => Ok(Self::Heartbeat),
+         5 => Ok(Self::Speaking),
+         12 => Ok(Self::Video),
+         15 => Ok(Self::SinkWants),
          other => Err(other),
       }
    }

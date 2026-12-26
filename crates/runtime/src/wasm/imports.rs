@@ -77,6 +77,7 @@ use crate::{
       Owner,
       SendAction,
       SendHandler,
+      SendTarget,
       WasmSend,
    },
    permissions::{
@@ -1522,11 +1523,31 @@ impl gateway_send::Host for Guest {
       tag: u32,
       op: u32,
    ) -> wasmtime::Result<Result<Resource<GatewaySendHook>, gateway_send::SendError>> {
+      self.register_send(SendTarget::Gateway, tag, op)
+   }
+
+   fn intercept_voice(
+      &mut self,
+      tag: u32,
+      op: u32,
+   ) -> wasmtime::Result<Result<Resource<GatewaySendHook>, gateway_send::SendError>> {
+      self.register_send(SendTarget::Voice, tag, op)
+   }
+}
+
+impl Guest {
+   fn register_send(
+      &mut self,
+      target: SendTarget,
+      tag: u32,
+      op: u32,
+   ) -> wasmtime::Result<Result<Resource<GatewaySendHook>, gateway_send::SendError>> {
       let handler = SendHandler::Wasm {
          session: self.session.clone(),
          tag,
       };
-      let Some(id) = crate::gateway::register_send_hook(&self.plugin.name, op, handler) else {
+      let Some(id) = crate::gateway::register_send_hook(target, &self.plugin.name, op, handler)
+      else {
          return Ok(Err(gateway_send::SendError::Refused));
       };
       Ok(Ok(self.table.push(GatewaySendHook { id })?))
@@ -1540,13 +1561,22 @@ impl gateway_send::HostSendHook for Guest {
    }
 }
 
-/// Runs the wasm send hooks `hooks` in turn on `frame`, a gateway frame with
-/// opcode `op` the client is about to send, each on the `d` the ones before it
-/// left. A gone, busy or trapped store keeps the frame.
+/// Runs the wasm send hooks `hooks` in turn on `frame`, a gateway or voice
+/// gateway frame with opcode `op` the client is about to send, each on the `d`
+/// the ones before it left. A gone, busy or trapped store keeps the frame.
 #[must_use]
-pub(crate) fn intercept_gateway_send(hooks: &[WasmSend], op: u32, frame: &str) -> SendAction {
+pub(crate) fn intercept_gateway_send(
+   target: SendTarget,
+   hooks: &[WasmSend],
+   op: u32,
+   frame: &str,
+) -> SendAction {
    let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(frame) else {
       return SendAction::Pass;
+   };
+   let label = match target {
+      SendTarget::Gateway => "gateway send",
+      SendTarget::Voice => "voice gateway send",
    };
    let mut changed = false;
    for hook in hooks {
@@ -1557,17 +1587,30 @@ pub(crate) fn intercept_gateway_send(hooks: &[WasmSend], op: u32, frame: &str) -
          continue;
       }
       let d = fields.get("d").map_or("null", |d| d.get()).to_owned();
-      let verdict = session.blocking("gateway send", async |accessor, exports| {
-         let Some(handler) = exports.gateway_send.as_ref() else {
-            return Ok(FrameVerdict::Keep);
-         };
-         handler.call_on_send(accessor, hook.tag, op, d).await
+      let verdict = session.blocking(label, async |accessor, exports| {
+         match target {
+            SendTarget::Gateway => {
+               let Some(handler) = exports.gateway_send.as_ref() else {
+                  return Ok(FrameVerdict::Keep);
+               };
+               handler.call_on_send(accessor, hook.tag, op, d).await
+            },
+            SendTarget::Voice => {
+               let Some(handler) = exports.voice_send.as_ref() else {
+                  return Ok(FrameVerdict::Keep);
+               };
+               handler.call_on_voice_send(accessor, hook.tag, op, d).await
+            },
+         }
       });
       match verdict {
          Some(FrameVerdict::Drop) => return SendAction::Drop,
          Some(FrameVerdict::Replace(d)) => {
             let Ok(d) = RawValue::from_string(d) else {
-               log::warn!("[{}] a gateway send hook's `d` is not JSON, frame kept", hook.plugin);
+               log::warn!(
+                  "[{}] a {label} hook's `d` is not JSON, frame kept",
+                  hook.plugin
+               );
                continue;
             };
             changed |= fields.get("d").is_none_or(|current| current.get() != d.get());
