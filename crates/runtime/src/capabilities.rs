@@ -116,7 +116,8 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::FolderColumn
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons
-         | Tweak::Folders(_) => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::Folders(_)
+         | Tweak::LinksIn(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -156,7 +157,10 @@ impl Tweak {
             Err(UiRefusal::Failed)
          },
          Self::SoundVolume(percent) if percent > 100 => Err(UiRefusal::Failed),
-         Self::IdleTimeout(_) if os != "windows" => Err(UiRefusal::NotOnThisPlatform),
+         // Links are caught on their way to a Win32 call.
+         Self::IdleTimeout(_) | Self::LinksIn(_) if os != "windows" => {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
          Self::IdleTimeout(minutes) if (1..Self::DISCORD_IDLE_MINUTES).contains(&minutes) => {
             Err(UiRefusal::Failed)
          },

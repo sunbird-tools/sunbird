@@ -247,6 +247,8 @@ pub enum Tweak {
    /// Discord's own sounds play at this percentage of their volume.
    SoundVolume(u8),
    StreamCodecs(crate::codecs::Preferences),
+   /// Links to this app's site open in the app. Windows only.
+   LinksIn(LinkApp),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
 }
@@ -310,6 +312,17 @@ impl FromStr for RowLook {
 
 /// The name of [`Tweak::HorizontalServers`] before its [`RowLook`].
 const HORIZONTAL_SERVERS: &str = "horizontal-servers";
+
+/// An app [`Tweak::LinksIn`] opens links in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkApp {
+   Spotify,
+   Steam,
+   Epic,
+   Tidal,
+   AppleMusic,
+}
+
 /// Where [`Tweak::RoleColors`] colors names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RoleColorPlace {
@@ -357,6 +370,11 @@ impl FromStr for Tweak {
          "spotify-keep-activity-when-idle" => Self::SpotifyKeepActivityWhenIdle,
          "spotify-free-listen-along" => Self::SpotifyFreeListenAlong,
          "unlock-stream-quality" => Self::UnlockStreamQuality,
+         "links-in-spotify" => Self::LinksIn(LinkApp::Spotify),
+         "links-in-steam" => Self::LinksIn(LinkApp::Steam),
+         "links-in-epic" => Self::LinksIn(LinkApp::Epic),
+         "links-in-tidal" => Self::LinksIn(LinkApp::Tidal),
+         "links-in-apple-music" => Self::LinksIn(LinkApp::AppleMusic),
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,

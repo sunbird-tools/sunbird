@@ -174,6 +174,13 @@ names! {
       SpotifyFreeListenAlong = "spotify-free-listen-along",
       /// Go Live offers its Nitro and boost tiers (1080p, 1440p, Source, 60 FPS).
       UnlockStreamQuality = "unlock-stream-quality",
+      /// Links to Spotify open in its app, where it is installed. Windows only, as for the
+      /// others.
+      LinksInSpotify = "links-in-spotify",
+      LinksInSteam = "links-in-steam",
+      LinksInEpic = "links-in-epic",
+      LinksInTidal = "links-in-tidal",
+      LinksInAppleMusic = "links-in-apple-music",
       /// Wheel scrolling in the message and DM lists goes as far per line as in Settings,
       /// following Discord's zoom. Linux only.
       WheelLineHeight = "wheel-line-height",

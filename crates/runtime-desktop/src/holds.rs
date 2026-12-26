@@ -12,6 +12,7 @@ use std::sync::{
 
 use phoenix_runtime::{
    FolderAct,
+   LinkApp,
    RoleColorPlace,
    RowLook,
 };
@@ -82,6 +83,8 @@ pub enum Hold {
    ExpandedMessageToolbar,
    PlainFolders,
    Folders(FolderAct),
+   /// Links open in this app ([`crate::links`]).
+   LinksIn(LinkApp),
 }
 
 struct Held {
@@ -131,6 +134,7 @@ impl Hold {
          Self::ExpandedMessageToolbar => "expanded message toolbar",
          Self::PlainFolders => "server folders",
          Self::Folders(_) => "server folder toggles",
+         Self::LinksIn(_) => "links in apps",
       }
    }
 }
@@ -244,6 +248,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
+      Hold::LinksIn(_) => crate::links::ready(),
    };
    note(owner, &hold, taken);
    if !taken {
@@ -327,7 +332,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::Sound(..)
          | Hold::IdleTimeout(_)
          | Hold::HiddenCount(_)
-         | Hold::CallIdleOff(_) => {},
+         | Hold::CallIdleOff(_)
+         | Hold::LinksIn(_) => {},
       }
       false
    });
@@ -408,4 +414,7 @@ fn apply(held: &[Held]) {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
    }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
+   crate::links::set(held.iter().filter_map(|entry| {
+      if let Hold::LinksIn(app) = entry.hold { Some(app) } else { None }
+   }));
 }

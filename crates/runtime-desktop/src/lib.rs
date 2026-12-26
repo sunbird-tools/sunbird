@@ -88,6 +88,7 @@ mod idle_timeout;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
+mod links;
 mod located;
 mod looks;
 pub mod mana_theme;
@@ -1475,6 +1476,7 @@ impl Platform for Desktop {
          Tweak::IdleTimeout(minutes) => Hold::IdleTimeout(minutes),
          Tweak::NoHaptics => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::NoF1 => Hold::NoF1,
+         Tweak::LinksIn(app) => Hold::LinksIn(app),
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)
