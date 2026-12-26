@@ -2580,7 +2580,35 @@ pub const LOCATORS: &[Locator] = &[
             .map(|site| format!("{site:#x}"))
             .collect::<Vec<_>>()
             .join(", ");
-         Ok(format!("{}, edges {edges}", hookable(ix, found.func)?))
+         let padded = found
+            .padded
+            .map_or_else(|| Ok("none".to_owned()), |at| hookable(ix, at))?;
+         let inlined = found
+            .inlined
+            .iter()
+            .map(|site| format!("{site:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+         Ok(format!(
+            "{}, padded {padded}, read {}, inlined [{inlined}], edges {edges}",
+            hookable(ix, found.func)?,
+            hookable(ix, found.read)?
+         ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server name menu",
+      families: DESKTOP,
+      run:      |ix| {
+         let sidebar = channel::channel_sidebar(ix)?;
+         let column = channel::published_column(ix, &sidebar)?;
+         let found = channel::server_menu(ix, &sidebar, &column)?;
+         Ok(format!(
+            "{}, rail call {:#x}",
+            hookable(ix, found.func)?,
+            found.rail
+         ))
       },
    },
    #[cfg(desktop_locators)]

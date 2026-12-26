@@ -279,10 +279,15 @@ pub fn published_extra() -> f32 {
    f32::from_bits(PUBLISHED_EXTRA.load(Ordering::Acquire))
 }
 
-/// The rail's width with its border, or `None` before the hooks are in.
-pub fn rail_width() -> Option<f32> {
+/// The rail's width before Discord's zoom, or `None` before the hooks are in.
+pub fn rail() -> Option<f32> {
    // SAFETY: the rail width reads only Discord's density setting.
-   RAIL.get().map(|rail| unsafe { rail() } + RAIL_BORDER)
+   RAIL.get().map(|rail| unsafe { rail() })
+}
+
+/// [`rail`] with its border.
+pub fn rail_width() -> Option<f32> {
+   rail().map(|rail| rail + RAIL_BORDER)
 }
 
 unsafe extern "C" fn column_detour(root: *const c_void, cx: *const c_void) -> f32 {

@@ -504,6 +504,9 @@ pub static PUBLISHED_COLUMN: Locator<channel::PublishedColumn> =
    Locator::new("channel::published_column", |ix| {
       channel::published_column(ix, &CHANNEL_SIDEBAR.get(ix)?)
    });
+pub static SERVER_MENU: Locator<channel::ServerMenu> = Locator::new("channel::server_menu", |ix| {
+   channel::server_menu(ix, &CHANNEL_SIDEBAR.get(ix)?, &PUBLISHED_COLUMN.get(ix)?)
+});
 pub static DISMISS_STACK: Locator<DismissStack> =
    Locator::new("dismiss_stack::dismiss_stack", |ix| {
       dismiss_stack::dismiss_stack(ix)
