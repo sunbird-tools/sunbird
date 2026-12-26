@@ -440,15 +440,15 @@ pub fn copy(text: &str) -> Result<(), Error> {
 }
 
 /// What a native file picker asks for.
-pub struct Pick {
-   pub title:      &'static str,
+pub struct Pick<'a> {
+   pub title:      &'a str,
    /// The filter's name, shown beside its patterns.
    pub label:      &'static str,
    /// Extensions without their dot, the first being the default.
    pub extensions: &'static [&'static str],
 }
 
-impl Pick {
+impl Pick<'_> {
    pub const PLUGIN: Self = Self {
       title:      "Install Sunbird Plugin (.js, .wasm)",
       label:      "Sunbird Plugins",
@@ -491,6 +491,13 @@ impl Pick {
 #[must_use]
 pub fn pick_path(pick: &Pick) -> Option<PathBuf> {
    Os::pick_path(pick, None).ok().flatten()
+}
+
+/// Asks for one file in a dialog called `title`. Blocks until the user chooses
+/// or cancels.
+pub fn open_path(title: &str) -> Result<Option<PathBuf>, Error> {
+   let pick = Pick { title, ..Pick::ANY };
+   Os::pick_path(&pick, None)
 }
 
 /// Asks where to save a new file. Blocks until the user chooses or cancels.

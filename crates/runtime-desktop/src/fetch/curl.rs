@@ -11,6 +11,10 @@ use std::{
       c_long,
       c_void,
    },
+   io::{
+      self,
+      Read,
+   },
    ptr,
    sync::OnceLock,
 };
@@ -35,6 +39,7 @@ const CURLPROTO_HTTPS: c_long = 2;
 
 const CURLOPT_WRITEDATA: c_int = 10_001;
 const CURLOPT_URL: c_int = 10_002;
+const CURLOPT_READDATA: c_int = 10_009;
 const CURLOPT_POSTFIELDS: c_int = 10_015;
 const CURLOPT_USERAGENT: c_int = 10_018;
 const CURLOPT_LOW_SPEED_LIMIT: c_int = 19;
@@ -43,6 +48,7 @@ const CURLOPT_HTTPHEADER: c_int = 10_023;
 const CURLOPT_HEADERDATA: c_int = 10_029;
 const CURLOPT_CUSTOMREQUEST: c_int = 10_036;
 const CURLOPT_NOBODY: c_int = 44;
+const CURLOPT_POST: c_int = 47;
 const CURLOPT_FOLLOWLOCATION: c_int = 52;
 const CURLOPT_MAXREDIRS: c_int = 68;
 const CURLOPT_NOSIGNAL: c_int = 99;
@@ -50,16 +56,19 @@ const CURLOPT_CONNECTTIMEOUT_MS: c_int = 156;
 const CURLOPT_PROTOCOLS: c_int = 181;
 const CURLOPT_REDIR_PROTOCOLS: c_int = 182;
 const CURLOPT_WRITEFUNCTION: c_int = 20_011;
+const CURLOPT_READFUNCTION: c_int = 20_012;
 const CURLOPT_HEADERFUNCTION: c_int = 20_079;
 const CURLOPT_POSTFIELDSIZE_LARGE: c_int = 30_120;
 const CURLINFO_RESPONSE_CODE: c_int = 0x0020_0002;
 
 const CURLE_UNSUPPORTED_PROTOCOL: c_int = 1;
 const CURLE_URL_MALFORMAT: c_int = 3;
+const CURL_READFUNC_ABORT: usize = 0x1000_0000;
 
 type Easy = *mut c_void;
 type Slist = *mut c_void;
 type WriteFn = extern "C" fn(*const c_char, usize, usize, *mut c_void) -> usize;
+type ReadFn = extern "C" fn(*mut c_char, usize, usize, *mut c_void) -> usize;
 
 struct Curl {
    easy_init:      unsafe extern "C" fn() -> Easy,
@@ -198,8 +207,33 @@ extern "C" fn write_body(
    len
 }
 
+struct Source<'a> {
+   body:   &'a mut dyn Read,
+   failed: Option<io::Error>,
+}
+
+extern "C" fn read_body(
+   data: *mut c_char,
+   size: usize,
+   count: usize,
+   source: *mut c_void,
+) -> usize {
+   // SAFETY: `source` is the `Source` set as `CURLOPT_READDATA` in `send`.
+   let source = unsafe { &mut *source.cast::<Source<'_>>() };
+   // SAFETY: curl hands `size * count` writable bytes at `data`.
+   let buffer =
+      unsafe { std::slice::from_raw_parts_mut(data.cast::<u8>(), size.saturating_mul(count)) };
+   source.body.read(buffer).unwrap_or_else(|err| {
+      source.failed = Some(err);
+      CURL_READFUNC_ABORT
+   })
+}
+
 #[expect(clippy::too_many_lines, reason = "one curl request, opened to closed")]
-pub fn send(request: &Request) -> Result<Response, FetchError> {
+pub fn send(
+   request: &Request,
+   upload: Option<(&mut dyn Read, u64)>,
+) -> Result<Response, FetchError> {
    let url = request.url.as_str();
    let fail = |message: String| {
       FetchError::Platform {
@@ -273,7 +307,10 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
    let is_head = request.method.eq_ignore_ascii_case("HEAD");
    let is_post = request.method.eq_ignore_ascii_case("POST");
    let body = request.body.as_deref().unwrap_or(empty);
-   let body_len = i64::try_from(body.len()).map_err(|_| {
+   let (mut source, body_len) = upload.map_or((None, body.len() as u64), |(body, len)| {
+      (Some(Source { body, failed: None }), len)
+   });
+   let body_len = i64::try_from(body_len).map_err(|_| {
       FetchError::TooLarge {
          url: url.to_owned(),
       }
@@ -314,7 +351,19 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       // Always send a body, even an empty one, so PUT and DELETE carry
       // `Content-Length: 0` the way Discord's API wants.
       codes.push(set_long(CURLOPT_POSTFIELDSIZE_LARGE, body_len));
-      codes.push(set_ptr(CURLOPT_POSTFIELDS, body.as_ptr().cast()));
+      if let Some(source) = &mut source {
+         codes.push(set_long(CURLOPT_POST, 1));
+         codes.push(set_ptr(
+            CURLOPT_READFUNCTION,
+            (read_body as ReadFn) as *const c_void,
+         ));
+         codes.push(set_ptr(
+            CURLOPT_READDATA,
+            ptr::from_mut(source).cast_const().cast(),
+         ));
+      } else {
+         codes.push(set_ptr(CURLOPT_POSTFIELDS, body.as_ptr().cast()));
+      }
    }
    if !is_get && !is_head && !is_post {
       codes.push(set_ptr(CURLOPT_CUSTOMREQUEST, method.as_ptr().cast()));
@@ -330,6 +379,9 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
 
    // SAFETY: every pointer set above lives until this function returns.
    let code = unsafe { (curl.easy_perform)(easy.1) };
+   if let Some(err) = source.and_then(|source| source.failed) {
+      return Err(fail(format!("reading the body: {err}")));
+   }
    if sink.too_large {
       return Err(FetchError::TooLarge {
          url: url.to_owned(),

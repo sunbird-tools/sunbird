@@ -73,6 +73,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`clip-upload`](plugins/clip-upload) | Sends an MP4 of up to 25 MiB as a Discord clip with `/clip`, opening a file picker when run (Desktop) |
 | [`dearrow`](plugins/dearrow) | Replaces YouTube titles and thumbnails in embeds using DeArrow |
 | [`fakenitro`](https://github.com/sunbird-tools/plugins/tree/main/fakenitro) | Sends custom and animated emojis as links, and renders fake emojis, stickers, and GIFs as real ones |
+| [`file-upload`](plugins/file-upload) | Uploads a file with `/upload` or a button to poo.wang, which keeps it itself or on Litterbox, and sends its link, which anyone who has it can open (Desktop and Android) |
 | [`fix-embeds`](plugins/fix-embeds) | Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds |
 | [`keyword-notify`](https://github.com/sunbird-tools/plugins/tree/main/keyword-notify) | Notifies you when someone says one of your keywords or regexes in the servers you pick |
 | [`message-latency`](plugins/message-latency) | Marks messages that took long to send with a clock in their header |

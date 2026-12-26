@@ -26,6 +26,7 @@ pub mod files;
 pub mod imports;
 pub mod json;
 pub mod pages;
+mod picked_file;
 pub mod picks;
 pub mod regex;
 pub mod session;

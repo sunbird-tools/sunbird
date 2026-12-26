@@ -114,10 +114,11 @@ impl Paths {
 /// The plugin a process started. The runtime starts once per process, so a
 /// process holds one.
 pub struct Session {
-   name:    String,
-   files:   PathBuf,
-   receive: Receive,
-   taken:   Taken,
+   name:             String,
+   /// The session's own folder, gone once it ends.
+   pub(crate) files: PathBuf,
+   receive:          Receive,
+   taken:            Taken,
 }
 
 impl Session {
