@@ -1810,15 +1810,27 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          mana_theme::mana_theme(ix).and_then(|found| {
+            let raise_version = match found.raise_version {
+               Some(raise) => format!("{raise:#x}"),
+               // Unused on arm64 Linux and Windows.
+               None
+                  if matches!(ix.isa, crate::index::Isa::Aarch64)
+                     && ix.image.format != phoenix_hook::image::Format::MachO =>
+               {
+                  "none".to_owned()
+               },
+               None => return Err("no function raises the theme's version".to_owned()),
+            };
             Ok(format!(
-               "set_global {}, pool {:#x}, pool_set {}, sync {:#x}, drop {:#x}, size {:#x}, \
-                get_mut {:#x}, colors {:#x}, {:x?}, gradient {:x?}",
+               "set_global {}, pool {:#x}, pool_set {}, raise_version {}, sync {:#x}, drop {:#x}, \
+                size {:#x}, get_mut {:#x}, colors {:#x}, {:x?}, gradient {:x?}",
                hookable(ix, found.set_global)?,
                found.sync_pool,
                match found.pool_set {
                   Some(pool_set) => hookable(ix, pool_set)?,
                   None => "none".to_owned(),
                },
+               raise_version,
                found.sync_theme,
                found.drop_in_place,
                found.size,

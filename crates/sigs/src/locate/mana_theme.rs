@@ -78,6 +78,10 @@ pub struct ManaTheme {
    /// `set_global` while the window drawing has a slot, which on Windows the
    /// main window has from its first frame.
    pub pool_set:      Option<usize>,
+   /// `fn()`, raising the version of the drawing thread's theme. Discord's
+   /// lists keep the rows they built and build one again only once this or the
+   /// row's own data changed.
+   pub raise_version: Option<usize>,
    /// `core::ptr::drop_in_place::<ManaTheme>` from the `dyn Any` vtable.
    pub drop_in_place: usize,
    /// `size_of::<ManaTheme>()` read from the `dyn Any` vtable.
@@ -157,6 +161,8 @@ fn from_global(ix: &Index<'_>, global: Func<'_>, readers: &[usize]) -> Found<Man
    let ((base_theme, arc_theme_colors, arc_colors_data, gradient_tag, gradient_none), eqs) =
       decode_eq_layout(ix, global, size)?;
    let pool_set = locate_pool_set(ix, set_global, sync_pool, &eqs).ok();
+   let raise_version = pool_set
+      .and_then(|pool_set| locate_raise_version(ix, sync_pool, pool_set).ok());
    let gradient = gradient_at(ix, sync_pool, gradient_tag, gradient_none)
       .and_then(|at| gradient_fields(ix, at, size));
    Ok(ManaTheme {
@@ -164,6 +170,7 @@ fn from_global(ix: &Index<'_>, global: Func<'_>, readers: &[usize]) -> Found<Man
       sync_pool,
       sync_theme,
       pool_set,
+      raise_version,
       drop_in_place,
       size,
       get_mut,
@@ -1032,6 +1039,51 @@ fn locate_pool_set(
          .is_ok_and(|cf| cf.calls().iter().any(|call| eqs.contains(call)))
    });
    one("ManaTheme pool_set", &callees)
+}
+
+/// Locates the function raising the theme's version, which both the pool's
+/// sync and its setter call.
+fn locate_raise_version(ix: &Index<'_>, sync_pool: usize, pool_set: usize) -> Found<usize> {
+   let shared = ix.func(pool_set)?.calls();
+   let mut callees = ix.func(sync_pool)?.calls();
+   callees.sort_unstable();
+   callees.dedup();
+   callees.retain(|&callee| {
+      shared.contains(&callee)
+         && ix
+            .func(callee)
+            .is_ok_and(|func| raises_version(ix.isa, &func.steps()))
+   });
+   one("theme version", &callees)
+}
+
+/// Whether a function takes nothing, reads a value with its only call and
+/// stores 4 bytes one higher.
+fn raises_version(isa: Isa, steps: &[Step]) -> bool {
+   let reads = steps
+      .iter()
+      .filter(|step| matches!(step.op, Op::Call(_)))
+      .count();
+   let stores = steps.iter().filter_map(|step| {
+      match step.op {
+         Op::Store { size, .. } => Some(size),
+         _ => None,
+      }
+   });
+   let argument = steps.iter().find_map(|step| {
+      match step.op {
+         Op::Addr { reg, .. } if isa.arg(0) == Some(reg) => Some(true),
+         Op::Call(_) => Some(false),
+         _ => None,
+      }
+   });
+   reads == 1
+      && argument == Some(true)
+      && stores.eq([4])
+      && steps.iter().any(|step| {
+         matches!(step.op, Op::Offset { offset: 1, .. })
+            || matches!(step.native, Native::X86(iced_x86::Mnemonic::Inc))
+      })
 }
 
 /// Decodes `(arc_colors_data, arc_theme_colors)` from the tag-2 / tag-1 branch
