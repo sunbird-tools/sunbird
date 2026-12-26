@@ -212,7 +212,6 @@ fn drawn_by(kept: &[usize], pane: usize, user: u64) -> bool {
 }
 
 /// The one live Client held by the active message pane.
-#[cfg(all(x86_desktop, windows))]
 pub fn pane_client(pane: usize) -> Option<usize> {
    pane_owner(&kept_clients(), pane)
 }
@@ -466,6 +465,13 @@ mod tests {
       let new = client(&credential, 42, 0x9000);
       let kept = [arc, new.as_ptr() as usize];
       assert_eq!(store_among(&kept, &[0x5000], 42), None);
+      assert_eq!(store_among(&kept, &[0x5000, 0x9000], 42), Some(0x9000));
+
+      // Another account signs in on the old client and takes over its store.
+      old[0x338 / 8] = std::sync::Arc::as_ptr(&credential) as usize - 0x10;
+      old[0x340 / 8] = 43;
+      let kept = [old.as_ptr() as usize, kept[1]];
+      assert_eq!(store_among(&kept, &[0x5000, 0x9000], 43), Some(0x5000));
       assert_eq!(store_among(&kept, &[0x5000, 0x9000], 42), Some(0x9000));
 
       // Dropped client (strong == 1) with stale credential does not shadow a new sign-in.

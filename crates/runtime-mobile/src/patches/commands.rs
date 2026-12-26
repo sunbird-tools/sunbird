@@ -7,6 +7,11 @@ use std::sync::{
    },
 };
 
+use phoenix_runtime::{
+   ComposerDraft,
+   DraftReply,
+   Outgoing,
+};
 use phoenix_ui_mobile::{
    Node,
    Op,
@@ -36,6 +41,7 @@ use crate::{
       Sent,
       Slot,
       SlotKind,
+      aids,
       patches,
       worker::{
          Job,
@@ -137,6 +143,33 @@ pub fn composer_text() -> Option<String> {
       .mirror
       .composer()
       .map(|(_, text)| text.to_owned())
+}
+
+/// The open message box as the mirror last saw it change.
+pub fn composer_draft() -> Option<ComposerDraft> {
+   let state = patches();
+   let text = state.mirror.composer()?.1.to_owned();
+   let barred = !state
+      .mirror
+      .nodes_with_id(aids::COMPOSER_CONTEXT_CANCEL)
+      .is_empty();
+   drop(state);
+   Some(ComposerDraft {
+      account: phoenix_runtime::account::current_user(),
+      channel: super::here().channel?.parse().ok()?,
+      // Anything but a command goes past the send hooks ahead of Discord.
+      sent: text
+         .trim_start()
+         .starts_with('/')
+         .then_some(Outgoing::Other),
+      text,
+      reply: if barred {
+         DraftReply::Stored
+      } else {
+         DraftReply::None
+      },
+      files: None,
+   })
 }
 
 /// Appends `text` to the open message box and sends whether one was open.

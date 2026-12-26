@@ -16,6 +16,7 @@ use std::{
       Mutex,
       PoisonError,
    },
+   time::Duration,
 };
 
 #[cfg(feature = "sqlite")]
@@ -26,13 +27,17 @@ use rusqlite::{
    types::ValueRef,
 };
 use serde::{
+   Deserialize,
    Serialize,
    Serializer,
+   de::DeserializeOwned,
    ser::{
       SerializeMap,
       SerializeSeq,
    },
 };
+
+use crate::platform::PendingReply;
 
 /// Keeps a careless `select *` from copying a whole message table into JS.
 pub const ROW_LIMIT: usize = 10_000;
@@ -151,6 +156,64 @@ pub fn caches(files: &Path) -> Result<Vec<PathBuf>, StoreError> {
       }
    }
    Ok(caches)
+}
+
+/// How long Discord takes to save a change to a draft: two seconds, then the
+/// write.
+pub(crate) const DRAFT_SAVED: Duration = Duration::from_millis(2500);
+
+/// The cache Phoenix keeps for `account`.
+pub(crate) fn cache_for(files: &Path, account: u64) -> Option<PathBuf> {
+   let dir = files.join("store").join(account.to_string());
+   Some(dir.join("cache.sqlite")).filter(|path| path.is_file())
+}
+
+/// The reply in `channel`'s message box, as the draft store last saved it.
+pub(crate) fn draft_reply(
+   database: &Path,
+   channel: u64,
+) -> Result<Option<PendingReply>, StoreError> {
+   draft(database, format!("{channel}:reply"))
+}
+
+/// The text in `channel`'s message box and the reply, as the draft store last
+/// saved them, read at once so they belong together. The text has the mentions
+/// and custom emoji a phone's box shows by name.
+pub(crate) fn draft_whole(
+   database: &Path,
+   channel: u64,
+) -> Result<(Option<String>, Option<PendingReply>), StoreError> {
+   #[derive(Deserialize)]
+   struct Text {
+      draft: String,
+   }
+   let rows = query(
+      database,
+      "SELECT (SELECT v FROM drafts WHERE k = ?) AS text, (SELECT v FROM drafts WHERE k = ?) AS \
+       reply",
+      &[format!("{channel}:0"), format!("{channel}:reply")],
+   )?;
+   let read = |column: &str| rows.first(column).and_then(Cell::text);
+   let bad = |err: serde_json::Error| StoreError::Backend(Box::new(err));
+   let text = read("text")
+      .map(serde_json::from_str::<Text>)
+      .transpose()
+      .map_err(bad)?;
+   let reply = read("reply")
+      .map(serde_json::from_str)
+      .transpose()
+      .map_err(bad)?;
+   Ok((text.map(|text| text.draft), reply))
+}
+
+fn draft<T: DeserializeOwned>(database: &Path, key: String) -> Result<Option<T>, StoreError> {
+   let rows = query(database, "SELECT v FROM drafts WHERE k = ?", &[key])?;
+   rows
+      .first("v")
+      .and_then(Cell::text)
+      .map(serde_json::from_str)
+      .transpose()
+      .map_err(|err| StoreError::Backend(Box::new(err)))
 }
 
 fn cache_of(files: &Path, front: Option<&str>) -> Result<PathBuf, StoreError> {

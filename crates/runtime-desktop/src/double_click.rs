@@ -368,7 +368,8 @@ pub fn wrap_row(sret: *mut RawAnyElement, message: u64) {
    // A row can lose its entire header. Keep old hits until the row is
    // rebuilt, then let the next paint supply only the bounds still visible.
    let _ = HEADER_DRAWN.try_with(|icons| icons.borrow_mut().redrawn(message));
-   if !active() || message == 0 {
+   // Discord has no message to act on behind one shown only here.
+   if !active() || message == 0 || phoenix_runtime::local::made_up(message) {
       return;
    }
    let Some(mut div) = gpui::v_stack(0.0) else {

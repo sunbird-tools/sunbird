@@ -86,6 +86,8 @@ pub mod message_toolbar;
 #[cfg(desktop_locators)]
 pub mod modal;
 pub mod menu;
+pub mod outgoing;
+pub mod marks;
 pub mod pending;
 #[cfg(x86_desktop)]
 pub mod picture_draw;
@@ -712,6 +714,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "pending reply",
+      families: DESKTOP,
+      run:      |ix| {
+         // Only previews read it, which arm64 has none of.
+         if menu::linux_arm64(ix) {
+            return Ok("Linux arm64 not supported yet".to_owned());
+         }
+         chat::pending_reply(ix).map(|found| format!("{found:#x}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "rich text focus",
       families: DESKTOP,
       run:      |ix| gpui::composer_input::focus(ix).map(|found| format!("{found:x?}")),
@@ -1307,6 +1321,67 @@ pub const LOCATORS: &[Locator] = &[
          match (ix.isa, ix.image.format) {
             (crate::index::Isa::Aarch64, phoenix_hook::image::Format::Elf) => {
                pending::pending_delete(ix, Family::Mobile).map(|found| found.to_string())
+            },
+            _ => Ok("arm64 Android only".to_owned()),
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "channel marks",
+      families: DESKTOP,
+      run:      |ix| {
+         // The handler marks what you read itself there, in no function a hook
+         // could take.
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("not located on arm64".to_owned());
+         }
+         let found = marks::marks_of(ix)?;
+         for func in [found.last, found.read] {
+            hookable(ix, func)?;
+         }
+         Ok(found.to_string())
+      },
+   },
+   Locator {
+      name:     "channel marks",
+      families: MOBILE,
+      run:      |ix| {
+         if ix.isa != crate::index::Isa::Aarch64 {
+            return Ok("arm64 only".to_owned());
+         }
+         marks::marks_of(ix).map(|found| found.to_string())
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "saved message row",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = marks::row(ix)?;
+         hookable(ix, found.func)?;
+         Ok(found.to_string())
+      },
+   },
+   Locator {
+      name:     "saved message row",
+      families: MOBILE,
+      run:      |ix| {
+         match (ix.isa, ix.image.format) {
+            (crate::index::Isa::Aarch64, phoenix_hook::image::Format::Elf) => {
+               marks::row(ix).map(|found| found.to_string())
+            },
+            _ => Ok("arm64 Android only".to_owned()),
+         }
+      },
+   },
+   Locator {
+      name:     "outgoing message",
+      families: MOBILE,
+      run:      |ix| {
+         match (ix.isa, ix.image.format) {
+            (crate::index::Isa::Aarch64, phoenix_hook::image::Format::Elf) => {
+               outgoing::outgoing(ix).map(|found| format!("{found:#x?}"))
             },
             _ => Ok("arm64 Android only".to_owned()),
          }

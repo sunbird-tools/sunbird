@@ -3,6 +3,9 @@
 
 pub const SEARCH_ENTRY: &str = "search.entry";
 pub const COMPOSER_EXPRESSIONS: &str = "composer.expressions";
+/// The button closing the bar over the message box, which tells of a reply or
+/// of a message being edited.
+pub const COMPOSER_CONTEXT_CANCEL: &str = "composer.context.cancel";
 pub const MESSAGE_ACTIONS: &str = "message.actions.root";
 pub const MESSAGE_DELETE: &str = "message.actions.delete";
 /// The scroll in the question Delete asks, before the message's id.

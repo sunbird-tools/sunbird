@@ -241,6 +241,17 @@ fn take_deferred() -> Vec<Vec<u8>> {
    std::mem::take(&mut *DEFERRED.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// The queued frames `own` tells apart. The rest stay for the test that queued
+/// them, which can run at the same time.
+#[cfg(test)]
+pub fn take_deferred_for_tests(mut own: impl FnMut(&[u8]) -> bool) -> Vec<Vec<u8>> {
+   DEFERRED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .extract_if(.., |frame| own(frame))
+      .collect()
+}
+
 /// Whether the guest has called the host yet, which [`invoke`] needs.
 pub fn ready() -> bool {
    backend::ready()

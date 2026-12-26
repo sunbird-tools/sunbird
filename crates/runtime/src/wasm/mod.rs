@@ -19,6 +19,7 @@ pub mod folds;
 mod bindings;
 pub mod commands;
 pub mod decorations;
+mod drafts;
 pub mod endpoint;
 pub mod entities;
 mod database;

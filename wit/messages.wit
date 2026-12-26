@@ -8,6 +8,34 @@ interface messages {
    /// A message only this device has. Dropping it takes it out of the chat.
    resource local-message;
 
+   enum preview-error {
+      /// A plugin would keep the message from going out, or send it to another place.
+      kept-back,
+      /// It is a command, or sending it would post no new message: it changes another message, or
+      /// Discord refuses it.
+      no-message,
+      /// Its account is not in front any more, or this build can't add to its chat, tell what
+      /// Discord would send or keep the message from it.
+      unavailable,
+   }
+
+   /// A message the user is about to send: what a message box held when `composer-draft` read it,
+   /// with the account and the channel it was typed in. They stay together, so one account's words
+   /// never show as another's or in another channel.
+   resource draft {
+      /// The text as the message box held it.
+      text: func() -> string;
+      /// Whether files wait in the message box with it. `preview` leaves them out, which a plugin
+      /// should then say. None on phones, where nothing tells.
+      has-files: func() -> option<bool>;
+      /// Shows the message sending this draft would put in its channel, on this device only: from
+      /// its account, with that account's name and avatar there, the message it replies to, and
+      /// the text as Discord and every plugin's send and request hooks would leave it. Nothing
+      /// reaches Discord. Phones count any text after a slash as a command, and wait up to five
+      /// seconds for Discord to save what was just typed.
+      preview: async func() -> result<local-message, preview-error>;
+   }
+
    /// Dropping it gives the picker back to Discord.
    resource pick-hook;
 
@@ -23,15 +51,18 @@ interface messages {
    /// None while no message box of the account in front is on screen, and where this build can't
    /// read one.
    composer-text: func() -> option<string>;
-   /// True inside a send or request hook run by sent-as. Keep one-shot state for a real send.
+   /// What `composer-text` reads, as the message it would go out as. None where that is.
+   composer-draft: func() -> option<draft>;
+   /// True inside a send or request hook run by `sent-as` or a draft's `preview`. Keep one-shot
+   /// state for a real send.
    is-preview: func() -> bool;
    /// What sending `text` from the message box at `place` would post: the text past every
    /// plugin's send hook, then the message past their request hooks, the way one goes out.
    /// Nothing is sent. None when a plugin would keep it from going out, and without a channel.
+   /// It gives the text alone: a reply, files and whatever else a hook sets are left out.
    sent-as: async func(place: place, text: string) -> option<string>;
-   /// Shows `text` in the channel at `place` as a message from a bot named `author`, drawn like
-   /// any other and seen on this device only. Nothing is sent. None without a channel, and where
-   /// this build can't add one.
+   /// Shows `text` as a message from a made-up bot named `author`. A draft's `preview` shows the
+   /// message that would go out, on the builds that can keep it from Discord.
    show-local: func(place: place, text: string, author: string) -> option<local-message>;
 }
 

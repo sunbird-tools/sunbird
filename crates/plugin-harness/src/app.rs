@@ -846,6 +846,12 @@ pub struct Received {
    mentions:          Vec<Mentioned>,
    #[serde(default)]
    author:            ReceivedAuthor,
+   /// Text from Discord, and a number from some plugins.
+   #[serde(default)]
+   id:                serde_json::Value,
+   #[serde(default)]
+   flags:             u64,
+   message_reference: Option<Answered>,
    #[serde(default)]
    embeds:            Vec<ReceivedEmbed>,
    #[serde(default)]
@@ -854,6 +860,11 @@ pub struct Received {
    sticker_items:     Vec<serde::de::IgnoredAny>,
    #[serde(default)]
    message_snapshots: Vec<ReceivedSnapshot>,
+}
+
+#[derive(Deserialize)]
+struct Answered {
+   message_id: String,
 }
 
 #[derive(Deserialize)]
@@ -890,6 +901,7 @@ struct ReceivedMedia {
 
 #[derive(Default, Deserialize)]
 struct ReceivedAuthor {
+   id:                     Option<String>,
    global_name:            Option<String>,
    avatar_decoration_data: Option<AvatarDecoration>,
 }
@@ -904,6 +916,46 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   #[must_use]
+   pub fn id(&self) -> u64 {
+      self
+         .id
+         .as_u64()
+         .or_else(|| self.id.as_str()?.parse().ok())
+         .unwrap_or_default()
+   }
+
+   /// Who sent it.
+   #[must_use]
+   pub fn author(&self) -> Option<u64> {
+      self.author.id.as_ref()?.parse().ok()
+   }
+
+   /// The message it answers.
+   #[must_use]
+   pub fn answers(&self) -> Option<u64> {
+      self.message_reference.as_ref()?.message_id.parse().ok()
+   }
+
+   /// Whether Discord shows it to the account alone.
+   #[must_use]
+   pub const fn only_you_see_it(&self) -> bool {
+      self.flags & 1 << 6 != 0
+   }
+
+   /// Whether it was sent with `@silent`.
+   #[must_use]
+   pub const fn silent(&self) -> bool {
+      self.flags & 1 << 12 != 0
+   }
+
+   /// Whether Discord lets its author edit it, which it does not for a voice
+   /// message.
+   #[must_use]
+   pub const fn editable(&self) -> bool {
+      self.flags & 1 << 13 == 0
+   }
+
    /// The display name its author shows under, where they set one.
    #[must_use]
    pub fn author_name(&self) -> Option<&str> {
@@ -1649,12 +1701,12 @@ impl App {
    fn outgoing(&self, endpoint: &str, body: Vec<u8>) -> Option<Vec<u8>> {
       let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
       let url = format!("https://discord.com/api/v9/channels/{channel}/{endpoint}");
-      self.observed(&url, body)
+      self.observed("POST", &url, body)
    }
 
-   fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+   fn observed(&self, method: &str, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
       // Desktop holds a request a plugin asks to, until the plugin lets go.
-      let action = match discord::observe_request("POST", url, &[], &body) {
+      let action = match discord::observe_request(method, url, &[], &body) {
          discord::Observed::Now(action) => action,
          discord::Observed::Later(later) => {
             // Longer than the runtime keeps a held request, which then goes
@@ -1717,8 +1769,16 @@ impl App {
    pub fn reports(&self, report: Routine) -> bool {
       let sent = match report {
          Routine::Typing => self.outgoing("typing", Vec::new()),
-         Routine::Analytics => self.observed("https://discord.com/api/v9/science", b"{}".to_vec()),
-         Routine::Metrics => self.observed("https://discord.com/api/v9/metrics/v2", b"{}".to_vec()),
+         Routine::Analytics => {
+            self.observed("POST", "https://discord.com/api/v9/science", b"{}".to_vec())
+         },
+         Routine::Metrics => {
+            self.observed(
+               "POST",
+               "https://discord.com/api/v9/metrics/v2",
+               b"{}".to_vec(),
+            )
+         },
       };
       sent.is_some()
    }
@@ -2189,6 +2249,44 @@ impl App {
    /// nothing. A plugin reads it while a channel is open.
    pub fn type_message(&self, text: &str) {
       RECORDER.type_message(text);
+   }
+
+   /// Starts a reply to `message` of `author` in the open channel's message
+   /// box, pinging them or not.
+   ///
+   /// # Panics
+   ///
+   /// When no channel is open.
+   pub fn answer(&self, message: u64, author: u64, ping: bool) {
+      RECORDER.discord(|discord| {
+         let channel = discord.open().expect("a channel is open to reply in");
+         discord.replies.insert(channel, crate::cache::DraftReply {
+            message_id:     message.to_string(),
+            author_id:      author.to_string(),
+            should_mention: ping,
+         });
+      });
+   }
+
+   /// Puts a file into the open channel's message box, next to its text.
+   pub fn attach_file(&self) {
+      RECORDER.attach_file();
+   }
+
+   /// Makes this a build that can't keep a message only this device has from
+   /// Discord.
+   pub fn tells_of_local(&self) {
+      RECORDER.tells_of_local();
+   }
+
+   /// Whether the client's own `method` request to `path` with `body` reaches
+   /// Discord.
+   #[must_use]
+   pub fn reaches_discord(&self, method: &str, path: &str, body: &str) -> bool {
+      let url = format!("https://discord.com/api/v9{path}");
+      self
+         .observed(method, &url, body.as_bytes().to_vec())
+         .is_some()
    }
 
    /// The plugin's setting `key`, as its settings page changes it.

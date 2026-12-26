@@ -43,9 +43,11 @@ use phoenix_runtime::{
       DiscordError,
       Observed,
       RequestAction,
+      UNKNOWN_MESSAGE,
       api_path,
       log_response_headers,
       observe_request,
+      only_here,
       run_response_hooks,
       session_request,
       take_response,
@@ -269,6 +271,20 @@ impl HostRequest<'_> {
             empty_tag: layout.empty_tag,
             bytes_tag: layout.bytes_tag(),
          }
+      }
+   }
+
+   /// Its body, empty when it has none or streams it.
+   ///
+   /// # Safety
+   ///
+   /// Its fields are live, for as long as the bytes are read.
+   const unsafe fn bytes<'a>(&self) -> &'a [u8] {
+      if self.body.tag == self.bytes_tag {
+         // SAFETY: the bytes tag is `Body::Bytes(RawBytes)`.
+         unsafe { read_bytes(&self.body.bytes) }
+      } else {
+         &[]
       }
    }
 }
@@ -716,12 +732,7 @@ unsafe fn fields<'a>(req: *mut c_void, layout: http::RequestLayout) -> Fields<'a
       url:     unsafe { read_str(req.url) }.unwrap_or_default().to_owned(),
       method:  unsafe { read_method(req.method) }.into_owned(),
       headers: unsafe { read_headers(req.headers) },
-      body:    if req.body.tag == req.bytes_tag {
-         // SAFETY: the bytes tag is `Body::Bytes(RawBytes)`.
-         unsafe { read_bytes(&req.body.bytes) }
-      } else {
-         &[]
-      },
+      body:    unsafe { req.bytes() },
    }
 }
 
@@ -789,12 +800,7 @@ unsafe fn finish(
                return;
             },
             RequestAction::Respond { status, body } => {
-               if !redirect_to_synthetic(&mut req_ref, status, body) {
-                  log::error!("discord onRequest: no local listener, dropping the request");
-                  if !fail_message(&mut req_ref) {
-                     req_ref.url.len = 0;
-                  }
-               }
+               answer_here(&mut req_ref, status, body);
                return;
             },
             RequestAction::Replace(new_body) => replace_body(&mut req_ref, new_body),
@@ -812,6 +818,14 @@ unsafe fn finish(
                replace_body(&mut req_ref, body);
             },
          }
+         // SAFETY: reading live fields of `req`.
+         let (method, url, body) =
+            unsafe { (read_method(req_ref.method), read_str(req_ref.url), req_ref.bytes()) };
+         if only_here(&method, url.unwrap_or_default(), body) {
+            let (status, body) = UNKNOWN_MESSAGE;
+            answer_here(&mut req_ref, status, body.to_vec());
+            return;
+         }
          if installed.poll.is_some() {
             watched = if phoenix_runtime::remote::listening() {
                // SAFETY: the body is the original or the one a hook just put
@@ -827,8 +841,6 @@ unsafe fn finish(
             } else {
                // With no network log nothing reads the headers or the body,
                // so they are not copied out.
-               // SAFETY: reading live fields of `req`.
-               let (method, url) = unsafe { (read_method(req_ref.method), read_str(req_ref.url)) };
                watch_response(&method, url.unwrap_or_default())
             };
          }
@@ -1479,6 +1491,16 @@ fn redirect_to_missing(req: &mut HostRequest<'_>) -> bool {
    missing::url().is_some_and(|failed| redirect_to_url(req, &failed))
 }
 
+/// Answers an API request with `status` and `body` instead of sending it.
+fn answer_here(req: &mut HostRequest<'_>, status: u16, body: Vec<u8>) {
+   if !redirect_to_synthetic(req, status, body) {
+      log::error!("discord onRequest: no local listener, dropping the request");
+      if !fail_message(req) {
+         req.url.len = 0;
+      }
+   }
+}
+
 /// Points an API request at [`missing`]'s listener, which answers it once
 /// with `status` and `body`.
 fn redirect_to_synthetic(req: &mut HostRequest<'_>, status: u16, body: Vec<u8>) -> bool {
@@ -1860,6 +1882,16 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
 
 #[cfg(test)]
 mod tests {
+   use std::{
+      alloc::Layout,
+      cell::RefCell,
+      io::{
+         Read as _,
+         Write as _,
+      },
+      net::TcpStream,
+   };
+
    use super::*;
 
    #[test]
@@ -1916,5 +1948,139 @@ mod tests {
          ((*raw.vtable).drop)(raw.data.load(Ordering::Relaxed), raw.ptr, raw.len);
          ((*cloned.vtable).drop)(cloned.data.load(Ordering::Relaxed), cloned.ptr, cloned.len);
       }
+   }
+
+   /// A request as Discord's API client hands it to `send`.
+   #[repr(C)]
+   struct Request {
+      headers: RawHeaderMap,
+      body:    RawBody,
+      url:     RawVec,
+      method:  RawMethod,
+   }
+
+   const LAYOUT: http::RequestLayout = http::RequestLayout {
+      body:      std::mem::offset_of!(Request, body),
+      empty_tag: 0,
+      url:       std::mem::offset_of!(Request, url),
+      method:    std::mem::offset_of!(Request, method),
+      size:      size_of::<Request>(),
+   };
+   /// The address [`transport`] gives the future of each request.
+   const FUTURE: usize = 0x5E4D;
+
+   thread_local! {
+      /// The URL and body the last request on this thread left with.
+      static LEFT: RefCell<(String, Vec<u8>)> = const { RefCell::new((String::new(), Vec::new())) };
+   }
+
+   /// Stands in for Discord's own `send`.
+   unsafe fn transport(_: *const c_void, req: *mut c_void) -> RawPinnedFuture {
+      // SAFETY: the test sends live requests of this layout.
+      let left = unsafe { fields(req, LAYOUT) };
+      LEFT.set((left.url, left.body.to_vec()));
+      RawPinnedFuture {
+         data:   ptr::without_provenance_mut(FUTURE),
+         vtable: ptr::null(),
+      }
+   }
+
+   unsafe fn unpolled(_: *mut c_void, _: *mut c_void) -> BufferedResult {
+      unreachable!("nothing polls the stand-in's futures")
+   }
+
+   unsafe extern "C" fn alloc(size: usize, align: usize) -> *mut u8 {
+      // SAFETY: forwarded from the caller.
+      unsafe { std::alloc::alloc(Layout::from_size_align_unchecked(size, align)) }
+   }
+
+   unsafe extern "C" fn dealloc(ptr: *mut u8, size: usize, align: usize) {
+      // SAFETY: forwarded from the caller, for what `alloc` returned.
+      unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(size, align)) }
+   }
+
+   /// What the local listener answers a request to `url` with.
+   fn answer_to(url: &str) -> String {
+      let (host, path) = url
+         .strip_prefix("http://")
+         .and_then(|url| url.split_once('/'))
+         .expect("a URL of the listener's");
+      let mut stream = TcpStream::connect(host).unwrap();
+      write!(stream, "POST /{path} HTTP/1.1\r\nhost: {host}\r\n\r\n").unwrap();
+      let mut answer = String::new();
+      stream.read_to_string(&mut answer).unwrap();
+      answer
+   }
+
+   #[test]
+   fn a_request_is_looked_at_again_as_it_leaves() {
+      const SEND: &str = "https://discord.com/api/v9/channels/1/messages";
+      const TYPED: &[u8] = br#"{"content":"hello"}"#;
+      const POST: u8 = 2;
+      let _ = INSTALLED.set(Installed {
+         send:         transport,
+         request:      LAYOUT,
+         poll:         Some(Poll::Buffered(unpolled)),
+         host_alloc:   Some(alloc),
+         host_dealloc: Some(dealloc),
+      });
+      let id = phoenix_runtime::local::next_id(0);
+      phoenix_runtime::local::keep("shown here");
+      // The URL and body a message leaves with for the hooks' `action`, which
+      // one they held is let go with too, and whether its answer is watched.
+      let leaves = |action| {
+         let mut method = RawMethod { bytes: [0; 24] };
+         method.bytes[0] = POST;
+         let mut req = Request {
+            headers: RawHeaderMap {
+               danger:      [0; 3],
+               entries_cap: 0,
+               entries_ptr: ptr::null(),
+               entries_len: 0,
+               extra_cap:   0,
+               extra_ptr:   ptr::null(),
+               extra_len:   0,
+               indices_ptr: ptr::null(),
+               indices_len: 0,
+               mask:        0,
+            },
+            body: RawBody {
+               tag:   LAYOUT.bytes_tag(),
+               bytes: make_owned_bytes(TYPED.to_vec()),
+               _rest: [0; 2],
+            },
+            url: host_vec(SEND.as_ptr(), SEND.len()),
+            method,
+         };
+         // SAFETY: a live request of the installed layout, sent once.
+         let _ = unsafe { finish(ptr::null(), (&raw mut req).cast(), action) };
+         let (url, body) = LEFT.take();
+         (url, body, take_response(FUTURE as u64).is_some())
+      };
+      let naming = |id: u64| format!(r#"{{"content":"see {id}"}}"#).into_bytes();
+      let elsewhere = |id: u64| {
+         RequestAction::Rewrite {
+            path: format!("/channels/1/messages/{id}/threads"),
+            body: b"{}".to_vec(),
+         }
+      };
+
+      for action in [RequestAction::Replace(naming(id)), elsewhere(id)] {
+         let (url, body, watched) = leaves(action);
+         assert!(body.is_empty(), "nothing of it leaves");
+         assert!(!watched, "Discord never answers it");
+         let answer = answer_to(&url);
+         assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+         assert!(answer.contains("10008"), "{answer}");
+      }
+
+      assert_eq!(leaves(RequestAction::Pass), (SEND.to_owned(), TYPED.to_vec(), true));
+      let other = naming(id + 1);
+      assert_eq!(
+         leaves(RequestAction::Replace(other.clone())),
+         (SEND.to_owned(), other, true)
+      );
+      let (url, ..) = leaves(elsewhere(id + 1));
+      assert_eq!(url, format!("{SEND}/{}/threads", id + 1));
    }
 }

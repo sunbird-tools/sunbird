@@ -79,6 +79,11 @@ use crate::{
       SendHandler,
       WasmSend,
    },
+   local::{
+      AllowedMentions,
+      Posted,
+      Reference,
+   },
    permissions::{
       Links,
       Permission,
@@ -109,7 +114,10 @@ use crate::{
             host,
             http,
             log as guest_log,
-            messages,
+            messages::{
+               self,
+               PreviewError,
+            },
             native,
             rewrite,
             settings,
@@ -125,6 +133,7 @@ use crate::{
             ui,
          },
       },
+      drafts,
       endpoint,
       entities::{
          self,
@@ -1303,9 +1312,9 @@ impl Drop for SendHook {
 
 /// A message [`crate::local`] added for a plugin, deleted as the plugin drops it.
 pub struct LocalMessage {
-   target:  Destination,
-   channel: String,
-   id:      String,
+   pub(super) target:  Destination,
+   pub(super) channel: String,
+   pub(super) id:      String,
 }
 
 impl Drop for LocalMessage {
@@ -1342,6 +1351,16 @@ impl messages::Host for Guest {
          return None;
       }
       crate::platform()?.composer_text()
+   }
+
+   fn composer_draft(&mut self) -> wasmtime::Result<Option<Resource<drafts::Draft>>> {
+      if self.blocking {
+         return Ok(None);
+      }
+      let Some(held) = crate::platform().and_then(crate::Platform::composer_draft) else {
+         return Ok(None);
+      };
+      Ok(Some(self.table.push(drafts::Draft::new(held))?))
    }
 
    fn show_local(
@@ -1413,38 +1432,72 @@ thread_local! {
 /// plugin with a hook, so call it off Discord's UI threads.
 #[must_use]
 pub fn rehearse_send(channel: &str, text: String) -> Option<String> {
+   let text = past_send_hooks(channel, text)?;
+   Some(past_request_hooks(channel, &text, 0, None).ok()?.content)
+}
+
+fn previewing<T>(run: impl FnOnce() -> T) -> T {
    PREVIEWING.set(true);
-   let result = preview_body(channel, text);
+   let result = run();
    PREVIEWING.set(false);
    result
 }
 
-fn preview_body(channel: &str, mut text: String) -> Option<String> {
+/// What every send hook leaves of `text`, or `None` when one keeps it back.
+pub(super) fn past_send_hooks(channel: &str, text: String) -> Option<String> {
+   previewing(|| {
+      let text = match crate::engine() {
+         Some(engine) => {
+            engine.with(|ctx| crate::js::messages::intercept_text(&ctx, channel, text))?
+         },
+         None => text,
+      };
+      on_send(text, Some(channel))
+   })
+}
+
+/// What a reply posts over any other message.
+#[derive(serde::Serialize)]
+pub(super) struct ReplyBody {
+   pub message_reference: Reference,
+   /// The client says so only when the reply is not to ping.
+   #[serde(skip_serializing_if = "Option::is_none")]
+   pub allowed_mentions:  Option<AllowedMentions>,
+}
+
+/// The message Discord posts with `content`, `flags` and `reply`, as every
+/// request hook leaves it.
+pub(super) fn past_request_hooks(
+   channel: &str,
+   content: &str,
+   flags: u64,
+   reply: Option<ReplyBody>,
+) -> Result<Posted, PreviewError> {
    #[derive(serde::Serialize)]
    struct Draft<'a> {
       content: &'a str,
       nonce:   String,
       tts:     bool,
-      flags:   u32,
+      flags:   u64,
+      #[serde(flatten)]
+      reply:   Option<ReplyBody>,
    }
-   #[derive(serde::Deserialize)]
-   struct Posted {
-      content: String,
-   }
-   if let Some(engine) = crate::engine() {
-      text = engine.with(|ctx| crate::js::messages::intercept_text(&ctx, channel, text))?;
-   }
-   let text = on_send(text, Some(channel))?;
    let draft = serde_json::to_vec(&Draft {
-      content: &text,
-      nonce:   next_id().to_string(),
-      tts:     false,
-      flags:   0,
+      content,
+      nonce: next_id().to_string(),
+      tts: false,
+      flags,
+      reply,
    })
-   .ok()?;
+   .map_err(|_| PreviewError::Unavailable)?;
    let path = format!("/channels/{channel}/messages");
-   let posted = crate::discord::rehearse_request(&path, draft)?;
-   Some(serde_json::from_slice::<Posted>(&posted).ok()?.content)
+   let posted = previewing(|| crate::discord::rehearse_request(&path, draft))
+      .ok_or(PreviewError::KeptBack)?;
+   // As it would leave, it is refused, like an answer to another preview.
+   if crate::local::named_in(&path, &posted) {
+      return Err(PreviewError::NoMessage);
+   }
+   serde_json::from_slice(&posted).map_err(|_| PreviewError::KeptBack)
 }
 
 impl messages::HostLocalMessage for Guest {
@@ -1903,7 +1956,6 @@ async fn api(
       return Err(discord::RequestError::BadPath);
    }
    let sent = off_thread(plugin, move || {
-      let platform = crate::platform().ok_or(discord::RequestError::NoSessionYet)?;
       let headers = body
          .is_some()
          .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
@@ -1911,16 +1963,19 @@ async fn api(
          .collect();
       let body = body.map_or_default(String::into_bytes);
       match user {
-         Some(user) => platform.discord_as(user, method, &path, headers, body),
-         None => platform.discord(method, &path, headers, body),
+         Some(user) => crate::discord::send_as(user, method, &path, headers, body),
+         None => crate::discord::send(method, &path, headers, body),
       }
-         .map_err(|err| {
-            match err {
-               crate::discord::DiscordError::NoSession => discord::RequestError::NoSessionYet,
-               crate::discord::DiscordError::Path { .. } => discord::RequestError::BadPath,
-               _ => discord::RequestError::Network,
-            }
-         })
+      .map_err(|err| {
+         match err {
+            crate::discord::DiscordError::NoSession | crate::discord::DiscordError::NotStarted => {
+               discord::RequestError::NoSessionYet
+            },
+            crate::discord::DiscordError::Path { .. }
+            | crate::discord::DiscordError::OnlyHere { .. } => discord::RequestError::BadPath,
+            _ => discord::RequestError::Network,
+         }
+      })
    })
    .await
    .ok_or(discord::RequestError::Network)??;

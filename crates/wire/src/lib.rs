@@ -384,18 +384,29 @@ impl HostCall {
 
    #[must_use]
    pub fn encode(&self) -> Vec<u8> {
-      let mut args = Vec::new();
-      put_value(&mut args, &self.args);
-      let mut out = Vec::with_capacity(HEADER + args.len() + self.body.len());
-      out.extend_from_slice(&[CALL, 0]);
-      out.extend_from_slice(&self.module.to_le_bytes());
-      out.extend_from_slice(&self.method.to_le_bytes());
-      out.extend_from_slice(&[0; 6]);
-      put_i32_len(&mut out, args.len());
-      out.extend_from_slice(&args);
-      out.extend_from_slice(&self.body);
-      out
+      encode_host_frame(CALL, self.module, self.method, &self.args, &self.body)
    }
+}
+
+/// The frame Java dispatches for a host module's `event`, like a `Networking`
+/// reply.
+#[must_use]
+pub fn encode_host_event(event: u16, args: &Value, body: &[u8]) -> Vec<u8> {
+   encode_host_frame(EVENT, 0, event, args, body)
+}
+
+fn encode_host_frame(kind: u8, module: u16, method: u16, args: &Value, body: &[u8]) -> Vec<u8> {
+   let mut record = Vec::new();
+   put_value(&mut record, args);
+   let mut out = Vec::with_capacity(HEADER + record.len() + body.len());
+   out.extend_from_slice(&[kind, 0]);
+   out.extend_from_slice(&module.to_le_bytes());
+   out.extend_from_slice(&method.to_le_bytes());
+   out.extend_from_slice(&[0; 6]);
+   put_i32_len(&mut out, record.len());
+   out.extend_from_slice(&record);
+   out.extend_from_slice(body);
+   out
 }
 
 /// The module, method, args and body of a host frame of `kind`. An empty args
