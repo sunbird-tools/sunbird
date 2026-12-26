@@ -39,6 +39,7 @@ members  = [
   "hide-composer-buttons",
   "hide-media",
   "horizontal-server-list",
+  "ignore-activities",
   "ignore-calls",
   "image-zoom",
   "magnet-links",
