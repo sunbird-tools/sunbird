@@ -2,6 +2,8 @@
 
 use std::{
    env,
+   fs,
+   path::PathBuf,
    process::Command,
    thread,
    time::{
@@ -13,6 +15,7 @@ use std::{
 };
 
 use phoenix_runtime::{
+   FilePick,
    ButtonSpec,
    ButtonStyle,
    Chosen,
@@ -856,6 +859,8 @@ impl Draft {
 #[derive(Deserialize)]
 pub struct Received {
    #[serde(default)]
+   id:                String,
+   #[serde(default)]
    content:           String,
    #[serde(default)]
    mentions:          Vec<Mentioned>,
@@ -919,6 +924,12 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// Its id, 0 when it came without one.
+   #[must_use]
+   pub fn id(&self) -> u64 {
+      self.id.parse().unwrap_or_default()
+   }
+
    /// The display name its author shows under, where they set one.
    #[must_use]
    pub fn author_name(&self) -> Option<&str> {
@@ -1427,8 +1438,19 @@ impl App {
    /// first, none on a phone.
    #[must_use]
    pub fn message_buttons(&self) -> Vec<Action<'_>> {
+      self.buttons_in(MenuTarget::MessageToolbar)
+   }
+
+   /// The buttons the plugin has in the box a message is edited in, oldest
+   /// first, none on a phone.
+   #[must_use]
+   pub fn edit_buttons(&self) -> Vec<Action<'_>> {
+      self.buttons_in(MenuTarget::EditBox)
+   }
+
+   fn buttons_in(&self, target: MenuTarget) -> Vec<Action<'_>> {
       RECORDER
-         .actions(MenuTarget::MessageToolbar)
+         .actions(target)
          .into_iter()
          .map(|(id, label)| {
             Action {
@@ -1524,6 +1546,23 @@ impl App {
       }
    }
 
+   /// Every row the plugin added to the menu of the message box's `+` button,
+   /// in the order it added them. They answer as rows on the open channel.
+   #[must_use]
+   pub fn attach_actions(&self) -> Vec<ChannelAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::Attach)
+         .into_iter()
+         .map(|(id, label)| {
+            ChannelAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// Every row the plugin added to the menu where you set your status, in
    /// the order it added them. They answer as rows on yourself. Empty on a
    /// client with no such menu.
@@ -1591,6 +1630,12 @@ impl App {
             }
          })
          .collect()
+   }
+
+   /// Whether the plugin has a button mounted in `slot`.
+   #[must_use]
+   pub fn has_button(&self, slot: MountSlot) -> bool {
+      RECORDER.button(slot).is_some()
    }
 
    /// The button the plugin mounted in `slot`.
@@ -1849,6 +1894,11 @@ impl App {
       RECORDER.web(url, status, body, None);
    }
 
+   /// [`App::web`] with a plain text `body`.
+   pub fn web_text(&self, url: &str, status: u16, body: &str) {
+      RECORDER.web(url, status, body.into(), None);
+   }
+
    /// The URLs the plugin asked of sites other than Discord, oldest first.
    #[must_use]
    pub fn fetched(&self) -> Vec<String> {
@@ -1864,6 +1914,13 @@ impl App {
    /// The front user and whether another client is signed in at the same time.
    pub fn accounts(&self, front: u64, parallel: bool) {
       RECORDER.accounts(front, parallel);
+   }
+
+   /// Turns the plugin off during its next web request, an upload halfway
+   /// through its body.
+   pub fn turn_off_on_fetch(&self) {
+      let name = self.session.name().to_owned();
+      RECORDER.on_fetch(Box::new(move || phoenix_runtime::set_enabled(&name, false)));
    }
 
    /// Has the web page at `url` answer with `html` from here on.
@@ -1932,6 +1989,32 @@ impl App {
    /// Scripts the next sound picker result. Unscripted picks cancel.
    pub fn pick_sound(&self, result: Result<bool, phoenix_runtime::UiRefusal>) {
       RECORDER.pick_sound(result);
+   }
+
+   /// Has the user pick a file called `name` holding `bytes` in the next file
+   /// dialog the plugin opens, and returns its path. Unscripted dialogs are
+   /// cancelled.
+   ///
+   /// # Panics
+   ///
+   /// When the file can't be written.
+   pub fn pick_file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+      let stamp = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .unwrap_or_default()
+         .as_nanos();
+      let folder = self.session.files.join(format!("picked-{stamp}"));
+      let path = folder.join(name);
+      fs::create_dir(folder)
+         .and_then(|()| fs::write(&path, bytes))
+         .expect("the file is written");
+      RECORDER.pick_file(path.clone());
+      path
+   }
+
+   /// Switches accounts while the next file dialog is open.
+   pub fn switch_on_pick(&self, user: u64) {
+      RECORDER.switch_on_pick(user);
    }
 
    /// The parts of Discord the plugin keeps hidden, by the client's name
@@ -2205,6 +2288,13 @@ impl App {
    #[must_use]
    pub fn opened(&self) -> Vec<String> {
       RECORDER.opened()
+   }
+
+   /// How far the bars under the plugin's own messages got, oldest first, with
+   /// none where one was taken off.
+   #[must_use]
+   pub fn bars(&self) -> Vec<Option<f32>> {
+      RECORDER.bars()
    }
 
    /// What the plugin put on the clipboard, oldest first.
@@ -3041,6 +3131,26 @@ impl Action<'_> {
    pub fn press(&self, message: &Message) {
       phoenix_runtime::wasm_action_press(self.id, None, &message.json());
       self.app.settle();
+   }
+
+   /// Pastes a file called `name` into the box `message` is edited in.
+   ///
+   /// # Panics
+   ///
+   /// When the button takes no pastes, or the plugin is still running ten
+   /// seconds later.
+   pub fn paste(&self, name: &str, bytes: &[u8], message: &Message) {
+      let file = FilePick::Bytes {
+         name:  name.to_owned(),
+         bytes: bytes.to_vec(),
+      };
+      assert!(
+         phoenix_runtime::wasm_action_takes_pastes(self.id),
+         "{} takes no pastes",
+         self.label
+      );
+      phoenix_runtime::wasm_action_paste(self.id, vec![file]);
+      self.press(message);
    }
 
    /// Right-clicks a toolbar button that registered a secondary action.

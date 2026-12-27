@@ -716,6 +716,14 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "edit box emoji",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || composer::edit_emoji(ix).map(|at| format!("{at:#x}")))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "composer insertion",
       families: DESKTOP,
       run:      |ix| gpui::composer_input::locate(ix).map(|found| format!("{found:x?}")),
@@ -1164,6 +1172,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "status menu",
       families: DESKTOP,
       run:      |ix| on_profiles_target(ix, || menu::status_menu(ix).map(|found| format!("{found:#x}"))),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "attach menu",
+      families: DESKTOP,
+      run:      |ix| on_profiles_target(ix, || menu::attach_menu(ix).map(|found| format!("{found:#x}"))),
    },
    #[cfg(desktop_locators)]
    Locator {

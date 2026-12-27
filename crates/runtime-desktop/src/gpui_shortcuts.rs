@@ -180,17 +180,15 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
          (control == 1, platform != 0)
       };
       let bare = !ctrl && alt == 0 && shift == 0 && !extra_modifier;
-      // SAFETY: the key string owns len live bytes until the event is dropped.
-      let enter =
-         len == 5 && !ptr.is_null() && unsafe { std::slice::from_raw_parts(ptr, len) } == b"enter";
-      // SAFETY: as above.
-      copy = ctrl
-         && alt == 0
-         && shift == 0
-         && !extra_modifier
-         && len == 1
-         && !ptr.is_null()
-         && unsafe { ptr.read() } == b'c';
+      let chord = ctrl && alt == 0 && shift == 0 && !extra_modifier;
+      let key: &[u8] = if ptr.is_null() || len > 32 {
+         &[]
+      } else {
+         // SAFETY: the key string owns len live bytes until the event is dropped.
+         unsafe { std::slice::from_raw_parts(ptr, len) }
+      };
+      let enter = key == b"enter";
+      copy = chord && key == b"c";
       if bare && enter && crate::modal::submit_on_enter(app) {
          // SAFETY: this call takes ownership of the same input the original would drop.
          unsafe { (DROP_EVENT.wait())(event) };
@@ -198,7 +196,7 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
       }
       // SAFETY: the dispatcher's live window.
       if enter
-         && (bare || (ctrl && alt == 0 && shift == 0 && !extra_modifier))
+         && (bare || chord)
          && unsafe { crate::ctrl_enter::swaps(window) }
       {
          let (at, value) = match (bare, cfg!(target_os = "macos")) {
@@ -211,22 +209,27 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
          // SAFETY: forwards the host's live window, owned event, and app.
          return unsafe { original(window, event, app) };
       }
-      if (ctrl || alt == 1) && !extra_modifier && !alt_gr()
-         && (1..=32).contains(&len) && !ptr.is_null()
+      #[cfg(all(windows, x86_desktop))]
+      // SAFETY: the dispatcher's live window, on its thread.
+      if chord && key == b"v" && unsafe { crate::edit_box::paste::take(window, held != 0) }
       {
-         // SAFETY: the key string owns len live bytes until the event is dropped.
-         let key = unsafe { std::slice::from_raw_parts(ptr, len) };
-         if std::str::from_utf8(key).is_ok_and(|key| {
+         // SAFETY: this call takes ownership of the same input the original would drop.
+         unsafe { (DROP_EVENT.wait())(event) };
+         return (false, true);
+      }
+      if (ctrl || alt == 1) && !extra_modifier && !alt_gr()
+         && !key.is_empty()
+         && std::str::from_utf8(key).is_ok_and(|key| {
             shortcuts::take(key, Modifiers {
                ctrl,
                shift: shift == 1,
                alt: alt == 1,
             }, held != 0)
-         }) {
-            // SAFETY: this call takes ownership of the same input the original would drop.
-            unsafe { (DROP_EVENT.wait())(event) };
-            return (false, true);
-         }
+         })
+      {
+         // SAFETY: this call takes ownership of the same input the original would drop.
+         unsafe { (DROP_EVENT.wait())(event) };
+         return (false, true);
       }
    }
    // SAFETY: forwards the host's live window, owned event, and app unchanged.

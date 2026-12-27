@@ -417,6 +417,11 @@ fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
 
 /// Runs `contribution`'s press in the engine that owns it.
 fn press(contribution: ContributionId, place: &Place, piece: Option<u32>) -> Vec<Op> {
+   if let Place::Message(id) = place
+      && wasm::press_link(contribution, id)
+   {
+      return Vec::new();
+   }
    let context = press_context(place);
    if wasm::press(contribution, piece, subject(place, &context)) {
       return Vec::new();
@@ -490,7 +495,9 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    };
    let owned = match &place {
       _ if action => wasm::visible(contribution, subject(&place, &context)),
-      _ if target == Some(Target::Status) => wasm::visible(contribution, None),
+      _ if matches!(target, Some(Target::Status | Target::Attach)) => {
+         wasm::visible(contribution, None)
+      },
       Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
       Place::MessageNear { .. } => {
          let Some(id) = &context.message_id else {

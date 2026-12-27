@@ -2,6 +2,7 @@ package sunbird:plugin@0.1.0;
 
 /// Needs the `http` grant.
 interface http {
+   use commands.{picked-file};
    use ui.{ui-error};
 
    /// Keeps this grant in the component's imports when it only rewrites links or image URLs.
@@ -35,6 +36,21 @@ interface http {
    /// one of these exact DNS names. An empty list refuses all redirects.
    /// Fails before sending where the platform cannot disable automatic redirects.
    fetch-with-redirects: async func(request: request, hosts: list<string>) -> result<response, fetch-error>;
+
+   /// `length` bytes of a file from `offset`.
+   record file-range {
+      offset: u64,
+      length: u64,
+   }
+
+   variant body-part {
+      bytes(list<u8>),
+      file(file-range),
+   }
+
+   /// Like fetch, with `body` in place of `request.body`. The host reads `file` as the request
+   /// goes out, which `picked-file.sent` counts. A redirect comes back as the response.
+   send-file: async func(request: request, file: borrow<picked-file>, body: list<body-part>) -> result<response, fetch-error>;
 
    /// Opens a web link in the system browser and retains the HTTP grant for link-only plugins.
    open-url: func(url: string) -> result<_, ui-error>;

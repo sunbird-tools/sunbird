@@ -1578,6 +1578,40 @@ pub fn status_menu(ix: &Index<'_>) -> Found<usize> {
    Ok(build)
 }
 
+/// The menu of the message box's `+` button (Upload a File, Create Poll, ..).
+///
+/// It is built like [`status_menu`]'s dropdown, by a copy of that function
+/// the chat pane calls with the id `channel-attach`. The pane loads the id
+/// twice, first for the menu's element and last for this call.
+#[cfg(desktop_locators)]
+pub fn attach_menu(ix: &Index<'_>) -> Found<usize> {
+   /// Steps from the id's load to the call it is passed to.
+   const ID_TO_CALL: usize = 12;
+   const ID: &[u8] = b"channel-attach";
+   let ids = ix.text(ID);
+   let mut found = Vec::new();
+   for pane in ix.literal(ID) {
+      let steps = pane.flat_steps();
+      let Some(at) = steps
+         .iter()
+         .rposition(|step| matches!(step.op, Op::Addr { target, .. } if ids.contains(&target)))
+      else {
+         continue;
+      };
+      found.extend(steps[at + 1..].iter().take(ID_TO_CALL).find_map(|step| {
+         match step.op {
+            Op::Call(target) => Some(pane.through_outlined(target).unwrap_or(target)),
+            _ => None,
+         }
+      }));
+   }
+   found.sort_unstable();
+   found.dedup();
+   let build = one("the + menu builder", &found)?;
+   crate::locate::hookable(ix, build)?;
+   Ok(build)
+}
+
 /// The folder menu, found by the ids of Discord's own rows like the others.
 /// It builds its rows with the server menu's item constructor and returns
 /// them to its caller.

@@ -37,6 +37,7 @@ mod emoji_spam;
 mod example;
 mod fake_profile_themes;
 mod favorite_anything;
+mod file_upload;
 mod fix_embeds;
 mod font_changer;
 mod game_activity_toggle;

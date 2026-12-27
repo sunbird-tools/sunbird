@@ -144,16 +144,13 @@ pub unsafe fn focus(window: *mut u8, entity: u64) {
    }
 }
 
-/// Whether Enter swaps with Ctrl+Enter in `window`: the tweak is held and a
-/// message box showing no suggestions has its focus.
+/// The entity of the editor `window` has focused.
 ///
 /// # Safety
 ///
-/// `window` is the live `&mut Window` a key is being dispatched to.
-pub unsafe fn swaps(window: *const c_void) -> bool {
-   let Some(layout) = FOCUS.get().filter(|_| ON.load(Ordering::Acquire)) else {
-      return false;
-   };
+/// `window` is GPUI's live window.
+unsafe fn focused(window: *const c_void) -> Option<u64> {
+   let layout = FOCUS.get()?;
    // SAFETY: the caller's live `Window`, whose `Option<FocusId>` sits at
    // `focused` with a zero first half for `None`.
    let id = unsafe {
@@ -164,17 +161,45 @@ pub unsafe fn swaps(window: *const c_void) -> bool {
          .read_unaligned()
    };
    if id[0] == 0 {
-      return false;
+      return None;
    }
-   let entity = EDITORS
+   EDITORS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .iter()
-      .find_map(|&(known, entity)| (known == id).then_some(entity));
-   entity.is_some_and(|entity| {
-      MESSAGE_BOXES
+      .find_map(|&(known, entity)| (known == id).then_some(entity))
+}
+
+/// Whether Enter swaps with Ctrl+Enter in `window`: the tweak is held and a
+/// message box showing no suggestions has its focus.
+///
+/// # Safety
+///
+/// `window` is the live `&mut Window` a key is being dispatched to.
+pub unsafe fn swaps(window: *const c_void) -> bool {
+   ON.load(Ordering::Acquire)
+      // SAFETY: the caller's window.
+      && unsafe { focused(window) }.is_some_and(|entity| {
+         MESSAGE_BOXES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(entity, false))
+      })
+}
+
+/// Whether `window` has a text box focused that isn't a chat's message box.
+///
+/// # Safety
+///
+/// `window` is GPUI's live window.
+#[cfg(all(windows, x86_desktop))]
+pub unsafe fn other_box_focused(window: *const c_void) -> bool {
+   // SAFETY: the caller's window.
+   unsafe { focused(window) }.is_some_and(|entity| {
+      !MESSAGE_BOXES
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .contains(&(entity, false))
+         .iter()
+         .any(|&(known, _)| known == entity)
    })
 }

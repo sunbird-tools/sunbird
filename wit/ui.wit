@@ -2,6 +2,7 @@ package sunbird:plugin@0.1.0;
 
 /// Handlers name the node, list or decorator that fired by the `tag` it was created with.
 interface ui {
+   use commands.{picked-file};
    use types.{icon, rgb, snowflake, place};
 
    enum space { none, xs, sm, md, lg, xl }
@@ -420,6 +421,12 @@ interface ui {
       /// end. Desktop answers `not-found-in-this-build` for a name it doesn't know, and phones
       /// take only `before` `first`, the top of the message menu or a channel's.
       place: func(side: menu-side, row: string) -> result<_, ui-error>;
+      /// Has files and pictures pasted into the edit box press this button from `add-edit-button`
+      /// too. Pasted text stays Discord's. Windows only.
+      take-pastes: func() -> result<_, ui-error>;
+      /// What was pasted for the press being handled, asked once per press. Empty for a click. An
+      /// error says why a file can't be read.
+      pasted: func() -> result<list<picked-file>, string>;
    }
 
    /// A GIF in Discord's GIF picker.
@@ -545,6 +552,10 @@ interface ui {
    /// icons are drawn. A right-click invokes the first child, if supplied, with `child = some(0)`.
    /// No submenu is drawn. Desktop only.
    add-message-button: func(tag: u32, action: message-action) -> result<action, ui-error>;
+   /// A button in the box you edit a message in, left of its emoji button. `action` is asked about
+   /// and pressed like a row of `add-message-action`, with the message being edited, its label the
+   /// tooltip. Takes Mana icons and SVGs, and draws no children. Desktop only.
+   add-edit-button: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the context menu on a person, a channel or a server. Desktop only.
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
    /// A row under the statuses in the menu where you set your status (Online, Idle, Do Not
@@ -552,6 +563,11 @@ interface ui {
    /// `menu-handler`'s, with `user` and your own id. On Desktop only the x86-64 Windows and Linux
    /// clients have it.
    add-status-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
+   /// A row under Discord's own in the menu of the message box's `+` button. Its callbacks are
+   /// `menu-handler`'s, with `channel` and the open channel's id. Phones draw it as a button above
+   /// Discord's own in the sheet that `+` opens. On Desktop only the x86-64 Windows and Linux
+   /// clients have it.
+   add-attach-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
@@ -692,7 +708,7 @@ interface ui {
       piece: u32,
    }
    /// Which of this plugin's decorations and pieces `click-handler.message-clicked` landed on,
-   /// or `none` when the click hit the message itself or outside that call.
+   /// or `none` when the click hit the message itself, a local message's link or outside that call.
    clicked-decoration: func() -> option<clicked-piece>;
    /// What `add-image-lens` starts each press with.
    record image-lens {

@@ -237,11 +237,11 @@ impl DesktopHost for Host {
          // SAFETY: on the main thread inside its run loop's autorelease pool.
          return unsafe { file_panel(title, extensions, save) };
       }
-      let save = save.map(str::to_owned);
+      let (title, save) = (title.to_owned(), save.map(str::to_owned));
       let (tx, rx) = mpsc::channel();
       on_main(move || {
          // SAFETY: on the main thread inside its autorelease pool.
-         let picked = unsafe { file_panel(title, extensions, save.as_deref()) };
+         let picked = unsafe { file_panel(&title, extensions, save.as_deref()) };
          let _ = tx.send(picked);
       });
       rx.recv().map_err(|_| Error::Unsupported)?

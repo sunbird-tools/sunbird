@@ -1274,6 +1274,7 @@ dependencies = [
  "phoenix-sigs",
  "phoenix-themes",
  "phoenix-ui-desktop",
+ "png",
  "rquickjs",
  "serde",
  "serde_json",
