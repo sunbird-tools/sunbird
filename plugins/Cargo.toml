@@ -1,6 +1,7 @@
 [workspace]
 members  = [
   "active-account-badge",
+  "add-attachments",
   "always-expand-roles",
   "always-super",
   "anonymise-file-names",
@@ -32,6 +33,7 @@ members  = [
   "example",
   "fake-profile-themes",
   "favorite-anything",
+  "file-upload",
   "fix-embeds",
   "font-changer",
   "game-activity-toggle",

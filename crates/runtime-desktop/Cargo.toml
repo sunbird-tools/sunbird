@@ -28,11 +28,15 @@ tar                 = { default-features = false, version = "0.4" }
 libc = { workspace = true }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+png         = { workspace = true }
 windows-sys = { version = "0.61", features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Properties",
   "Win32_Graphics_Gdi",
   "Win32_Media_KernelStreaming",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

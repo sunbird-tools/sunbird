@@ -28,6 +28,11 @@ pub const EXPRESSION_SEARCH: &str = "expression.search";
 /// The expression sheet's GIFs tab, the second of Emoji, GIFs and Stickers.
 pub const GIF_TAB: &str = "xp-tabs-control:segment:1";
 pub const MESSAGE_ROW_PREFIX: &str = "message.actions.";
+/// The bar at the bottom of the sheet the message box's `+` button opens, with
+/// Photos, Poll and the like.
+pub const ATTACH_BAR: &str = "mk-bar";
+/// The message box's `+` button, which opens and closes that sheet.
+pub const ATTACH_BUTTON: &str = "composer.attachments";
 /// The first and the last status of the account sheet, where you set your
 /// status: one radio each, in one group.
 pub const STATUS_ONLINE: &str = "Online";

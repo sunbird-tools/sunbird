@@ -6,6 +6,7 @@
 //! `scripts/test-plugins.nu` sets up.
 
 mod active_account_badge;
+mod add_attachments;
 mod always_expand_roles;
 mod always_super;
 mod anonymise_file_names;
@@ -37,6 +38,7 @@ mod emoji_spam;
 mod example;
 mod fake_profile_themes;
 mod favorite_anything;
+mod file_upload;
 mod fix_embeds;
 mod font_changer;
 mod game_activity_toggle;
