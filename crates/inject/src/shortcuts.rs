@@ -54,6 +54,8 @@ const APARTMENT_THREADED: u32 = 2;
 const INPROC_SERVER: u32 = 1;
 /// `MAX_PATH`, which `GetPath` and `GetIconLocation` truncate to.
 const MAX_PATH: u16 = 260;
+/// `INFOTIPSIZE`, the most `GetArguments` returns.
+const MAX_ARGS: u16 = 1024;
 
 type SetText = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
 
@@ -67,7 +69,8 @@ struct ShellLink {
       unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
    _ids:            [usize; 3],
    set_description: SetText,
-   _working_dir:    [usize; 3],
+   _working_dir:    [usize; 2],
+   get_arguments:   unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32,
    set_arguments:   SetText,
    _hotkey_show:    [usize; 4],
    get_icon:        unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut i32) -> i32,
@@ -238,7 +241,7 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
       init_com()?;
       // Back to Discord, since the launcher they start is about to go.
       for lnk in discord_links()? {
-         let _ = retarget(&lnk, |path| same_path(path, launcher), &icon);
+         let _ = retarget(&lnk, |link| restored(link, launcher, &icon));
       }
       return Ok(());
    }
@@ -257,6 +260,34 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    Ok(())
 }
 
+/// A channel install's own shortcuts start the stub in its root, not `app`.
+fn starts_discord(app: &Path, path: &Path) -> bool {
+   crate::discord::is_client(app, path)
+      || crate::channel::root(app).is_some_and(|root| crate::discord::is_client(root, path))
+}
+
+/// `link` through `launcher`, naming its own Discord: the saved one changes
+/// when Sunbird is installed for another channel.
+fn routed(link: &Shortcut, app: &Path, launcher: &Path) -> Option<(PathBuf, String)> {
+   starts_discord(app, &link.target).then(|| {
+      let dir = crate::discord::saved_path(app).display();
+      let args = format!("--discord \"{dir}\" {}", link.args);
+      (launcher.to_owned(), args)
+   })
+}
+
+/// What `link` was before [`routed`], or `icon` when it names no Discord.
+fn restored(link: &Shortcut, launcher: &Path, icon: &Path) -> Option<(PathBuf, String)> {
+   same_path(&link.target, launcher).then(|| {
+      link
+         .args
+         .strip_prefix("--discord \"")
+         .and_then(|args| args.split_once("\" "))
+         .and_then(|(dir, args)| Some((crate::discord::client(Path::new(dir))?, args.to_owned())))
+         .unwrap_or_else(|| (icon.to_owned(), link.args.clone()))
+   })
+}
+
 /// Points Discord's own shortcuts at `launcher`. Runs on every start, since
 /// Discord's setup and a new pin write them again.
 pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
@@ -264,7 +295,7 @@ pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
    // Every shortcut in these folders is read, so one that fails to load
    // leaves the rest to be routed.
    for lnk in discord_links()? {
-      let _ = retarget(&lnk, |path| crate::discord::is_client(app, path), launcher);
+      let _ = retarget(&lnk, |link| routed(link, app, launcher));
    }
    // A Discord update that renames its executable deletes the old one, which
    // these shortcuts took their icon from.
@@ -293,8 +324,10 @@ fn links() -> misstep::Result<Vec<PathBuf>> {
       known_folder(&FOLDER_DESKTOP)?,
       known_folder(&FOLDER_USER_PINNED)?.join("TaskBar"),
    ];
+   let inc = folders[0].join("Discord Inc");
    Ok(folders
       .iter()
+      .chain([&inc])
       .filter_map(|folder| fs::read_dir(folder).ok())
       .flatten()
       .filter_map(Result::ok)
@@ -320,11 +353,12 @@ fn same_path(left: &Path, right: &Path) -> bool {
    left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
 }
 
-/// A saved shortcut, loaded with its target and icon file.
+/// A saved shortcut, loaded with its target, arguments and icon file.
 struct Shortcut {
    link:   Com,
    file:   Com,
    target: PathBuf,
+   args:   String,
    icon:   PathBuf,
 }
 
@@ -353,6 +387,12 @@ impl Shortcut {
          },
          "GetPath",
       )?;
+      let mut args = [0u16; MAX_ARGS as usize];
+      // SAFETY: a live `IShellLinkW` and a buffer of the length passed.
+      check(
+         unsafe { (shell.get_arguments)(link.0, args.as_mut_ptr(), i32::from(MAX_ARGS)) },
+         "GetArguments",
+      )?;
       let mut icon = [0u16; MAX_PATH as usize];
       let mut index = 0;
       // SAFETY: a live `IShellLinkW`, a buffer of the length passed and an
@@ -370,6 +410,7 @@ impl Shortcut {
       )?;
       Ok(Self {
          target: OsString::from_wide(until_nul(&target)).into(),
+         args: String::from_utf16_lossy(until_nul(&args)),
          icon: OsString::from_wide(until_nul(&icon)).into(),
          link,
          file,
@@ -382,6 +423,15 @@ impl Shortcut {
       check(
          unsafe { (self.link.vtable::<ShellLink>().set_path)(self.link.0, target.as_ptr()) },
          "SetPath",
+      )
+   }
+
+   fn set_args(&self, args: &str) -> misstep::Result<()> {
+      let args = wide(args);
+      // SAFETY: a live `IShellLinkW` and a NUL-terminated string.
+      check(
+         unsafe { (self.link.vtable::<ShellLink>().set_arguments)(self.link.0, args.as_ptr()) },
+         "SetArguments",
       )
    }
 
@@ -403,18 +453,18 @@ impl Shortcut {
    }
 }
 
-/// Points `shortcut` at `target` when `matches` its target, keeping the icon
-/// it showed.
+/// Gives `shortcut` the target and arguments `change` returns, if any, keeping
+/// the icon it showed.
 fn retarget(
    shortcut: &Path,
-   matches: impl Fn(&Path) -> bool,
-   target: &Path,
+   change: impl Fn(&Shortcut) -> Option<(PathBuf, String)>,
 ) -> misstep::Result<()> {
    let shortcut = Shortcut::load(shortcut)?;
-   if !matches(&shortcut.target) {
+   let Some((target, args)) = change(&shortcut) else {
       return Ok(());
-   }
-   shortcut.set_target(target)?;
+   };
+   shortcut.set_target(&target)?;
+   shortcut.set_args(&args)?;
    // Without an icon of its own a shortcut shows its target's.
    if shortcut.icon.as_os_str().is_empty() {
       shortcut.set_icon(&shortcut.target)?;
@@ -438,4 +488,55 @@ fn repair_icon(shortcut: &Path, launcher: &Path, icon: &Path) -> misstep::Result
 
 fn until_nul(units: &[u16]) -> &[u16] {
    &units[..units.iter().position(|&unit| unit == 0).unwrap_or(units.len())]
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      Shortcut,
+      create,
+      fs,
+      init_com,
+      restored,
+      retarget,
+      routed,
+      same_path,
+   };
+
+   #[test]
+   fn routes_each_channels_stub_shortcut_and_back() {
+      const ARGS: &str = "--processStart Discord.exe";
+      let dir = std::env::temp_dir().join(format!("sunbird lnk {}", std::process::id()));
+      let launcher = dir.join("sunbird.exe");
+      init_com().unwrap();
+      let installs = ["Discord", "DiscordCanary"].map(|name| {
+         let root = dir.join(name);
+         let app = root.join("phoenix-2.0.102170");
+         fs::create_dir_all(&app).unwrap();
+         let stub = root.join("Discord.exe");
+         for file in [&stub, &app.join("Discord.exe"), &root.join("Update.exe")] {
+            fs::write(file, "MZ").unwrap();
+         }
+         let lnk = dir.join(format!("{name}.lnk"));
+         create(&lnk, &stub, ARGS, name).unwrap();
+         (root, app, stub, lnk)
+      });
+      // Sunbird installed for one channel, then for the other.
+      for (_, app, ..) in &installs {
+         for (.., lnk) in &installs {
+            retarget(lnk, |link| routed(link, app, &launcher)).unwrap();
+         }
+      }
+      for (root, _, stub, lnk) in &installs {
+         let link = Shortcut::load(lnk).unwrap();
+         assert!(same_path(&link.target, &launcher));
+         assert_eq!(link.args, format!("--discord \"{}\" {ARGS}", root.display()));
+         let last = &installs[1].2;
+         retarget(lnk, |link| restored(link, &launcher, last)).unwrap();
+         let link = Shortcut::load(lnk).unwrap();
+         assert!(same_path(&link.target, stub));
+         assert_eq!(link.args, ARGS);
+      }
+      let _ = fs::remove_dir_all(&dir);
+   }
 }

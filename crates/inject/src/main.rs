@@ -625,6 +625,17 @@ mod windows {
                // A restart runs from Discord's folder.
                launch.app = Some(std::path::absolute(dir)?);
             },
+            // What a channel install's shortcuts pass to its stub.
+            Some("--processStart") => {
+               args
+                  .next()
+                  .filter(|exe| {
+                     Path::new(exe)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                  })
+                  .context("--processStart needs the executable to start")?;
+            },
             Some("--uninstall") => launch.uninstall = true,
             Some("--install-discord") => launch.install_discord = true,
             Some("--no-runtime" | "--gate-only") => launch.no_runtime = true,
@@ -1619,7 +1630,7 @@ mod windows {
          let _ = crate::shortcuts::sync(app, &launcher, false);
       }
       // Discord's own shortcuts start it at the access gate while this fails.
-      // Routed shortcuts start the saved install, so only its are routed.
+      // Only the saved install's shortcuts are routed.
       if saved_app(home).as_deref() == Some(app) {
          let _ = crate::shortcuts::route(app, &launcher);
       }
@@ -2284,6 +2295,12 @@ mod windows {
             assert!(parse(&[flag]).is_err());
             assert!(parse(&[flag, ""]).is_err());
          }
+         let routed =
+            parse(&["--discord", r"C:\Discord", "--processStart", "Discord.exe", "--url"]).unwrap();
+         assert_eq!(routed.app.as_deref(), Some(std::path::Path::new(r"C:\Discord")));
+         assert_eq!(routed.forwarded, ["--url"]);
+         assert!(parse(&["--processStart"]).is_err());
+         assert!(parse(&["--processStart", "--", "--uninstall"]).is_err());
          assert!(parse(&["--wait-pid", "nope"]).is_err());
          assert!(parse(&["--channel", "beta"]).is_err());
          assert!(parse(&["--uninstall", "--install-discord"]).is_err());
