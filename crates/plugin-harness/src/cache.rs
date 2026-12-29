@@ -142,7 +142,9 @@ pub struct Me {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Properties {}
+pub struct Properties {
+   pub name: String,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Guild {
@@ -154,6 +156,9 @@ pub struct Guild {
 #[derive(Serialize, Deserialize)]
 pub struct Channel {
    pub id:              String,
+   /// None for a DM.
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub name:            Option<String>,
    pub guild_id:        Option<String>,
    pub nsfw:            bool,
    #[serde(rename = "type")]
