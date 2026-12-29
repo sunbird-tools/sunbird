@@ -159,11 +159,11 @@ pub fn remove(id: Option<u64>, plugin: &str) {
 }
 
 fn invalidate(entries: &[usize]) {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    for &entry in entries {
       crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::View(entry)]);
    }
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    {
       let _ = entries;
       crate::modal::force_redraw();
@@ -223,7 +223,7 @@ unsafe extern "C" fn detour<const SLOT: usize>(
       std::mem::transmute::<usize, RenderFn>(orig.load(Ordering::Acquire))(out, closure, window, cx)
    };
    let entry = entry.load(Ordering::Acquire);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    if entry != 0 {
       // SAFETY: the cached-view closure receives the live Window on GPUI's UI thread.
       unsafe {

@@ -549,8 +549,8 @@ interface ui {
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
    /// A row under the statuses in the menu where you set your status (Online, Idle, Do Not
    /// Disturb, Invisible), which is the account sheet on a phone. Its callbacks are
-   /// `menu-handler`'s, with `user` and your own id. On Desktop only the x86-64 Windows and Linux
-   /// clients have it.
+   /// `menu-handler`'s, with `user` and your own id. On Desktop only the x86-64 Windows and both
+   /// Linux clients have it.
    add-status-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
@@ -715,7 +715,7 @@ interface ui {
    /// it, with the picture magnified about the pointer, animated ones too. The wheel changes its
    /// zoom, and its size with Shift held, for that press; `lens-handler.lens-changed` gets where it
    /// ended. Until the result is dropped the latest lens shows, and the viewer's own zoom is off.
-   /// Windows and Linux x86-64 only.
+   /// Linux and x86-64 Windows only.
    add-image-lens: func(tag: u32, lens: image-lens) -> result<mounted, ui-error>;
    /// Points over Discord's "(edited)" mark of each message and asks
    /// `edited-handler.edited-clicked` on a left click on one. Desktop only.

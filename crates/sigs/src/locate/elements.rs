@@ -172,21 +172,18 @@ fn names(ix: &Index<'_>) -> Found<[(u8, usize); 2]> {
 }
 
 fn debug_names(ix: &Index<'_>, func: &Func<'_>) -> Option<[(u8, usize); 2]> {
-   let (this, name, len, first) = (
-      ix.isa.arg(0)?,
-      ix.isa.arg(1)?,
-      ix.isa.arg(2)?,
-      ix.isa.arg(3)?,
-   );
+   let (name, len, first) = (ix.isa.arg(1)?, ix.isa.arg(2)?, ix.isa.arg(3)?);
+   let (cases, this) = cases(ix, func)?;
+   let this = (0..32).filter(|reg| this & 1 << reg != 0).map(|reg| (reg, 0)).collect::<Vec<_>>();
    let mut found = [None; 2];
-   for (tag, start) in (0..).zip(cases(ix, func)?) {
+   for (tag, start) in (0..).zip(cases) {
       let Some(steps) = case_steps(ix, func, start) else {
          continue;
       };
       let (mut stored, mut args) = (Vec::new(), None);
       flow::walk(
          ix.isa,
-         &seeded_steps(ix, steps, &[(this, 0)]),
+         &seeded_steps(ix, steps, &this),
          |_, step, regs| {
             match step.op {
                Op::Store {
@@ -280,11 +277,15 @@ fn paired_pushes(ix: &Index<'_>, mut steps: Vec<Step>) -> Vec<Step> {
 /// through a table: of bytes from the table itself, or, where an entry is
 /// narrower, as on arm64, of instructions from a case whose address is loaded
 /// too. Nothing says where the table ends, so what follows it can add cases
-/// after the real ones.
-fn cases(ix: &Index<'_>, func: &Func<'_>) -> Option<Vec<usize>> {
+/// after the real ones. With them come the registers holding the argument at the
+/// jump, a bit each: Linux arm64 moves it out of the first.
+fn cases(ix: &Index<'_>, func: &Func<'_>) -> Option<(Vec<usize>, u32)> {
    let this = ix.isa.arg(0)?;
    let mut head = func.steps();
-   head.truncate(head.iter().position(flow::jumps_away)?);
+   let jump = head.iter().position(flow::jumps_away)?;
+   head.truncate(jump + 1);
+   let carriers = holders(ix.isa, &head, this).pop()?;
+   head.truncate(jump);
    let tag = head.iter().find_map(|step| {
       match step.op {
          Op::Load {
@@ -323,7 +324,7 @@ fn cases(ix: &Index<'_>, func: &Func<'_>) -> Option<Vec<usize>> {
          _ => return None,
       };
       if !(func.start..func.end).contains(&case) || cases.contains(&case) {
-         return Some(cases);
+         return Some((cases, carriers));
       }
       cases.push(case);
    }
@@ -867,7 +868,8 @@ fn tests_field(ix: &Index<'_>, head: &[Step], offset: usize) -> bool {
       tested |= matches!(step.op, Op::Cmp { reg, value: 0xFF } if Some(reg) == loaded);
       loaded = match step.op {
          Op::Load { reg, base, offset: at, size: 1 } if holds(base) && at == offset => Some(reg),
-         _ => None,
+         // Linux arm64 moves both arguments before it compares.
+         _ => loaded.filter(|&reg| step.writes & 1 << reg == 0),
       };
    });
    tested

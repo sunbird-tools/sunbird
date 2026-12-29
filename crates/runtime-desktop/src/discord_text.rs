@@ -110,7 +110,7 @@ pub fn texts(asked: &[(String, String)]) -> Vec<String> {
             keys: ask.clone(),
             done,
          });
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       crate::redraw::invalidate(&[crate::redraw::Target::Overlays]);
       crate::accessories::invalidate_discord_windows();
       answer

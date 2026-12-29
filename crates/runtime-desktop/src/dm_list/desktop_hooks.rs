@@ -409,7 +409,7 @@ unsafe extern "C" fn render_dm_list_detour(
    cx: *mut c_void,
 ) -> *mut RawAnyElement {
    // SAFETY: `window` is the live GPUI `&mut Window` handed to `render_dm_list`.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    unsafe {
       crate::redraw::capture(crate::redraw::Target::Dms, window);
    }

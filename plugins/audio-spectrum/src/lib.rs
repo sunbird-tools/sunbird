@@ -55,9 +55,9 @@ struct AudioSpectrum;
    settings: Options,
    grants: [],
    description: "Show a live spectrum, waveform or both on playing voice messages",
-   version: "0.1.0",
-   platform: ["windows-x86_64", "linux-x86_64"],
-   min_sunbird: "2026.12.27.0217",
+   version: "0.1.1",
+   platform: ["windows-x86_64", "linux"],
+   min_sunbird: "2026.12.28.2341",
    enabled: false,
    author: "DarkPhilosophy",
 )]

@@ -221,6 +221,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             let _ = SOURCE.set((original, source.zoomed));
          }
       },
+      // The only arm64 build, 2498, picks no source by size to begin with.
+      Err(_) if cfg!(linux_arm64) => {},
       Err(err) => log::warn!("image lens: {err}, it magnifies the viewer's small copy"),
    }
 }
@@ -565,8 +567,9 @@ unsafe fn press(
 /// it, the wheel sizes it and a release takes it away.
 ///
 /// # Safety
-/// `event` is null or the live `PlatformInput` the dispatcher was handed.
-pub unsafe fn input(event: *mut u8) -> Input {
+/// `event` is null or the live `PlatformInput` the dispatcher was handed, with
+/// the live `window`.
+pub unsafe fn input(window: *mut c_void, event: *mut u8) -> Input {
    let Some(found) = LOCATED.get() else {
       return Input::Pass;
    };
@@ -582,12 +585,16 @@ pub unsafe fn input(event: *mut u8) -> Input {
    if tag == at.moved.tag {
       // SAFETY: as above, the move's button.
       if unsafe { event.add(at.pressed_button).read() } == LEFT {
-         let to = point(at.moved.position).into();
-         change(|hold| hold.at = to);
-      } else {
-         // The release went to another window.
-         let_go();
+         let to = point(at.moved.position);
+         change(|hold| hold.at = to.into());
+         // Build 2498 would drag the viewer's picture along, so only the
+         // pointer moves.
+         // SAFETY: the caller's live window.
+         unsafe { put_back(window, to) };
+         return Input::Drop;
       }
+      // The release went to another window.
+      let_go();
    } else if tag == at.wheel.tag {
       let [x, y] = point(at.delta + 4);
       // SAFETY: as above, the wheel's unit and its shift key.
@@ -621,7 +628,7 @@ pub unsafe fn input(event: *mut u8) -> Input {
    Input::Pass
 }
 
-/// Returns the window's pointer to `at`, where [`input`] took it from.
+/// Puts the window's pointer at `at`, where [`input`] took it from.
 ///
 /// # Safety
 /// `window` is the live window the dispatcher was handed.

@@ -240,7 +240,7 @@ unsafe fn on_move(
       let was = f32::from_bits(edge.speed.swap(speed.to_bits(), Ordering::Relaxed));
       if was == 0.0 && speed != 0.0 {
          edge.stepped.store(now_ms(), Ordering::Relaxed);
-         #[cfg(any(x86_desktop, target_os = "macos"))]
+         #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
          {
             let window = window.cast_mut();
             // SAFETY: GPUI supplies the live Window and App. Its animation
@@ -253,7 +253,7 @@ unsafe fn on_move(
                return;
             }
          }
-         #[cfg(not(any(x86_desktop, target_os = "macos")))]
+         #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
          let _ = (window, app);
          crate::modal::refresh_overlays();
       }

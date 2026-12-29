@@ -1020,7 +1020,7 @@ fn dialog_name(ix: &Index<'_>, poll: bool) -> Found<DialogName> {
       .filter(|a| calls.contains(a))
       .filter_map(|addr| {
          let func = ix.func(addr).ok()?;
-         if !(180..=360).contains(&func.size()) {
+         if !(160..=360).contains(&func.size()) {
             return None;
          }
          let user = first_word(ix, &func, second)?;

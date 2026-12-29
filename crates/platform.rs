@@ -10,6 +10,7 @@ pub fn aliases() {
    let os = env::var("CARGO_CFG_TARGET_OS").expect("set by cargo");
    let x86_desktop = arch == "x86_64" && matches!(os.as_str(), "windows" | "linux" | "macos");
    let arm64_desktop = arch == "aarch64" && matches!(os.as_str(), "macos" | "linux" | "windows");
+   let linux_arm64 = arch == "aarch64" && os == "linux";
    let desktop_locators = arch == "x86_64" || os == "macos" || arm64_desktop;
    let inline_hooks = x86_desktop
       || arm64_desktop
@@ -17,6 +18,7 @@ pub fn aliases() {
    for (name, on) in [
       ("x86_desktop", x86_desktop),
       ("arm64_desktop", arm64_desktop),
+      ("linux_arm64", linux_arm64),
       ("desktop_locators", desktop_locators),
       ("inline_hooks", inline_hooks),
    ] {

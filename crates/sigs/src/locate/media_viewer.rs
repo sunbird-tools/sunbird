@@ -11,6 +11,8 @@
 //! are the copy and save flags. Builds that still serialize the two types
 //! (before 2.0.101321) name each field with its address, which must agree.
 
+use phoenix_hook::image::Format;
+
 use crate::{
    Found,
    index::{
@@ -83,13 +85,44 @@ pub fn avatar_viewer(ix: &Index<'_>) -> Found<AvatarViewer> {
    })
 }
 
-/// GPUI's cursor names in discriminant order. The unset style is a sentinel
-/// (0xff on Linux), so it says nothing about the last valid cursor.
+/// The place of `None` among GPUI's cursor names, in discriminant order.
+///
+/// The unset style is a sentinel (0xff on Linux), so it says nothing about the
+/// last valid cursor. Build 2498 for Linux has no such names, where the X11
+/// client tells the style.
 pub fn hidden_cursor(ix: &Index<'_>) -> Found<u8> {
    let tags = ix
       .text(b"Arrow IBeam Crosshair ")
       .into_iter()
       .filter_map(|start| cursor_tag(ix.image.read(start, 512)?))
+      .collect::<Vec<_>>();
+   if tags.is_empty() && ix.image.format == Format::Elf {
+      return x11_hidden_cursor(ix);
+   }
+   crate::one("CursorStyle::None", &tags)
+}
+
+/// The one style GPUI's X11 client draws with an invisible cursor, which it
+/// compares with first and ends in making.
+fn x11_hidden_cursor(ix: &Index<'_>) -> Found<u8> {
+   let invisible = ix
+      .literal(b"X11: error while creating invisible cursor")
+      .one("invisible X11 cursor")?;
+   let tags = invisible
+      .callers()
+      .iter()
+      .filter_map(|func| {
+         let steps = func.steps();
+         let made = steps
+            .iter()
+            .position(|step| step.op == Op::Jump(invisible.start))?;
+         let mut before = steps[..made].iter().rev();
+         before.find(|step| matches!(step.op, Op::Branch(_)))?;
+         match before.next()?.op {
+            Op::Cmp { value: tag, .. } => u8::try_from(tag).ok(),
+            _ => None,
+         }
+      })
       .collect::<Vec<_>>();
    crate::one("CursorStyle::None", &tags)
 }
@@ -250,17 +283,18 @@ const VIEW_FILE: &str = "src/viewer/view.rs";
 /// Context)`, which every way to zoom the whole picture ends in: the one
 /// function of the view's file that tests its anchor.
 pub fn set_zoom(ix: &Index<'_>) -> Found<usize> {
-   // Win64 counts the scale among the arguments, System V apart from them.
-   let anchor = match ix.isa {
-      Isa::X86_64 { win64 } => ix.isa.arg(if win64 { 2 } else { 1 }),
-      _ => return Err("the anchor is read off x86-64 only".to_owned()),
-   }
-   .ok_or("no argument registers")?;
+   // Only Win64 counts the scale among the arguments.
+   let win64 = matches!(ix.isa, Isa::X86_64 { win64: true });
+   let anchor = ix
+      .isa
+      .arg(if win64 { 2 } else { 1 })
+      .ok_or("no argument registers")?;
    let zoom = ix
       .source(VIEW_FILE)
       .filter(|func| {
          let mut kept = None;
-         func.steps().iter().any(|step| {
+         let mut loaded = None;
+         func.flat_steps().iter().any(|step| {
             match step.op {
                Op::Move { dst, src } if src == anchor && kept.is_none() => kept = Some(dst),
                Op::CmpMem {
@@ -269,8 +303,19 @@ pub fn set_zoom(ix: &Index<'_>) -> Found<usize> {
                   size: 4,
                   value: 1,
                } => return Some(base) == kept,
+               Op::Load {
+                  reg,
+                  base,
+                  offset: 0,
+                  size: 4,
+               } if Some(base) == kept => {
+                  loaded = Some(reg);
+                  return false;
+               },
+               Op::Cmp { reg, value: 1, .. } => return Some(reg) == loaded,
                _ => {},
             }
+            loaded = loaded.filter(|reg| step.writes & 1 << reg == 0);
             false
          })
       })
@@ -301,7 +346,7 @@ pub fn lens_source(ix: &Index<'_>) -> Found<LensSource> {
    };
 
    let Isa::X86_64 { win64 } = ix.isa else {
-      return Err("the lens needs x86-64".to_owned());
+      return Err("the zoomed source is read off x86-64 only".to_owned());
    };
    let media = ix.literal(b"media-viewer-media").one("viewer media box")?;
    let steps = media.steps();

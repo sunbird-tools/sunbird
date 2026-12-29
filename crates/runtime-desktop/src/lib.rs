@@ -6,7 +6,7 @@
 
 mod accessories;
 mod app_icon;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 mod autoscroll;
 mod avatar_viewer;
 mod backdrop;
@@ -26,7 +26,7 @@ mod composer;
 mod config;
 mod context_menu;
 mod counts;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 mod ctrl_enter;
 mod custom_sounds;
 mod delete_confirm;
@@ -74,9 +74,9 @@ mod gif_menu;
 mod gif_paste;
 mod gif_picker;
 mod gpui;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 mod gpui_actions;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 mod gpui_shortcuts;
 mod gpui_font;
 mod gpui_theme;
@@ -101,7 +101,7 @@ mod members;
 mod message;
 #[cfg(all(windows, x86_desktop))] mod message_alerts;
 #[cfg(x86_desktop)] mod message_fade;
-#[cfg(x86_desktop)] mod message_toolbar;
+#[cfg(any(x86_desktop, linux_arm64))] mod message_toolbar;
 mod modal;
 mod notices;
 mod observers;
@@ -113,15 +113,15 @@ mod rail_row;
 #[cfg(all(x86_desktop, not(target_os = "macos")))]
 mod reaction_pills;
 mod reactions;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 mod read_state;
 mod ready;
 mod recovery;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 mod redraw;
 #[cfg(windows)]
 mod restart;
-#[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
 mod role_colors;
 mod roles;
 mod rows;
@@ -166,7 +166,7 @@ mod views;
 mod voice;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
-#[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
+#[cfg(target_os = "linux")] mod wheel;
 #[cfg(all(target_os = "linux", x86_desktop))] mod window_track;
 
 use std::{
@@ -508,6 +508,51 @@ pub(crate) unsafe fn hook_call<F: Copy>(
    unsafe { typed(image.hook_call(site, &[], detour), what) }
 }
 
+/// [`hook_call`], which arm64 does at the entry of what `site` calls.
+///
+/// # Safety
+///
+/// As for [`hook_call`].
+#[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
+pub(crate) unsafe fn hook_site<F: Copy>(
+   image: &Image<'static>,
+   site: usize,
+   detour: usize,
+   what: &str,
+) -> Option<F> {
+   // SAFETY: forwarded from the caller.
+   #[cfg(x86_desktop)]
+   let hooked = unsafe { image.hook_call(site, &[], detour) };
+   // SAFETY: forwarded from the caller.
+   #[cfg(target_arch = "aarch64")]
+   let hooked = unsafe { image.hook_calls(&[(site, detour)]) };
+   // SAFETY: the original has the target's ABI, which is `F`'s.
+   unsafe { typed(hooked, what) }
+}
+
+/// [`hook_site`] for a target returning through a slot, which `detour` and the
+/// returned original both take first.
+///
+/// # Safety
+///
+/// As for [`hook_call`].
+#[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
+pub(crate) unsafe fn hook_sret_site<F: Copy>(
+   image: &Image<'static>,
+   site: usize,
+   detour: usize,
+   what: &str,
+) -> Option<F> {
+   // SAFETY: x86-64 passes the slot first already.
+   #[cfg(x86_desktop)]
+   let hooked = unsafe { image.hook_call(site, &[], detour) };
+   // SAFETY: forwarded from the caller.
+   #[cfg(target_arch = "aarch64")]
+   let hooked = unsafe { image.hook_sret_call(site, detour) };
+   // SAFETY: the original has the target's ABI, which is `F`'s.
+   unsafe { typed(hooked, what) }
+}
+
 /// Hooks an sret function `target` with `detour` (written in the x86-64
 /// convention where the return slot is the first argument) and returns the
 /// trampoline as `F`, wrapping both ends with arm64 sret thunks on macOS.
@@ -597,18 +642,20 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("staff", || staff::prepare(&ix));
    #[cfg(windows)]
    modal::install_redraw(&ix);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    feature("targeted_redraw", || redraw::install(&image, &ix));
    modal::install(&image, &ix);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    feature("gpui_shortcuts", || gpui_shortcuts::install(&image, &ix));
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    feature("autoscroll", || autoscroll::install(&image, &ix));
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    feature("ctrl_enter", || ctrl_enter::install(&image, &ix));
    feature("modal_dismiss", || modal::install_dismiss(&ix));
-   if X86_CODE {
+   if X86_CODE || cfg!(linux_arm64) {
       selectable::install(&ix);
+   }
+   if X86_CODE {
       scrolling::install(&ix);
       edge_scroll::install(&ix);
    }
@@ -629,15 +676,15 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("voice", || voice::install(&ix));
    #[cfg(all(windows, x86_desktop))]
    feature("go_live_controls", || stream_source::install(&ix));
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    feature("mark_read", || read_state::install(&ix));
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    feature("gpui_actions", || gpui_actions::install(&ix));
    feature("builtin_commands", || builtins::install(&image, &ix));
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
    feature("accessories", || accessories::install(&image, &ix));
    feature("message_edits", || edits::install(&image, &ix));
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, linux_arm64))]
    feature("message_toolbar", || message_toolbar::install(&image, &ix));
    #[cfg(all(x86_desktop, windows))]
    feature("expanded_message_toolbar", || {
@@ -645,7 +692,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    });
    #[cfg(x86_desktop)]
    feature("message_folds", || folds::install(&image, &ix));
-   #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+   #[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
    feature("role_colors", || role_colors::install(&image, &ix));
    feature("profile_roles", || roles::install(&ix));
    feature("members", || members::install(&image, &ix));
@@ -705,7 +752,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(all(windows, target_arch = "x86_64"))]
    feature("stream_source", || stream_source::install_sound(&image, &ix));
    feature("codecs", || codecs::install(&image, &ix));
-   #[cfg(all(target_os = "linux", x86_desktop))]
+   #[cfg(target_os = "linux")]
    feature("wheel", || wheel::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("message_alerts", || message_alerts::install(&image, &ix));
@@ -1054,7 +1101,7 @@ impl Platform for Desktop {
       discord::authorize(request)
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    fn mark_read(&self, guilds: &[u64]) -> Result<(), DiscordError> {
       read_state::mark_read(guilds)
    }
@@ -1098,7 +1145,7 @@ impl Platform for Desktop {
    }
 
    fn account_switched(&self) {
-      #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+      #[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
       role_colors::account_switched();
       #[cfg(all(x86_desktop, windows))]
       unread_badge::active::sync_front();
@@ -1115,7 +1162,7 @@ impl Platform for Desktop {
       let front = phoenix_runtime::store::front_account(&state.files_dir())
          .and_then(|id| id.parse().ok())
          .map_or(FrontAccount::Untracked, FrontAccount::User);
-      #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+      #[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
       if let FrontAccount::User(user) = front {
          role_colors::front_observed(&state.files_dir(), user);
          #[cfg(all(x86_desktop, windows))]
@@ -1650,12 +1697,12 @@ impl Platform for Desktop {
       composer::input::visible(self, target.channel)
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {
       double_click::pane::queue(message, gesture)
    }
 
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    fn start_gesture(&self, _message: u64, _gesture: Gesture) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
@@ -1702,7 +1749,7 @@ impl Platform for Desktop {
       edits::set_clicks(on)
    }
 
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    fn image_lens(&self, lens: Option<(u64, phoenix_runtime::ImageLens)>) -> Result<(), UiRefusal> {
       elements::lens::set(lens)
    }
@@ -2323,8 +2370,15 @@ impl Platform for Desktop {
             && !context_menu::supports(MenuTarget::MessageToolbar)
          || decoration == Decoration::MessageMedia && !elements::grays()
       {
-         // All of these are for x86-64 Windows and Linux alone.
-         return Err(if cfg!(x86_desktop) {
+         // The toolbar and pictures are also hooked on Linux arm64, the others
+         // on x86-64 Windows and Linux alone.
+         let hooked = cfg!(x86_desktop)
+            || cfg!(linux_arm64)
+               && matches!(
+                  decoration,
+                  Decoration::MessageToolbar | Decoration::MessageMedia
+               );
+         return Err(if hooked {
             UiRefusal::NotFoundInThisBuild
          } else {
             UiRefusal::NotOnThisPlatform
@@ -2599,7 +2653,7 @@ fn start_shell() -> String {
 
 /// The debug shell's `/gpui/actions`: `GET` lists Discord's unit actions, and
 /// `POST` runs the one `{"name"}` names, as its keystroke would.
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 fn gpui_actions(method: &str, body: &[u8]) -> remote::Reply {
    #[derive(serde::Deserialize)]
    struct Body {
@@ -2632,7 +2686,7 @@ fn gpui_actions(method: &str, body: &[u8]) -> remote::Reply {
 
 /// A GPUI action waits for a redraw of the main window, which only targeted
 /// redraw's targets can ask for.
-#[cfg(not(any(x86_desktop, target_os = "macos")))]
+#[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
 fn gpui_actions(_method: &str, _body: &[u8]) -> remote::Reply {
    remote::err(
       "503 Service Unavailable",

@@ -309,7 +309,7 @@ unsafe fn enter(call: &Call) -> Leave {
    let [window, _, env, ..] = call.x;
    // SAFETY: the closure whose first word is the `Div` being laid out.
    let div = if env == 0 { ptr::null_mut() } else { unsafe { *(env as *const *mut u8) } };
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    if lensing
       // SAFETY: as above.
       && let Some((interactivity, name, _)) = unsafe { own_name(window, div) }

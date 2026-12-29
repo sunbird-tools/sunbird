@@ -45,9 +45,9 @@ pub enum Target {
    /// title.
    SettingsPane,
    Overlays,
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    Lens,
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    VoiceMessage,
 }
 
@@ -71,7 +71,7 @@ enum Enqueue {
 impl Queue {
    fn register(&mut self, key: Target, entity: EntityId) {
       // One message plays at a time, and those before it need no redraw.
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       if key == Target::VoiceMessage {
          self.registrations.retain(|&(target, _)| target != key);
       }
@@ -795,7 +795,7 @@ mod transport {
       mem,
    };
 
-   // calloop's Result is returned through rdi; the LoopData pointer is in rsi.
+   // calloop's Result is returned through a slot, first here as on x86-64.
    type Dispatch =
       unsafe extern "C" fn(*mut c_void, *const c_void, u64, u32, *mut c_void) -> *mut c_void;
 
@@ -811,10 +811,10 @@ mod transport {
          },
       };
       let _ = OFFSETS.set(offsets);
-      // SAFETY: the located calloop entry takes the five SysV slots forwarded by
-      // detour.
+      // SAFETY: the located calloop entry takes the return slot and four
+      // arguments forwarded by detour.
       if let Some(original) = unsafe {
-         crate::hook::<Dispatch>(
+         crate::hook_sret::<Dispatch>(
             image,
             offsets.dispatch_events,
             detour as *const () as usize,

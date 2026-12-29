@@ -580,7 +580,7 @@ const fn redraw_desktop(ix: &Index<'_>) -> bool {
    use crate::index::Isa;
    use phoenix_hook::image::Format;
    matches!(ix.isa, Isa::X86_64 { .. })
-      || matches!((ix.isa, ix.image.format), (Isa::Aarch64, Format::MachO))
+      || matches!((ix.isa, ix.image.format), (Isa::Aarch64, Format::MachO | Format::Elf))
 }
 
 /// Where element rules run: the targets their locators are checked on.
@@ -590,7 +590,7 @@ pub const fn elements_target(isa: Isa, format: phoenix_hook::image::Format) -> b
    use phoenix_hook::image::Format;
    matches!(
       (isa, format),
-      (Isa::Aarch64, Format::MachO)
+      (Isa::Aarch64, Format::MachO | Format::Elf)
          | (Isa::X86_64 { win64: false }, Format::Elf)
          | (Isa::X86_64 { win64: true }, Format::Pe)
    )
@@ -608,11 +608,27 @@ fn on_profiles_target(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> 
    }
 }
 
+/// [`on_profiles_target`], and on Linux arm64 too.
+#[cfg(desktop_locators)]
+fn on_linux_arm64_too(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> Found<String> {
+   if menu::linux_arm64(ix) {
+      found()
+   } else {
+      on_profiles_target(ix, found)
+   }
+}
+
 /// `found` as text on the builds whose names are drawn in role colors, and a
 /// note elsewhere.
 #[cfg(desktop_locators)]
 fn on_role_colors_target(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> Found<String> {
-   if (ix.isa, ix.image.format) == (Isa::Aarch64, phoenix_hook::image::Format::MachO) {
+   if matches!(
+      (ix.isa, ix.image.format),
+      (
+         Isa::Aarch64,
+         phoenix_hook::image::Format::MachO | phoenix_hook::image::Format::Elf
+      )
+   ) {
       found()
    } else {
       on_profiles_target(ix, found)
@@ -949,7 +965,10 @@ pub const LOCATORS: &[Locator] = &[
       name:     "voice controls",
       families: DESKTOP,
       run:      |ix| {
-         if redraw_desktop(ix) {
+         if menu::linux_arm64(ix) {
+            // Its newest build, 2498, names the voice ops differently.
+            Ok("Linux arm64 not supported yet".to_owned())
+         } else if redraw_desktop(ix) {
             voice_controls::voice_controls(ix).map(|found| format!("{found:x?}"))
          } else {
             Ok("unsupported desktop target".to_owned())
@@ -1002,6 +1021,9 @@ pub const LOCATORS: &[Locator] = &[
       name:     "member list role header",
       families: DESKTOP,
       run:      |ix| {
+         if (ix.isa, ix.image.format) == (Isa::Aarch64, phoenix_hook::image::Format::Elf) {
+            return Ok("drawn inside the member list on Linux arm64".to_owned());
+         }
          on_role_colors_target(ix, || {
             let text = header::node_text(ix, &header::message_header(ix)?)?;
             role_colors::member_group(ix, text.color).map(|found| format!("{found:x?}"))
@@ -1178,16 +1200,15 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "status menu",
       families: DESKTOP,
-      run:      |ix| on_profiles_target(ix, || menu::status_menu(ix).map(|found| format!("{found:#x}"))),
+      run:      |ix| {
+         on_linux_arm64_too(ix, || menu::status_menu(ix).map(|found| format!("{found:#x}")))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
       name:     "target context menus",
       families: DESKTOP,
       run:      |ix| {
-         if menu::linux_arm64(ix) {
-            return Ok("Linux arm64 not supported yet".to_owned());
-         }
          let item = menu::message_context_menu(ix)?.layout.size;
          // The runtime hooks whichever menus it finds, but a new build
          // that loses one should still miss here.
@@ -1212,8 +1233,8 @@ pub const LOCATORS: &[Locator] = &[
       name:     "search result menu",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            Ok("arm64 not supported yet".to_owned())
+         if ix.isa == crate::index::Isa::Aarch64 && !menu::linux_arm64(ix) {
+            Ok("Linux only on arm64".to_owned())
          } else {
             let menu = menu::message_context_menu(ix)?;
             menu::search_result_menu(ix, menu.layout.size, menu.message_channel_offset)
@@ -1477,12 +1498,10 @@ pub const LOCATORS: &[Locator] = &[
       name:     "wheel line height",
       families: DESKTOP,
       run:      |ix| {
-         if ix.image.format != phoenix_hook::image::Format::Elf {
-            Ok(wheel::LINUX_ONLY.to_owned())
-         } else if ix.isa == crate::index::Isa::Aarch64 {
-            Ok(wheel::X86_ONLY.to_owned())
-         } else {
+         if ix.image.format == phoenix_hook::image::Format::Elf {
             wheel::wheel(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok(wheel::LINUX_ONLY.to_owned())
          }
       },
    },
@@ -1565,7 +1584,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "mouse input",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_linux_arm64_too(ix, || {
             let found = gpui::keystroke_dispatch(ix)?;
             mouse_input::mouse_input(ix, found.dispatch, found.key_down.tag)
                .map(|found| format!("{found:x?}"))
@@ -1576,13 +1595,11 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "selectable text",
       families: DESKTOP,
-      // The layouts are read off x86-64 `movups` copies.
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            Ok("arm64 not supported yet".to_owned())
-         } else {
-            selectable::selectable(ix).map(|found| format!("{found:x?}"))
+         if ix.isa == crate::index::Isa::Aarch64 && !menu::linux_arm64(ix) {
+            return Ok("Linux only on arm64".to_owned());
          }
+         selectable::selectable(ix).map(|found| format!("{found:x?}"))
       },
    },
    #[cfg(desktop_locators)]
@@ -1590,11 +1607,10 @@ pub const LOCATORS: &[Locator] = &[
       name:     "selection copy",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa == crate::index::Isa::Aarch64 {
-            Ok("arm64 not supported yet".to_owned())
-         } else {
-            selectable::copy_selection(ix).map(|copy| format!("{copy:#x}"))
+         if ix.isa == crate::index::Isa::Aarch64 && !menu::linux_arm64(ix) {
+            return Ok("Linux only on arm64".to_owned());
          }
+         selectable::copy_selection(ix).map(|copy| format!("{copy:#x}"))
       },
    },
    #[cfg(desktop_locators)]
@@ -1602,9 +1618,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "GPUI shortcuts",
       families: DESKTOP,
       run:      |ix| {
-         if ix.image.format == phoenix_hook::image::Format::MachO
-            || matches!(ix.isa, crate::index::Isa::X86_64 { .. })
-         {
+         if redraw_desktop(ix) {
             gpui::keystroke_dispatch(ix).map(|found| {
                format!(
                   "dispatch {:#x}, drop {:#x}",
@@ -1852,12 +1866,10 @@ pub const LOCATORS: &[Locator] = &[
       name:     "GPUI linux loop",
       families: DESKTOP,
       run:      |ix| {
-         if ix.image.format == phoenix_hook::image::Format::Elf
-            && matches!(ix.isa, crate::index::Isa::X86_64 { win64: false })
-         {
+         if ix.image.format == phoenix_hook::image::Format::Elf {
             gpui::linux_event_loop(ix).map(|found| format!("{found:x?}"))
          } else {
-            Ok("Linux x86-64 only".to_owned())
+            Ok("Linux only".to_owned())
          }
       },
    },
@@ -2128,7 +2140,7 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "voice message samples",
       families: DESKTOP,
-      run:      |ix| on_profiles_target(ix, || hookable(ix, sounds::voice_read(ix)?)),
+      run:      |ix| on_linux_arm64_too(ix, || hookable(ix, sounds::voice_read(ix)?)),
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -2304,20 +2316,20 @@ pub const LOCATORS: &[Locator] = &[
       name:     "autocomplete",
       families: DESKTOP,
       run:      |ix| {
-         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
-            return Ok("x86-64 only".to_owned());
+         if ix.isa == crate::index::Isa::Aarch64 && !menu::linux_arm64(ix) {
+            return Ok("Linux only on arm64".to_owned());
          }
          let found = autocomplete::autocomplete(ix)?;
          hookable(ix, found.build)?;
          Ok(format!("{found:x?}"))
       },
    },
-   #[cfg(x86_desktop)]
+   #[cfg(desktop_locators)]
    Locator {
       name:     "picture arguments",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_linux_arm64_too(ix, || {
             paint::picture(ix, paint::paints(ix)?.image).map(|found| format!("{found:?}"))
          })
       },
@@ -2345,7 +2357,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "hidden cursor",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || media_viewer::hidden_cursor(ix).map(|tag| tag.to_string()))
+         on_linux_arm64_too(ix, || media_viewer::hidden_cursor(ix).map(|tag| tag.to_string()))
       },
    },
    #[cfg(desktop_locators)]
@@ -2370,7 +2382,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message toolbar",
       families: DESKTOP,
       run:      |ix| {
-         on_profiles_target(ix, || {
+         on_linux_arm64_too(ix, || {
             let header = header::message_header(ix)?;
             message_toolbar::message_toolbar(ix, header.child_node)
                .map(|found| format!("{found:x?}"))
@@ -2393,7 +2405,7 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "media viewer zoom",
       families: DESKTOP,
-      run:      |ix| on_profiles_target(ix, || hookable(ix, media_viewer::set_zoom(ix)?)),
+      run:      |ix| on_linux_arm64_too(ix, || hookable(ix, media_viewer::set_zoom(ix)?)),
    },
    #[cfg(desktop_locators)]
    Locator {

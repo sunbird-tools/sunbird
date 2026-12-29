@@ -1467,9 +1467,6 @@ fn user_rows_require_the_menu_vector_and_its_item_stride() {
 /// builder calls.
 #[cfg(desktop_locators)]
 pub fn target_menus(ix: &Index<'_>, item_size: usize) -> Found<TargetMenus> {
-   if linux_arm64(ix) {
-      return Err("target context menus are not on Linux arm64 yet".to_owned());
-   }
    let menu = |what: &str, ids: &[&[u8]]| {
       let build = target_menu(ix, what, ids)?;
       match menu_rows(ix, build, item_size) {
@@ -1623,8 +1620,7 @@ fn folder_menu(ix: &Index<'_>, guild: &Found<TargetMenu>) -> Found<Option<Folder
    }))
 }
 
-/// Linux arm64 2498 loads the channel menu's row ids in helpers reached
-/// through thunks, which [`builder_of`] does not follow.
+/// The arm64 build whose menus, message toolbar and autocomplete are hooked.
 #[cfg(desktop_locators)]
 pub fn linux_arm64(ix: &Index<'_>) -> bool {
    ix.isa == crate::index::Isa::Aarch64 && ix.image.format == phoenix_hook::image::Format::Elf
@@ -2066,7 +2062,11 @@ pub fn mark_read(ix: &Index<'_>) -> Found<MarkRead> {
       return Err("ISA has no argument registers".to_owned());
    };
    let mut found = Vec::new();
-   for builder in ix.literal(b"Hide Muted Channels").iter() {
+   let builders = ix
+      .text(b"Hide Muted Channels")
+      .into_iter()
+      .flat_map(|hit| ix.flat_loaders(hit..hit + 1));
+   for builder in builders {
       let calls = builder
          .flat_steps()
          .into_iter()
@@ -2170,16 +2170,13 @@ const SEARCH_HEAD: usize = 160;
 ///   `MenuItem`, and the groups are flattened into the `Vec<MenuItem>` it
 ///   returns, so rows append to its return slot as on the message menu.
 /// - It reads `channel_id` off the message in its first argument, and the id is
-///   the one word next to it the head also reads.
+///   the one word next to it the head also reads, with one `ldp` on arm64.
 #[cfg(desktop_locators)]
 pub fn search_result_menu(
    ix: &Index<'_>,
    item_size: usize,
    channel_offset: usize,
 ) -> Found<SearchResultMenu> {
-   if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
-      return Err("the search result menu is x86-64 only".to_owned());
-   }
    let message = ix.isa.slot_arg(0).ok_or("ISA has no first argument register")?;
    let func = ix
       .source("nav/menus/message_search.rs")
@@ -2215,16 +2212,25 @@ pub fn search_result_menu(
    let head = &steps[..steps.len().min(SEARCH_HEAD)];
    let mut read = HashSet::new();
    flow::follow(ix.isa, head, message, |step, holds| {
-      if let Op::Load {
-         base,
-         offset,
-         size: 8,
-         ..
-      } = step.op
-         && holds(base)
+      let (base, offset, words) = match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } => (base, offset, 1),
+         Op::LoadPair {
+            base,
+            offset,
+            size: 8,
+            ..
+         } => (base, offset, 2),
+         _ => return,
+      };
+      if holds(base)
          && let Ok(offset) = usize::try_from(offset)
       {
-         read.insert(offset);
+         read.extend((0..words).map(|word| offset + 8 * word));
       }
    });
    if !read.contains(&channel_offset) {

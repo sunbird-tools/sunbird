@@ -1,4 +1,4 @@
-//! The names without a role color as macOS builds draw them.
+//! The names without a role color as arm64 builds draw them.
 //!
 //! The current build inlines the lookup of a text position's style into the
 //! chat layout and most painters, so mentions are told from the markup itself,
@@ -83,7 +83,15 @@ pub fn mention_runs(ix: &Index<'_>) -> Found<MentionRuns> {
       .iter()
       .copied()
       .collect::<Vec<_>>();
-   let called = callees(ix, &painters);
+   // 2498 has no painters of their own: the chat layout does it all.
+   let called = callees(
+      ix,
+      if painters.is_empty() {
+         std::slice::from_ref(&layout)
+      } else {
+         &painters
+      },
+   );
    let (runs, run, style) = only(
       called
          .iter()
@@ -146,7 +154,7 @@ fn reads_markup(ix: &Index<'_>, func: &Func<'_>, runs: isize) -> bool {
 /// first argument: a short loop that keeps its cursor at a run's style, reads
 /// the length before it and steps by a run.
 fn run_list(ix: &Index<'_>, func: &Func<'_>) -> Option<(isize, usize, isize)> {
-   if func.size() > STYLE_AT_SIZE || func.calls().len() > 1 {
+   if func.size() > STYLE_AT_SIZE || func.calls().len() > 2 {
       return None;
    }
    let steps = seeded_steps(ix, func.flat_steps(), &[(0, 0)]);
@@ -206,18 +214,23 @@ fn role_color(ix: &Index<'_>, func: &Func<'_>, tag: isize) -> Option<isize> {
    }
    let color = ix.isa.slot_arg(2)?;
    let steps = func.flat_steps();
-   let (at, style, reg) = steps.windows(2).enumerate().find_map(|(at, pair)| {
-      match (pair[0].op, pair[1].op) {
-         (
-            Op::Load {
-               reg,
-               base,
-               offset,
-               size: 4,
-            },
-            Op::Cmp { reg: tested, value },
-         ) if offset == tag && reg == tested && value == u64::from(u32::MAX) => {
-            Some((at, base, reg))
+   let (at, style, reg) = steps.iter().enumerate().find_map(|(at, step)| {
+      match step.op {
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 4,
+         } if offset == tag => {
+            // Linux can move an argument between the two.
+            steps[at + 1..]
+               .iter()
+               .take(2)
+               .any(|step| {
+                  matches!(step.op, Op::Cmp { reg: tested, value }
+                     if tested == reg && value == u64::from(u32::MAX))
+               })
+               .then_some((at, base, reg))
          },
          _ => None,
       }
@@ -325,6 +338,8 @@ fn fills_frame(ix: &Index<'_>, step: &Step) -> bool {
 /// name up before the push.
 fn user_link(ix: &Index<'_>, builder: &Func<'_>) -> Found<(usize, isize, u64)> {
    const PLAIN: Val = Val::Imm(2);
+   /// How many instructions before its tag a mention's link is stored.
+   const LINK_REACH: usize = 16;
    let steps = framed_steps(builder);
    let regs = regs_of(ix, &steps);
    let mut found = Vec::new();
@@ -350,7 +365,7 @@ fn user_link(ix: &Index<'_>, builder: &Func<'_>) -> Found<(usize, isize, u64)> {
          stored(
             &steps,
             &regs,
-            at.saturating_sub(ARGS_REACH),
+            at.saturating_sub(LINK_REACH),
             call,
             link + offset,
             8,
@@ -482,25 +497,35 @@ pub fn voice_name(ix: &Index<'_>) -> Found<VoiceName> {
 fn picks_color(ix: &Index<'_>, func: usize) -> bool {
    /// How far in it does so.
    const HEAD: usize = 24;
+   /// How many steps can come between the pointer's load and the test on Linux.
+   const APART: usize = 4;
    let Ok(func) = ix.func(func) else {
       return false;
    };
    let steps = seeded_steps(ix, func.flat_steps(), &[(1, 0)]);
-   steps
-      .iter()
-      .zip(&regs_of(ix, &steps))
-      .take(HEAD)
-      .zip(steps.iter().skip(1))
-      .any(|((step, regs), next)| {
-         matches!(
-            (step.op, next.op),
-            (
-               Op::Load { reg, base, offset, size: 8 },
-               Op::Load { base: tested, offset: 0, size: 1, .. },
-            ) if tested == reg
-               && arg_offset(regs[usize::from(base)]).map(|at| at + offset) == Some(0)
-         )
-      })
+   let regs = regs_of(ix, &steps);
+   (0..steps.len().min(HEAD)).any(|at| {
+      let Op::Load {
+         reg,
+         base,
+         offset,
+         size: 8,
+      } = steps[at].op
+      else {
+         return false;
+      };
+      arg_offset(regs[at][usize::from(base)]).map(|at| at + offset) == Some(0)
+         && steps[at + 1..]
+            .iter()
+            .take(APART)
+            .find(|step| {
+               step.writes >> reg & 1 == 1
+                  || matches!(step.op, Op::Load { base, .. } if base == reg)
+            })
+            .is_some_and(|step| {
+               matches!(step.op, Op::Load { base, offset: 0, size: 1, .. } if base == reg)
+            })
+   })
 }
 
 /// The slots of the server's tag and id in the person that the first call in

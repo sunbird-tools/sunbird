@@ -8,15 +8,20 @@
 //! at. Clicks in the message list all reach one function, which checks that
 //! they are `MessagesMsg` and passes them on.
 
+use phoenix_hook::arm64::Insn;
+
 use crate::{
    Found,
    index::{
       Func,
       Index,
+      Isa,
+      Native,
       Op,
       Reg,
       Step,
       Value,
+      op::LogicOp,
    },
    locate::{
       rows::hookable,
@@ -150,7 +155,7 @@ fn is_layout(steps: &[Step]) -> bool {
 pub fn message_toolbar(ix: &Index<'_>, child_node: usize) -> Found<MessageToolbar> {
    let quick = ix.literal(QUICK_REACTION).one("quick reaction")?;
    let toolbar = quick.callers().one("message toolbar")?;
-   let drawn = toolbar.steps();
+   let drawn = toolbar.flat_steps();
    let buttons = drawn
       .iter()
       .enumerate()
@@ -167,7 +172,11 @@ pub fn message_toolbar(ix: &Index<'_>, child_node: usize) -> Found<MessageToolba
       .find(|(.., button)| buttons.iter().filter(|(.., other)| other == button).count() >= FEWEST)
       .ok_or("the message toolbar's steps share no button builder")?;
    let last = buttons.last().map_or(0, |(at, ..)| *at);
-   if !hookable(ix, react) {
+   // A call in an outlined stub is other functions' too.
+   let own = |func: &Func<'_>, step: &Step| {
+      (func.start..func.end).contains(&step.at) && hookable(ix, step)
+   };
+   if !own(&toolbar, react) {
       return Err(format!(
          "the react button's call at {:#x} can't be hooked",
          react.at
@@ -175,19 +184,20 @@ pub fn message_toolbar(ix: &Index<'_>, child_node: usize) -> Found<MessageToolba
    }
 
    // The builder either forwards to the body or inlines it.
-   let builder = ix.func(button)?;
-   let mut steps = builder.steps();
+   let mut builder = ix.func(button)?;
+   let mut steps = builder.flat_steps();
    let direct = message_slot(ix, &steps);
    let inlined = direct.is_ok();
    let (message, sent) = direct.or_else(|_| {
-      steps = builder.call(0)?.steps();
+      builder = builder.call(0)?;
+      steps = builder.flat_steps();
       message_slot(ix, &steps)
    })?;
    let attach = sent
       + steps[sent..]
          .iter()
          .position(|step| matches!(step.op, Op::Call(_)))
-         .filter(|at| hookable(ix, &steps[sent + at]))
+         .filter(|at| own(&builder, &steps[sent + at]))
          .ok_or("the message button attaches no command")?;
    // The inlined builder also calls the rest of the rendering pipeline.
    // Find the call where the message is passed in the second register.
@@ -210,7 +220,7 @@ pub fn message_toolbar(ix: &Index<'_>, child_node: usize) -> Found<MessageToolba
          .filter(|step| matches!(step.op, Op::Call(_)))
          .last()
    }
-   .filter(|step| hookable(ix, step))
+   .filter(|step| own(&builder, step))
    .ok_or("the message button records no bounds")?;
    let site = only(ix.call_sites(toolbar.start), "message toolbar's call")?;
    let caller = ix
@@ -278,15 +288,17 @@ fn without_exit(func: &Func<'_>, steps: &[Step]) -> Vec<Step> {
    let leaves =
       |step: &Step| matches!(step.op, Op::Jump(to) if !(func.start..func.end).contains(&to));
    let mut kept = steps.to_vec();
-   if let Some(exit) = steps.iter().find(|step| leaves(step))
-      && let Some((from, to)) = steps.iter().rev().find_map(|step| {
-         match step.op {
-            Op::Branch(to) if step.at < exit.at && exit.at < to => Some((step.at, to)),
-            _ => None,
-         }
+   // By position, since an outlined stub's steps keep the stub's addresses.
+   if let Some(exit) = steps.iter().position(leaves)
+      && let Some((from, to)) = (0..exit).rev().find_map(|from| {
+         let Op::Branch(to) = steps[from].op else {
+            return None;
+         };
+         let past = steps[exit..].iter().position(|step| step.at == to)?;
+         Some((from, exit + past))
       })
    {
-      kept.retain(|step| step.at <= from || to <= step.at);
+      kept.drain(from + 1..to);
    }
    kept
 }
@@ -323,7 +335,8 @@ fn props(ix: &Index<'_>, steps: &[Step], message: usize) -> Found<(usize, Vec<(u
             || steps[at + 1..]
                .iter()
                .take(TEST_REACH)
-               .any(|step| matches!(step.op, Op::Test { lhs, .. } if lhs == reg)) =>
+               .any(|step| matches!(step.op, Op::Test { lhs, .. } if lhs == reg))
+            || kept_and_tested(&steps[at + 1..], reg) =>
          {
             shown.push((offset, 0));
          },
@@ -333,7 +346,7 @@ fn props(ix: &Index<'_>, steps: &[Step], message: usize) -> Found<(usize, Vec<(u
             shown.push((offset, hides));
          },
          8 if copied_to(&steps[at + 1..], reg)
-            .is_some_and(|slot| addressed(steps, slot, message)) =>
+            .is_some_and(|slot| addressed(ix.isa, steps, slot, message)) =>
          {
             ids.push(offset);
          },
@@ -350,6 +363,17 @@ fn props(ix: &Index<'_>, steps: &[Step], message: usize) -> Found<(usize, Vec<(u
    Ok((only(ids, "message toolbar's message")?, shown))
 }
 
+/// Whether an arm64 `tbz` tests `reg` after it was stored. The flag of a
+/// message that failed to send is tested without being stored.
+fn kept_and_tested(steps: &[Step], reg: Reg) -> bool {
+   let mut stored = false;
+   steps.iter().take(TEST_REACH).any(|step| {
+      stored |= matches!(step.op, Op::Store { value: Value::Reg(value), size: 1, .. }
+         if value == reg);
+      stored && matches!(step.native, Native::Arm64(Insn::Tbz { rt, .. }) if rt == reg)
+   })
+}
+
 /// The value of `flag` the step called next compares it with first, like the
 /// `None` of Publish's `Option<bool>`.
 fn none_of(ix: &Index<'_>, steps: &[Step], flag: Reg) -> Option<u8> {
@@ -359,51 +383,98 @@ fn none_of(ix: &Index<'_>, steps: &[Step], flag: Reg) -> Option<u8> {
          _ => None,
       }
    })?;
-   let steps = step.steps();
+   let steps = step.flat_steps();
    let held = holders(ix.isa, &steps, flag);
+   // arm64 compares a zero-extended copy, `and w8, w2, #0xff`.
+   let mut extended = None;
    steps.iter().zip(held).find_map(|(step, held)| {
       match step.op {
-         Op::Cmp { reg, value } if held & 1 << reg != 0 => u8::try_from(value).ok(),
+         Op::Cmp { reg, value } if held & 1 << reg != 0 || extended == Some(reg) => {
+            u8::try_from(value).ok()
+         },
+         Op::Logic {
+            op: LogicOp::And,
+            dst,
+            lhs,
+            src: Value::Imm(0xFF),
+            ..
+         } if held & 1 << lhs != 0 => {
+            extended = Some(dst);
+            None
+         },
          _ => None,
       }
    })
 }
 
-/// The slot `reg`'s value is stored to next, as its base and offset.
+/// The slot `step` stores `reg`'s word to, as its base and offset.
+fn stored_at(step: &Step, reg: Reg) -> Option<(Reg, isize)> {
+   match step.op {
+      Op::Store {
+         value: Value::Reg(value),
+         base,
+         offset,
+         size: 8,
+      } if value == reg => Some((base, offset)),
+      Op::StorePair {
+         values: [first, second],
+         base,
+         offset,
+         size: 8,
+      } => {
+         if first == reg {
+            Some((base, offset))
+         } else {
+            (second == reg).then_some((base, offset + 8))
+         }
+      },
+      _ => None,
+   }
+}
+
+/// The slot `reg`'s value is stored to next.
 fn copied_to(steps: &[Step], reg: Reg) -> Option<(Reg, isize)> {
-   steps.iter().take(STORE_REACH).find_map(|step| {
-      match step.op {
-         Op::Store {
-            value: Value::Reg(value),
-            base,
-            offset,
-            size: 8,
-         } if value == reg => Some((base, offset)),
-         _ => None,
-      }
-   })
+   steps
+      .iter()
+      .take(STORE_REACH)
+      .find_map(|step| stored_at(step, reg))
 }
 
-/// Whether the address of `slot` is stored at `offset` of something.
-fn addressed(steps: &[Step], slot: (Reg, isize), offset: usize) -> bool {
+/// Whether the address of `slot` is stored at `offset` of something, which on
+/// arm64 is a struct on the stack whose address the steps take too.
+fn addressed(isa: Isa, steps: &[Step], slot: (Reg, isize), offset: usize) -> bool {
+   let into = |(frame, to): (Reg, isize)| {
+      if isa != Isa::Aarch64 {
+         return usize::try_from(to) == Ok(offset);
+      }
+      let start = to - offset.cast_signed();
+      steps.iter().any(|step| {
+         matches!(step.op, Op::Offset { base, offset, .. } if (base, offset) == (frame, start))
+      })
+   };
    steps.iter().enumerate().any(|(at, step)| {
       matches!(step.op, Op::Offset { base, offset, .. } if (base, offset) == slot)
          && matches!(step.op, Op::Offset { reg, .. }
-            if copied_to(&steps[at + 1..], reg)
-               .is_some_and(|(_, to)| usize::try_from(to) == Ok(offset)))
+            if copied_to(&steps[at + 1..], reg).is_some_and(into))
    })
 }
 
 /// The button builder the toolbar step `start` calls right before it adds the
 /// button, itself or in the one function it wraps.
 fn built_button(ix: &Index<'_>, start: usize, child_node: usize) -> Option<usize> {
-   let mut calls = ix.func(start).ok()?.calls();
-   if let [inner] = calls[..] {
-      calls = ix.func(inner).ok()?.calls();
+   // arm64 shares the tail jump to `child_node` in an outlined stub.
+   let calls = |func: usize| {
+      let func = ix.func(func).ok()?;
+      let calls = func.calls().into_iter();
+      Some(calls.filter_map(|callee| func.through_outlined(callee)).collect::<Vec<_>>())
+   };
+   let mut calls_made = calls(start)?;
+   if let [inner] = calls_made[..] {
+      calls_made = calls(inner)?;
    }
    // What unwinding drops comes after it on Linux.
-   let added = calls.iter().position(|&callee| callee == child_node)?;
-   calls.get(added.checked_sub(1)?).copied()
+   let added = calls_made.iter().position(|&callee| callee == child_node)?;
+   calls_made.get(added.checked_sub(1)?).copied()
 }
 
 /// Where the context the button's body takes holds the address of the
@@ -423,7 +494,7 @@ fn message_slot(ix: &Index<'_>, steps: &[Step]) -> Found<(usize, usize)> {
          continue;
       };
       if held[at] & 1 << base != 0
-         && let Some(sent) = commanded(&steps[at + 1..], reg)
+         && let Some(sent) = commanded(ix, &steps[at + 1..], reg)
       {
          slots.push((offset, at + 1 + sent));
       }
@@ -433,7 +504,21 @@ fn message_slot(ix: &Index<'_>, steps: &[Step]) -> Found<(usize, usize)> {
 }
 
 /// The step that puts what `address` points to in a command.
-fn commanded(steps: &[Step], address: Reg) -> Option<usize> {
+fn commanded(ix: &Index<'_>, steps: &[Step], address: Reg) -> Option<usize> {
+   let in_command = |at: usize, (base, offset): (Reg, isize)| {
+      if ix.isa != Isa::Aarch64 {
+         return usize::try_from(offset) == Ok(COMMAND_MESSAGE);
+      }
+      // The command is on the stack, and the call after it takes its address.
+      let command = offset - COMMAND_MESSAGE.cast_signed();
+      steps[at..]
+         .iter()
+         .take_while(|step| !matches!(step.op, Op::Call(_)))
+         .any(|step| {
+            matches!(step.op, Op::Offset { reg, base: from, offset }
+               if Some(reg) == ix.isa.arg(1) && (from, offset) == (base, command))
+         })
+   };
    steps.iter().enumerate().find_map(|(at, step)| {
       let Op::Load {
          reg,
@@ -447,13 +532,8 @@ fn commanded(steps: &[Step], address: Reg) -> Option<usize> {
       if base != address {
          return None;
       }
-      let stored = steps[at + 1..].iter().take(STORE_REACH).position(|step| {
-         matches!(
-            step.op,
-            Op::Store { value: Value::Reg(value), offset, size: 8, .. }
-               if value == reg && usize::try_from(offset) == Ok(COMMAND_MESSAGE)
-         )
-      })?;
-      Some(at + 1 + stored)
+      (at + 1..steps.len())
+         .take(STORE_REACH)
+         .find(|&next| stored_at(&steps[next], reg).is_some_and(|slot| in_command(next, slot)))
    })
 }

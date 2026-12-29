@@ -25,7 +25,7 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::channel;
 
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 use crate::redraw::{self, Target};
 use crate::{
    accessories::Side,
@@ -80,7 +80,7 @@ pub fn redraw_soon() {
    const FRAME: Duration = Duration::from_millis(34);
    static PENDING: AtomicBool = AtomicBool::new(false);
    static WORKER: OnceLock<mpsc::Sender<()>> = OnceLock::new();
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    if redraw::invalidate(&[Target::Channels]) {
       return;
    }
@@ -213,7 +213,7 @@ unsafe fn decorate(item: *mut c_void, frame: *const u8) {
    RENDERS.fetch_add(1, Ordering::Relaxed);
    // SAFETY: the locator verifies the frame slots at the label call.
    let (window, app) = unsafe { render_args(frame) };
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the arguments belong to the current UI-thread render.
    unsafe {
       redraw::observe_app(app);

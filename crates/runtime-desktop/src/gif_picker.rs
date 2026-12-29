@@ -339,14 +339,14 @@ fn refresh() {
 }
 
 /// Closes and opens the picker through Discord's own Ctrl+G.
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 fn reopen() {
    crate::gpui_shortcuts::press_after_input(&[b"g", b"g"]);
 }
 
-/// Linux arm64 has no key dispatch to press Ctrl+G with, so the next picker
+/// Windows arm64 has no key dispatch to press Ctrl+G with, so the next picker
 /// shows the change.
-#[cfg(not(any(x86_desktop, target_os = "macos")))]
+#[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
 const fn reopen() {}
 
 type ChildFn = unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *mut RawDiv) -> *mut RawDiv;
@@ -417,7 +417,7 @@ pub fn set_button(button: Button, menu: Vec<MenuEntry>) {
 
 /// Whether the plain button `id` sits in the picker. Rows with a menu are
 /// Discord's select, which keeps the picker open.
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub fn holds(id: u64) -> bool {
    lock(&BUTTONS)
       .iter()

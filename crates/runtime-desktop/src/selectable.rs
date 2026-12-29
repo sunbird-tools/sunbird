@@ -3,6 +3,7 @@
 //! the region's handle holds the selection, so it lives as long as its page.
 
 use std::{
+   collections::BTreeMap,
    ffi::c_void,
    mem::MaybeUninit,
    sync::{
@@ -40,11 +41,24 @@ type Room = [u64; ROOM / 8];
 static FOUND: OnceLock<Selectable> = OnceLock::new();
 static COPY: OnceLock<CopyFn> = OnceLock::new();
 
-/// The open page and its selection handle, [`Handle::words`] of it used.
-static HANDLE: Mutex<Option<(u64, [usize; 3])>> = Mutex::new(None);
+/// The open page and the selection handle of each of its regions by key,
+/// [`Handle::words`] of it used. Regions sharing one clear each other's
+/// selection: a press in one is outside the other.
+static HANDLES: Mutex<(u64, BTreeMap<u64, [usize; 3]>)> = Mutex::new((0, BTreeMap::new()));
 
 pub fn install(ix: &crate::located::LazyIndex<'_>) {
-   let found = crate::located::SELECTABLE.get(ix);
+   let found = crate::located::SELECTABLE.get(ix).and_then(|found| {
+      Ok(Selectable {
+         text_into_any: crate::sret_wrap(found.text_into_any)?,
+         handle_new: match found.handle {
+            Handle::Pair => found.handle_new,
+            Handle::Triple => crate::sret_wrap(found.handle_new)?,
+         },
+         region_new: crate::sret_wrap(found.region_new)?,
+         region_into_any: crate::sret_wrap(found.region_into_any)?,
+         ..found
+      })
+   });
    match found {
       Ok(found)
          if [found.text.size, found.scope.size, found.region_size]
@@ -76,7 +90,7 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
 /// # Safety
 ///
 /// `app` is the live `&mut App` of the UI thread.
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub unsafe fn copy(app: *mut c_void) -> bool {
    let Some(&copy) = COPY.get() else {
       return false;
@@ -84,12 +98,16 @@ pub unsafe fn copy(app: *mut c_void) -> bool {
    if !crate::modal::is_open() {
       return false;
    }
-   let Some((_, handle)) = *HANDLE.lock().unwrap_or_else(PoisonError::into_inner) else {
-      return false;
-   };
+   let handles = HANDLES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .1
+      .clone();
    // SAFETY: the handle's first `Rc` is the selection, which the leaked handle
    // keeps alive; the caller vouches for `app`.
-   unsafe { copy(&raw const handle[0], app) }
+   handles
+      .values()
+      .any(|handle| unsafe { copy(&raw const handle[0], app) })
 }
 
 /// `text` as a selectable element, keyed `key` among the texts of its region.
@@ -130,32 +148,30 @@ pub fn region(child: RawAnyElement, page: u64, key: u64) -> RawAnyElement {
    let Some(found) = FOUND.get() else {
       return child;
    };
-   let mut held = HANDLE.lock().unwrap_or_else(PoisonError::into_inner);
-   let handle = match *held {
-      Some((open, handle)) if open == page => handle,
-      _ => {
-         // ponytail: the last page's handle (two or three small `Rc`s) is
-         // leaked rather than dropped through Discord's `Rc` drop glue.
-         // SAFETY: `sigs` checked `handle_new` makes the handle in this shape;
-         // this runs on the UI thread that owns it.
-         let handle = unsafe {
-            match found.handle {
-               Handle::Pair => {
-                  let (selection, state) =
-                     std::mem::transmute::<usize, PairNewFn>(found.handle_new)();
-                  [selection, state, 0]
-               },
-               Handle::Triple => {
-                  let mut handle = [0; 3];
-                  std::mem::transmute::<usize, TripleNewFn>(found.handle_new)(&raw mut handle);
-                  handle
-               },
-            }
-         };
-         *held = Some((page, handle));
-         handle
-      },
-   };
+   let mut held = HANDLES.lock().unwrap_or_else(PoisonError::into_inner);
+   if held.0 != page {
+      // ponytail: the last page's handles (two or three small `Rc`s each) are
+      // leaked rather than dropped through Discord's `Rc` drop glue.
+      *held = (page, BTreeMap::new());
+   }
+   let handle = *held.1.entry(key).or_insert_with(|| {
+      // SAFETY: `sigs` checked `handle_new` makes the handle in this shape;
+      // this runs on the UI thread that owns it.
+      unsafe {
+         match found.handle {
+            Handle::Pair => {
+               let (selection, state) =
+                  std::mem::transmute::<usize, PairNewFn>(found.handle_new)();
+               [selection, state, 0]
+            },
+            Handle::Triple => {
+               let mut handle = [0; 3];
+               std::mem::transmute::<usize, TripleNewFn>(found.handle_new)(&raw mut handle);
+               handle
+            },
+         }
+      }
+   });
    let words = &handle[..found.handle.words()];
    drop(held);
    let mut scope: Room = [0; ROOM / 8];

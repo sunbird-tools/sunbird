@@ -111,7 +111,7 @@ static DECORATION_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(decoration_press as *cons
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum IconAction {
    Header(DecorationHit),
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, linux_arm64))]
    Toolbar(u64),
 }
 
@@ -226,7 +226,7 @@ pub fn header_icon_fill(message: u64, owner: Option<DecorationHit>) -> Option<[f
       .ok()
 }
 
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 pub fn toolbar_fill(message: u64, token: u64) -> [f32; 4] {
    HEADER_DRAWN.with_borrow_mut(|icons| icons.fill(message, IconAction::Toolbar(token)))
 }
@@ -447,13 +447,13 @@ pub mod pane {
          },
       },
    };
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    use std::time::{
       Duration,
       Instant,
    };
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    use phoenix_runtime::{
       Gesture,
       UiRefusal,
@@ -489,20 +489,20 @@ pub mod pane {
       LazyLock::new(|| Mutex::new(HashMap::new()));
    /// A plugin's command waiting for the next input, since the handler needs
    /// the window and app that GPUI only passes to input listeners.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    static QUEUED: Mutex<Option<Queued>> = Mutex::new(None);
    /// How long a queued command waits, so a mouse move long after the
    /// shortcut doesn't start a reply.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    const QUEUED_FOR: Duration = Duration::from_secs(2);
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    struct Queued {
       command: Command,
       at:      Instant,
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    #[derive(Clone, Copy)]
    enum Command {
       Gesture { message: u64, gesture: Gesture },
@@ -577,7 +577,7 @@ pub mod pane {
 
    /// Queues `gesture` on `message` for the next input Discord's window
    /// dispatches, which [`run_queued`] runs it in.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    pub fn queue(message: u64, gesture: Gesture) -> Result<(), UiRefusal> {
       if !crate::gpui_shortcuts::ready() || COMMANDS.get().is_none() {
          return Err(UiRefusal::NotFoundInThisBuild);
@@ -610,7 +610,7 @@ pub mod pane {
       Ok(())
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    fn wait_for_input(command: Command) {
       *QUEUED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Queued {
          command,
@@ -654,7 +654,7 @@ pub mod pane {
 
    /// Runs the queued command, from the input dispatch of `window` and `app`
    /// once it returns.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    pub fn run_queued(window: *const c_void, app: *mut u8) {
       let queued = QUEUED.lock().unwrap_or_else(PoisonError::into_inner).take();
       let Some(queued) = queued.filter(|queued| queued.at.elapsed() <= QUEUED_FOR) else {
@@ -746,7 +746,7 @@ unsafe fn row_press(
             event.add(BUTTON).read(),
          )
       };
-      #[cfg(x86_desktop)]
+      #[cfg(any(x86_desktop, linux_arm64))]
       if button == RIGHT
          && phase == modal::PHASE_CAPTURE
          && crate::context_menu::toolbar_secondary()
@@ -783,7 +783,7 @@ unsafe fn row_press(
             let at = press_position(event.cast_const().cast())?;
             match HEADER_DRAWN.with_borrow(|icons| icons.at(message, at))? {
                IconAction::Header(owner) => Some(owner),
-               #[cfg(x86_desktop)]
+               #[cfg(any(x86_desktop, linux_arm64))]
                IconAction::Toolbar(_) => None,
             }
          });

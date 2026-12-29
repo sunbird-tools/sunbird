@@ -54,7 +54,7 @@ thread_local! {
 }
 
 /// Room for a `ViewerSource`, 0x60 bytes on 2.0.101321.
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 const SOURCE: usize = 0x100;
 
 /// Hooks the avatar viewer's builder from [`crate::prepare`].
@@ -109,7 +109,7 @@ pub fn open(url: &str) -> Result<(), UiRefusal> {
 ///
 /// `window` and `app` are the main window's live `&mut Window` and `&mut App`
 /// in its overlay render, on GPUI's UI thread.
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub unsafe fn deliver(window: *mut c_void, app: *mut c_void) {
    let Some((opener, open)) = OPENER.get() else {
       return;

@@ -1212,8 +1212,8 @@ pub fn keystroke_dispatch(ix: &Index<'_>) -> Found<KeystrokeDispatch> {
    let (dispatch, drop_event) = match (ix.isa, ix.image.format) {
       (Isa::X86_64 { win64: true }, Format::Pe) => windows_keystroke_dispatch(ix),
       (Isa::X86_64 { win64: false }, Format::Elf) => linux_keystroke_dispatch(ix),
-      (Isa::X86_64 { win64: false } | Isa::Aarch64, Format::MachO) => {
-         macos_keystroke_dispatch(ix)
+      (Isa::Aarch64, _) | (Isa::X86_64 { win64: false }, Format::MachO) => {
+         owned_keystroke_dispatch(ix)
       },
       _ => Err("GPUI shortcuts have no locator for this platform".to_owned()),
    }?;
@@ -1329,16 +1329,16 @@ fn linux_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
    }
 }
 
-/// The simulated keystroke builds the same owned event as the `AppKit` input path.
+/// The simulated keystroke builds the same owned event as the platform's input path.
 /// Match its tag, field stores and call, then check the dispatcher's drop glue.
-fn macos_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
+fn owned_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
    let arena = b"ArenaClearNeeded::clear called with a different ";
    let arm64 = ix.isa == Isa::Aarch64;
    let mut found = Vec::new();
    for text in ix.text(arena) {
       for caller in ix.loaders(text..text + 1).iter() {
          let calls = if arm64 {
-            macos_arm64_key_calls(ix, caller)
+            arm64_key_calls(ix, caller)
          } else {
             let Some(code) = ix.image.read(caller.start, caller.size()) else {
                continue;
@@ -1355,7 +1355,7 @@ fn macos_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
             let Ok(dispatch) = ix.func(dispatch) else { continue };
             for drop_event in dispatch.calls() {
                let drops_input = if arm64 {
-                  macos_arm64_drop(ix, drop_event)
+                  arm64_drop(ix, drop_event)
                } else {
                   // push rbp; mov rbp,rsp; mov eax,[rdi]; mov edx,eax; sub edx,7
                   let head = [0x55, 0x48, 0x89, 0xE5, 0x8B, 0x07, 0x89, 0xC2, 0x83, 0xEA, 7];
@@ -1368,13 +1368,13 @@ fn macos_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
          }
       }
    }
-   crate::only(found, "macOS key dispatch")
+   crate::only(found, "key dispatch")
 }
 
 /// The synthetic key-down forwards Window and App and constructs the input on
 /// its stack. Follow the event pointer in x1 as the compiler moves the frame
 /// and chooses different registers for the strings.
-fn macos_arm64_key_calls(ix: &Index<'_>, caller: &Func<'_>) -> Vec<usize> {
+fn arm64_key_calls(ix: &Index<'_>, caller: &Func<'_>) -> Vec<usize> {
    let steps = seeded_steps(ix, caller.steps(), &[(0, 0), (2, 1)]);
    let regs = regs_of(ix, &steps);
    let mut calls = Vec::new();
@@ -1426,15 +1426,26 @@ fn macos_arm64_key_calls(ix: &Index<'_>, caller: &Func<'_>) -> Vec<usize> {
 
 /// The input destructor branches on the key-down/up pair. Some builds save
 /// their registers before reading the tag. Keep the entry as the callable.
-fn macos_arm64_drop(ix: &Index<'_>, entry: usize) -> bool {
+fn arm64_drop(ix: &Index<'_>, entry: usize) -> bool {
    let Ok(func) = ix.func(entry) else {
       return false;
    };
    let head = func.head(8);
    let mut body = head.iter().map(|step| step.op).skip_while(|op| {
-      matches!(op, Op::StorePair { base: 31, .. } | Op::Offset { reg: 29, base: 31, .. })
+      matches!(
+         op,
+         Op::Store { base: 31, .. }
+            | Op::StorePair { base: 31, .. }
+            | Op::Offset { reg: 29, base: 31, .. }
+            | Op::Move { dst: 29, src: 31 }
+      )
    });
-   matches!(std::array::from_fn(|_| body.next().unwrap_or(Op::Other)), [
+   let mut body: [Op; 5] = std::array::from_fn(|_| body.next().unwrap_or(Op::Other));
+   // Linux loads the default case before it subtracts.
+   if matches!(body[1], Op::Imm { .. }) {
+      body.swap(1, 2);
+   }
+   matches!(body, [
       Op::Load { base: 0, offset: 0, size: 4, reg },
       Op::Offset { reg: delta, base, offset: -7 },
       Op::Imm { reg: other, value: 13 },
@@ -2657,15 +2668,19 @@ pub struct LinuxEventLoop {
 }
 
 pub fn linux_event_loop(ix: &Index<'_>) -> Found<LinuxEventLoop> {
-   use iced_x86::Mnemonic::Syscall;
-
-   if ix.image.format != Format::Elf || !matches!(ix.isa, Isa::X86_64 { win64: false }) {
-      return Err("requires Linux x86-64".to_owned());
+   if ix.image.format != Format::Elf {
+      return Err("requires Linux".to_owned());
    }
+   // Every function on the path but the last two returns through a slot, which
+   // x86-64 passes ahead of the arguments and arm64 in x8.
+   let (first, second, number, epoll_waits) = match ix.isa {
+      Isa::X86_64 { .. } => (7, 6, 0, [281, 441]),
+      Isa::Aarch64 => (0, 0, 8, [22, 441]),
+      Isa::Thumb2 => return Err("requires x86-64 or arm64".to_owned()),
+   };
    let dispatch = ix
       .literal(b"Dispatching events for source")
       .one("calloop dispatch_events")?;
-   let [first, second] = [7, 6];
    let mut fds = Vec::new();
    trace(ix, &dispatch.steps(), |step, regs| {
       let Op::Call(wait) = step.op else { return };
@@ -2699,9 +2714,11 @@ pub fn linux_event_loop(ix: &Index<'_>) -> Found<LinuxEventLoop> {
                continue;
             };
             trace(ix, &callee.steps(), |step, regs| {
-               // Linux x86-64 __NR_epoll_pwait and __NR_epoll_pwait2.
-               if matches!(step.native, Native::X86(Syscall))
-                  && matches!(regs.get(0), Expr::Imm(281 | 441))
+               // __NR_epoll_pwait and __NR_epoll_pwait2.
+               if matches!(
+                  step.native,
+                  Native::X86(iced_x86::Mnemonic::Syscall) | Native::Arm64(Insn::Other(0xD400_0001))
+               ) && matches!(regs.get(number), Expr::Imm(nr) if epoll_waits.contains(&nr))
                   && let Expr::Field(base, fd, 4) = regs.get(first)
                   && *base == Expr::Arg(first)
                   && let (Ok(loop_inner), Some(poller_rc), Some(epoll_fd)) = (
@@ -2745,7 +2762,7 @@ mod tests {
    fn key_input_is_relative_to_the_dispatched_event() {
       let calls = |code: &[u32]| {
          arm64(code, |ix| {
-            macos_arm64_key_calls(ix, &ix.func(BASE).unwrap())
+            arm64_key_calls(ix, &ix.func(BASE).unwrap())
          })
       };
       // Reserve 80 bytes, then write modifiers, strings, flags and the tag at x1.
@@ -2769,7 +2786,7 @@ mod tests {
          0x7100_191F, 0x1A8A_8129, 0xD65F_03C0, // compare, select, ret
       ];
       for entry in [&code[..], &code[3..]] {
-         assert!(arm64(entry, |ix| macos_arm64_drop(ix, BASE)));
+         assert!(arm64(entry, |ix| arm64_drop(ix, BASE)));
       }
    }
 }

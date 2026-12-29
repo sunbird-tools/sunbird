@@ -12,7 +12,7 @@ use super::path::Stack;
 
 static PICTURE: OnceLock<Picture> = OnceLock::new();
 
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub fn install(ix: &crate::located::LazyIndex<'_>) {
    match crate::located::PICTURE.get(ix) {
       Ok(picture) => {

@@ -309,7 +309,6 @@ pub fn object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
 
 /// `phoenix.native.hook`, on `phoenix_hook`'s `observe` stubs, which save the
 /// argument registers.
-#[cfg(any(x86_desktop, target_os = "macos", all(windows, target_arch = "aarch64")))]
 mod observe {
    use std::{
       cell::Cell,
@@ -491,24 +490,5 @@ mod observe {
          caller: usize::try_from(regs.ret).map_or_else(|_| format!("{:#x}", regs.ret), place),
          thread: Os::current_thread_id(),
       }));
-   }
-}
-
-/// `phoenix.native.hook` where `phoenix_hook` has no `observe` stub.
-#[cfg(not(any(x86_desktop, target_os = "macos", all(windows, target_arch = "aarch64"))))]
-mod observe {
-   use phoenix_hook::image::Image;
-
-   pub fn hook(_image: &Image<'static>, _addr: usize, _limit: u64) -> Result<usize, String> {
-      Err("phoenix.native.hook is Windows-only for now".to_owned())
-   }
-
-   #[expect(clippy::unnecessary_wraps, reason = "matches the Windows signature")]
-   pub const fn unhook(_id: usize) -> Result<bool, String> {
-      Ok(false)
-   }
-
-   pub const fn list() -> [(); 0] {
-      []
    }
 }

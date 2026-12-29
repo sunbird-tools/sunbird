@@ -137,7 +137,7 @@ impl Dialog {
       // SAFETY: a call in this row, located before any view renders. The avatar
       // receives the person and the optional guild.
       let orig = unsafe {
-         super::hook_sret_call::<Avatar>(image, found.avatar, avatar as usize, "dialog avatar")
+         crate::hook_sret_site::<Avatar>(image, found.avatar, avatar as usize, "dialog avatar")
       }?;
       let _ = self.avatar.set((orig, found.user));
       Some(found.site)
