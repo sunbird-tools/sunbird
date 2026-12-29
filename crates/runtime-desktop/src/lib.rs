@@ -172,6 +172,7 @@ mod voice_join;
 use std::{
    collections::HashMap,
    ffi::c_void,
+   io::Read,
    path::{
       Path,
       PathBuf,
@@ -196,6 +197,7 @@ use phoenix_runtime::{
    Decoration,
    DiscordBuild,
    Error,
+   FilePick,
    FloatingPanelLook,
    Gesture,
    HeldKeys,
@@ -1036,6 +1038,15 @@ impl Platform for Desktop {
       fetch::send(request)
    }
 
+   fn upload(
+      &self,
+      request: &Request,
+      body: &mut (dyn Read + Send),
+      len: u64,
+   ) -> Result<Response, FetchError> {
+      fetch::upload(request, body, len)
+   }
+
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
       phoenix_runtime::store::sqlite(database, sql, args)
    }
@@ -1789,6 +1800,16 @@ impl Platform for Desktop {
       phoenix_ui_desktop::set_secret(plugin, name, value).map_err(secret_error)
    }
 
+   fn open_file(
+      &self,
+      plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<FilePick>, UiRefusal> {
+      phoenix_ui_desktop::open_path(&format!("Choose a File for {plugin}"))
+         .map(|path| path.map(FilePick::Path))
+         .map_err(|_| UiRefusal::Failed)
+   }
+
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
       phoenix_ui_desktop::save_path(suggested).map_err(|_| UiRefusal::Failed)
    }
@@ -2420,6 +2441,10 @@ impl Platform for Desktop {
 
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
       redecorate(decorator.decoration, id);
+   }
+
+   fn extras_changed(&self, _id: u64) {
+      accessories::redraw();
    }
 }
 

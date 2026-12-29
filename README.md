@@ -77,6 +77,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`clip-upload`](plugins/clip-upload) | Sends an MP4 of up to 25 MiB as a Discord clip with `/clip`, opening a file picker when run (Desktop) |
 | [`dearrow`](plugins/dearrow) | Replaces YouTube titles and thumbnails in embeds using DeArrow |
 | [`fakenitro`](https://github.com/sunbird-tools/plugins/tree/main/fakenitro) | Sends custom and animated emojis as links, and renders fake emojis, stickers, and GIFs as real ones |
+| [`file-upload`](plugins/file-upload) | Uploads a file with `/upload` or a button to poo.wang, which keeps it itself or on Litterbox, and sends its link, which anyone who has it can open (Desktop and Android) |
 | [`fix-embeds`](plugins/fix-embeds) | Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds |
 | [`gif-links`](plugins/gif-links) | Shows the GIFs you send without their address, as the picture alone or with a short name |
 | [`keyword-notify`](https://github.com/sunbird-tools/plugins/tree/main/keyword-notify) | Notifies you when someone says one of your keywords or regexes in the servers you pick |
@@ -280,7 +281,7 @@ Declare only what a plugin uses. Settings, storage, logging, commands, and high-
 - `discord`: Discord API requests made as you, and request and response interceptors
 - `http`: `fetch` to any host, and images and links from any host
 - `files`: write new files through Save As on desktop or, after confirmation, to Downloads on Android 10 and later
-- `file-picker`: read one file chosen in the phone's document picker through `phoenix.pickFile()` (Rust: `file_picker`)
+- `file-picker`: read one file you choose at a time, with `phoenix.pickFile()` on phones, or `file_picker` in Rust, also on desktop
 - `messages`: reading and rewriting message and composer text through `messages`
 - `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`
 - `global-shortcuts`: shortcuts pressed in any app through `ui.addGlobalShortcut`, and recording one with `ui.recordShortcut` while the plugin's settings page is open (Windows only)

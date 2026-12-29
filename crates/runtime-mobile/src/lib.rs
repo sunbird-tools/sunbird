@@ -39,6 +39,7 @@ mod themes;
 
 pub(crate) use phoenix_runtime::highlight;
 
+#[cfg(target_os = "android")] use std::io::Read;
 use std::{
    ffi::c_void,
    path::{
@@ -59,6 +60,7 @@ use phoenix_runtime::{
    ChoiceSpec,
    Decoration,
    Error,
+   FilePick,
    Here,
    Holding,
    Look,
@@ -129,6 +131,24 @@ impl Platform for Mobile {
       return fetch::send(request);
       #[cfg(target_os = "ios")]
       return foundation::send(request);
+   }
+
+   #[cfg(target_os = "android")]
+   fn upload(
+      &self,
+      request: &Request,
+      body: &mut (dyn Read + Send),
+      len: u64,
+   ) -> Result<Response, FetchError> {
+      fetch::upload(request, body, len)
+   }
+
+   fn open_file(
+      &self,
+      plugin: &str,
+      active: &dyn Fn() -> bool,
+   ) -> Result<Option<FilePick>, UiRefusal> {
+      picker::open_for(plugin, active)
    }
 
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
@@ -724,5 +744,9 @@ impl Platform for Mobile {
 
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
       patches::wasm::redecorate(decorator, id);
+   }
+
+   fn extras_changed(&self, id: u64) {
+      patches::wasm::extras_changed(id);
    }
 }

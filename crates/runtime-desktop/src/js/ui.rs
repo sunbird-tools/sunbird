@@ -946,6 +946,8 @@ fn build_menu_context<'js>(
       MenuTarget::Folder => ("folder", "folderId"),
       // The status menu is on yourself.
       MenuTarget::Status => ("status", "userId"),
+      // JS plugins have no way to add a row there.
+      MenuTarget::Attach => ("attach", "channelId"),
       // Message rows are called with `build_message_context` instead.
       MenuTarget::Message | MenuTarget::MessageToolbar => ("message", "messageId"),
    };

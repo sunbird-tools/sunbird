@@ -13,6 +13,8 @@ use std::{
       Display,
       Formatter,
    },
+   fs,
+   io::Read,
    path::{
       Path,
       PathBuf,
@@ -36,6 +38,7 @@ use phoenix_runtime::{
    Decoration,
    DmListLayoutSpec,
    Face,
+   FilePick,
    Gesture,
    HeldKeys,
    Here,
@@ -129,8 +132,11 @@ struct State {
    /// The channels the plugins opened the voice message recorder in.
    voice:    Vec<u64>,
    copied:   Vec<String>,
-   /// Text the plugins typed into the message box, oldest first.
-   composed: Vec<String>,
+   /// How far each bar under a local message got, none as it goes.
+   bars:     Vec<Option<f32>>,
+   /// Text the plugins typed into message boxes, oldest first, with the channel
+   /// each is in.
+   composed: Vec<(u64, String)>,
    /// Unsent drafts survive closing their message boxes.
    drafts:   BTreeMap<u64, String>,
    /// The banners the plugins showed, as title and body.
@@ -165,6 +171,10 @@ struct State {
    page:     Option<(u64, PageSpec)>,
    /// The options the user takes in the pickers still to come.
    picks:    VecDeque<u32>,
+   /// The files the user picks in the dialogs still to come.
+   files:    VecDeque<PathBuf>,
+   /// The account the user switches to while the next one is open.
+   picking:  Option<u64>,
    /// Mounted buttons by slot, as last drawn.
    buttons:  Vec<(MountSlot, ButtonSpec, u64)>,
    /// Mounted pictures by handle, server folder and URL.
@@ -330,6 +340,7 @@ impl Recorder {
             opened:   Vec::new(),
             voice:    Vec::new(),
             copied:   Vec::new(),
+            bars:     Vec::new(),
             composed: Vec::new(),
             drafts:   BTreeMap::new(),
             banners:  Vec::new(),
@@ -352,6 +363,8 @@ impl Recorder {
             lens:     None,
             page:     None,
             picks:    VecDeque::new(),
+            files:    VecDeque::new(),
+            picking:  None,
             buttons:  Vec::new(),
             icons:    Vec::new(),
             held:     HeldKeys::default(),
@@ -567,11 +580,15 @@ impl Recorder {
       self.with(|state| state.opened.clone())
    }
 
+   pub fn bars(&self) -> Vec<Option<f32>> {
+      self.with(|state| state.bars.clone())
+   }
+
    pub fn copied(&self) -> Vec<String> {
       self.with(|state| state.copied.clone())
    }
 
-   pub fn composed(&self) -> Vec<String> {
+   pub fn composed(&self) -> Vec<(u64, String)> {
       self.with(|state| state.composed.clone())
    }
 
@@ -600,6 +617,14 @@ impl Recorder {
 
    pub fn pick(&self, option: u32) {
       self.with(|state| state.picks.push_back(option));
+   }
+
+   pub fn pick_file(&self, path: PathBuf) {
+      self.with(|state| state.files.push_back(path));
+   }
+
+   pub fn switch_on_pick(&self, user: u64) {
+      self.with(|state| state.picking = Some(user));
    }
 
    pub fn hold(&self, held: HeldKeys) {
@@ -666,6 +691,19 @@ impl Recorder {
    pub fn trace(&self) -> Vec<String> {
       self.with(|state| state.trace.clone())
    }
+
+   /// What the scenario has happen during the next web request.
+   fn meanwhile(&self) {
+      let deliver = self.with(|state| {
+         if let Some(user) = state.switch.take() {
+            state.front = user;
+         }
+         state.fetch.take()
+      });
+      if let Some(deliver) = deliver {
+         deliver();
+      }
+   }
 }
 
 impl Platform for Recorder {
@@ -680,13 +718,8 @@ impl Platform for Recorder {
             body:    request.body.clone().unwrap_or_default(),
             user:    None,
          });
-         if let Some(user) = state.switch.take() {
-            state.front = user;
-         }
       });
-      if let Some(deliver) = self.with(|state| state.fetch.take()) {
-         deliver();
-      }
+      self.meanwhile();
       self.with(|state| {
          state
             .web
@@ -706,6 +739,32 @@ impl Platform for Recorder {
                   message: "the scenario has no answer".to_owned(),
                }
             })
+      })
+   }
+
+   fn upload(
+      &self,
+      request: &Request,
+      body: &mut (dyn Read + Send),
+      _len: u64,
+   ) -> Result<Response, FetchError> {
+      let mut bytes = vec![0; 1];
+      let read = body.read_exact(&mut bytes).and_then(|()| {
+         self.meanwhile();
+         body.read_to_end(&mut bytes)
+      });
+      read.map_err(|err| {
+         FetchError::Platform {
+            url:     request.url.clone(),
+            message: err.to_string(),
+         }
+      })?;
+      self.send(&Request {
+         url:              request.url.clone(),
+         method:           request.method.clone(),
+         headers:          request.headers.clone(),
+         body:             Some(bytes),
+         follow_redirects: request.follow_redirects,
       })
    }
 
@@ -1004,10 +1063,12 @@ impl Platform for Recorder {
       );
 
       self.asked(line, |host| {
-         if host.desktop() {
-            Ok(())
-         } else {
+         if !host.desktop() {
             action.target.on_mobile()
+         } else if action.target == MenuTarget::Attach && matches!(host, Host::Macos) {
+            Err(UiRefusal::NotOnThisPlatform)
+         } else {
+            Ok(())
          }
       })?;
 
@@ -1042,6 +1103,17 @@ impl Platform for Recorder {
       ));
    }
 
+   fn extras_changed(&self, id: u64) {
+      let done = phoenix_runtime::local::progress(id);
+      let action = phoenix_runtime::local::action(id);
+      record(format!("extras {done:?} {action:?}"));
+      self.with(|state| {
+         if state.bars.last() != Some(&done) {
+            state.bars.push(done);
+         }
+      });
+   }
+
    fn update_button(&self, id: u64, button: &ButtonSpec) {
       record(format!("update_button {id:?} {button:?}"));
       self.with(|state| {
@@ -1056,7 +1128,10 @@ impl Platform for Recorder {
    fn unmount(&self, id: u64) {
       record(format!("unmount {id:?}"));
       self.free(&format!("button {id}"));
-      self.with(|state| state.icons.retain(|(held, ..)| *held != id));
+      self.with(|state| {
+         state.icons.retain(|(held, ..)| *held != id);
+         state.buttons.retain(|(.., held)| *held != id);
+      });
    }
 
    fn remove_shortcut(&self, id: u64) {
@@ -1303,7 +1378,7 @@ impl Platform for Recorder {
             return Err(UiRefusal::Failed);
          }
          state.drafts.entry(id).or_default().push_str(text);
-         state.composed.push(text.to_owned());
+         state.composed.push((id, text.to_owned()));
          Ok(())
       })
    }
@@ -1410,6 +1485,34 @@ impl Platform for Recorder {
 
    fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
       self.asked("show_folder".to_owned(), Host::desktop_ui)
+   }
+
+   fn open_file(
+      &self,
+      plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<FilePick>, UiRefusal> {
+      record(format!("open_file {plugin}"));
+      let (path, desktop) = self.with(|state| {
+         if let Some(user) = state.picking.take() {
+            state.front = user;
+         }
+         (state.files.pop_front(), state.host.desktop())
+      });
+      Ok(path.map(|path| {
+         if desktop {
+            return FilePick::Path(path);
+         }
+         let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+         fs::read(&path).map_or_else(
+            |err| FilePick::Unread(err.to_string()),
+            |bytes| FilePick::Bytes { name, bytes },
+         )
+      }))
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {

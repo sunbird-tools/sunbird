@@ -1,12 +1,31 @@
 package sunbird:plugin@0.1.0;
 
-/// Read one document the user picks on Android or iOS. Requires file-picker.
+/// Read files the user picks. Requires file-picker.
 interface file-picker {
    use commands.{file};
    enum pick-error { not-on-this-platform, dialog, unreadable }
 
-   /// Returns none on cancel. Files over 16 MiB or of unknown size return unreadable.
+   /// One document, on Android and iOS. Returns none on cancel. Files over 16 MiB or of unknown
+   /// size return unreadable.
    pick: async func() -> result<option<file>, pick-error>;
+
+   /// A file the user picked. It closes when dropped. Its path stays with the host.
+   resource picked-file {
+      name: func() -> string;
+      /// Its size in bytes when it was picked.
+      size: func() -> u64;
+      /// `length` bytes from `offset`, at most 1 MiB at once and fewer only where the file ends.
+      read: async func(offset: u64, length: u32) -> result<list<u8>, string>;
+      /// How many bytes of the body the last `http.send-file` of it has taken so far.
+      sent: func() -> u64;
+      /// Closes it now. An `http.send-file` under way fails.
+      close: func();
+   }
+
+   /// Like `pick`, also on desktop, and without handing over the whole file: `picked-file.read`
+   /// gives parts of it and `http.send-file` uploads it. Desktop takes a file of any size. Phones
+   /// load it, so they take 64 MiB at most. The error is for the user to read.
+   open: async func() -> result<option<picked-file>, string>;
 }
 
 /// Write-only exports. Requires the files grant.

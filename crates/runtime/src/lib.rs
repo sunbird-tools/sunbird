@@ -106,6 +106,7 @@ pub use platform::{
    DmSectionOrder,
    DmSectionSpec,
    Face,
+   FilePick,
    FloatingPanelLook,
    FolderAct,
    Gesture,
