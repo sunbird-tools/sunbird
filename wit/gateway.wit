@@ -154,6 +154,29 @@ interface gateway-send {
    /// store stays busy for 20 ms, that runs past 100 ms of CPU, or that traps, lets the frame go
    /// out as the hooks before it left it.
    intercept: func(tag: u32, op: u32) -> result<send-hook, send-error>;
+
+   /// What the client tells Discord it runs on, as Identify's and every API request's
+   /// `X-Super-Properties` `os` and `browser`, like `"Android"` and `"Discord Android"`.
+   record client-platform {
+      /// None keeps the real one.
+      os:      option<string>,
+      browser: string,
+   }
+
+   /// Stops asking for the platform when dropped.
+   resource platform-spoof;
+
+   /// Asks for the platform sign-ins present. Discord ends a token which speaks as another
+   /// platform than its sign-in did, so a token keeps the platform it signed in as for as long as
+   /// it lives, across launches: an account already signed in stays as it is, and is told that
+   /// the pick takes a new sign-in. On Android that covers what Phoenix's client sends itself,
+   /// not what the app's Java side sends with the token, such as a reply from a notification.
+   /// iOS keeps its real platform.
+   spoof-platform: func(platform: client-platform) -> platform-spoof;
+
+   /// What the foreground account presents: the platform its token signed in as, or the one asked
+   /// for while nobody is signed in.
+   current-platform: func() -> option<client-platform>;
 }
 
 interface gateway-send-handler {

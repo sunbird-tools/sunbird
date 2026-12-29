@@ -10,6 +10,7 @@ use std::{
 };
 use std::{
    sync::{
+      Condvar,
       Mutex,
       OnceLock,
       PoisonError,
@@ -114,10 +115,33 @@ pub enum LoadError {
 }
 
 static TABLE: OnceLock<Table> = OnceLock::new();
+/// Whether [`load`] ended, with the numbers or without them.
+static SETTLED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// The numbers, once [`load`] has read them.
 pub fn table() -> Option<&'static Table> {
    TABLE.get()
+}
+
+/// Tells [`wait_loaded`] that [`load`] ended.
+pub fn settled() {
+   *SETTLED.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+   SETTLED.1.notify_all();
+}
+
+/// Waits up to `timeout` for [`load`] to end. Whether the numbers are read.
+pub fn wait_loaded(timeout: Duration) -> bool {
+   drop(
+      SETTLED
+         .1
+         .wait_timeout_while(
+            SETTLED.0.lock().unwrap_or_else(PoisonError::into_inner),
+            timeout,
+            |ended| !*ended,
+         )
+         .unwrap_or_else(PoisonError::into_inner),
+   );
+   table().is_some()
 }
 
 /// Reads the numbers from the APK the app runs from, or from what the last

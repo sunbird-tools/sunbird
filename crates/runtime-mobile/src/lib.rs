@@ -16,6 +16,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod fonts;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
+mod front;
 mod history;
 #[cfg(target_os = "ios")] #[path = "../../keychain.rs"] mod secrets;
 #[cfg(target_os = "ios")] mod objc;
@@ -45,6 +46,7 @@ use std::{
       Path,
       PathBuf,
    },
+   time::Instant,
 };
 
 use phoenix_hook::image::Image;
@@ -111,8 +113,19 @@ use crate::patches::banners::{
 
 struct Mobile;
 
+/// Whether what the client sends can present another platform than the real
+/// one: only where its API requests and its Identify both pass phoenix on
+/// their way out, which on iOS the Identify is not known to.
+pub(crate) const PRESENTS_PLATFORMS: bool = cfg!(target_os = "android");
+/// The sign-ins which presented another platform than the real one, kept
+/// between launches so their tokens go on speaking as it.
+const PLATFORM_SIGN_INS: &str = "platform-sign-ins.json";
+
 /// Starts phoenix inside Phoenix's mobile client.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
+   if PRESENTS_PLATFORMS {
+      phoenix_runtime::spoof::remember_in(home.join(PLATFORM_SIGN_INS));
+   }
    let image = phoenix_runtime::target()?;
    #[cfg(target_os = "android")]
    gate::open(&image, &home);
@@ -176,6 +189,10 @@ impl Platform for Mobile {
       secrets::set(plugin, name, value).map_err(SecretError::Failed)
    }
 
+   fn front_account(&self) -> phoenix_runtime::account::FrontAccount {
+      front::account()
+   }
+
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
       ctx.store_userdata(js::Mobile::default())
          .map_err(|err| rquickjs::Exception::throw_internal(ctx, &err.to_string()))?;
@@ -223,6 +240,10 @@ impl Platform for Mobile {
    #[cfg(target_os = "ios")]
    fn gateway(&self, _store: *mut c_void) {}
 
+   fn deliver(&self, event: &str, data: &str, _expires: Instant) {
+      socket::deliver(event, data);
+   }
+
    fn rewritten(&self, original: String, shown: String) {
       patches::remember_original(shown, original);
    }
@@ -257,6 +278,7 @@ impl Platform for Mobile {
             std::thread::sleep(std::time::Duration::from_secs(1));
             host::load()
          });
+         host::settled();
          match loaded {
             Ok(()) => themes::names_loaded(),
             Err(err) => log::error!("host names: {err}, plugin bridge calls are unavailable"),
