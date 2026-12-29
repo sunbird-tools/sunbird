@@ -4,6 +4,10 @@
 
 use std::{
    ffi::c_void,
+   hash::{
+      DefaultHasher,
+      Hasher,
+   },
    ptr,
    slice,
    sync::OnceLock,
@@ -20,7 +24,13 @@ struct RawVec {
 
 type SerializeFn = unsafe extern "C" fn(*const u8, *mut *mut RawVec) -> *mut c_void;
 
-static WRITER: OnceLock<(SerializeFn, usize)> = OnceLock::new();
+struct Writer {
+   serialize: SerializeFn,
+   id:        usize,
+   fields:    Option<usize>,
+}
+
+static WRITER: OnceLock<Writer> = OnceLock::new();
 
 /// Locates the serializer from `prepare`.
 pub fn install(ix: &crate::located::LazyIndex<'_>) {
@@ -28,13 +38,12 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
       phoenix_sigs::locate::message::message_writer(ix)
    }) {
       Ok(found) => {
-         // SAFETY: shape-checked by `sigs`, with these Rust-ABI
-         // signatures, which take their pointers in the C ABI's registers.
-         let _ = WRITER.set(unsafe {
-            (
-               std::mem::transmute::<usize, SerializeFn>(found.serialize),
-               found.message_id,
-            )
+         let _ = WRITER.set(Writer {
+            // SAFETY: shape-checked by `sigs`, with these Rust-ABI
+            // signatures, which take their pointers in the C ABI's registers.
+            serialize: unsafe { std::mem::transmute::<usize, SerializeFn>(found.serialize) },
+            id:        found.message_id,
+            fields:    found.fields,
          });
          log::info!("message json: {found:x?}");
       },
@@ -48,13 +57,36 @@ pub fn ready() -> bool {
    WRITER.get().is_some()
 }
 
+/// A hash of what the `Message` at `message` holds of its texts, lists and edit
+/// time, which tells it from what it was before Phoenix changed it in place.
+/// Zero for each where this build doesn't tell how far they reach.
+///
+/// # Safety
+///
+/// `message` points to a live `Message` for the whole call.
+pub unsafe fn held(message: *const u8) -> u64 {
+   let fields = WRITER.get().and_then(|writer| writer.fields).unwrap_or(0);
+   let mut hasher = DefaultHasher::new();
+   for at in (0..fields).step_by(size_of::<u64>()) {
+      let word = ptr::with_exposed_provenance::<u64>(message.expose_provenance() + at);
+      // SAFETY: a `Message` is aligned for its ids, and the field at the end
+      // of these words is in it. Volatile, since padding lies between fields.
+      hasher.write_u64(unsafe { word.read_volatile() });
+   }
+   hasher.finish()
+}
+
 /// The JSON of the `Message` at `message`, whose id is `id`.
 ///
 /// # Safety
 ///
 /// `message` points to a live `Message` for the whole call.
 pub unsafe fn json(message: *const u8, id: u64) -> Option<String> {
-   let &(serialize, id_at) = WRITER.get()?;
+   let &Writer {
+      serialize,
+      id: id_at,
+      ..
+   } = WRITER.get()?;
    let (_, Some(dealloc)) = crate::discord::host_allocator() else {
       return None;
    };

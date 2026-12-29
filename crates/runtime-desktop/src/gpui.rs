@@ -2362,9 +2362,21 @@ pub fn supports_accessories() -> bool {
       .is_some_and(|s| s.div_push_any.is_some() && s.str_into_any.is_some())
 }
 
+/// Where a message's text starts in its row, in px at 100% zoom.
+const TEXT_LEFT: f32 = 72.0;
+
+/// `px` across a message's row, at Discord's zoom alone as the text column is.
+/// A rem in a message follows the chat font size too.
+fn across(px: f32) -> u64 {
+   // The zoom alone is read on x86 only.
+   if cfg!(x86_desktop) { at_zoom(px) } else { zoomed(px) }
+}
+
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
 /// accessory lines underneath, its `marks` beside its text and an optional
-/// tinted left accent bar.
+/// tinted left accent bar. `raised` puts the lines where the message's text
+/// would be.
+#[expect(clippy::too_many_arguments, reason = "what one row draws")]
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
@@ -2373,6 +2385,7 @@ pub fn wrap_with_accessories(
    lines: &[crate::accessories::RenderedAccessory],
    tint: Option<u32>,
    row: Option<u32>,
+   raised: bool,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
@@ -2421,16 +2434,16 @@ pub fn wrap_with_accessories(
       .collect::<Vec<_>>();
    if !under.is_empty() || !lines.is_empty() {
       let mut acc_box = b.v_stack(2.0);
-      // Indent accessories under the message text column, which starts
-      // 4.5rem into the row: 72px at 100% zoom and 79px at 110%, as Discord's
-      // zoom sets the rem size.
       b.style_div(&mut acc_box, |s| {
          const ALIGN_START: u8 = 2;
          let [_, right, bottom, left] = s.at.padding;
          s.set(s.at.align_items, ALIGN_START);
          s.length(right, gpui_rems(1.0));
          s.length(bottom, gpui_rems(0.25));
-         s.length(left, gpui_rems(4.5));
+         s.length(left, across(TEXT_LEFT));
+         if raised {
+            s.length(s.at.margin[0], zoomed(-22.0));
+         }
       });
       if !under.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));

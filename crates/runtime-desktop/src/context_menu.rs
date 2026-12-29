@@ -2874,11 +2874,11 @@ mod tests {
       let id = 1 << 41;
       *MENU_MESSAGE.lock().unwrap() =
          Some((id, std::time::Instant::now(), "at the menu".to_owned()));
-      crate::rows::note(id + 1, 1, Some("another".into()));
+      crate::rows::note(id + 1, (1, 0), Some("another".into()));
       assert_eq!(message_json(MenuTarget::Message, id, 5), "at the menu");
       let target = Target::Message { id, channel: 5 };
       assert!(shown(7, target, || Some(true)));
-      crate::rows::note(id, 1, Some("since".into()));
+      crate::rows::note(id, (1, 0), Some("since".into()));
       assert_eq!(message_json(MenuTarget::Message, id, 5), "since");
       assert!(!shown(7, target, || Some(false)));
    }

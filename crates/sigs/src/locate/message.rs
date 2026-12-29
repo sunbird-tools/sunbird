@@ -834,6 +834,8 @@ pub struct MessageWriter {
    pub serialize:  usize,
    /// The message's id, the first field it writes.
    pub message_id: usize,
+   /// Where the last edit time ends, past every text and list it writes.
+   pub fields:     Option<usize>,
 }
 
 /// Locates [`MessageWriter`].
@@ -843,6 +845,18 @@ pub struct MessageWriter {
 /// keys and no `kind`. It passes `&message.id` in the fourth argument
 /// register beside the `id` key.
 pub fn message_writer(ix: &Index<'_>) -> Found<MessageWriter> {
+   let (serialize, message_id) = message_serializer(ix)?;
+   Ok(MessageWriter {
+      serialize: entry(ix, &serialize)?,
+      message_id,
+      fields: serialized_at(ix, &serialize.flat_steps(), b"edited_timestamp")
+         .ok()
+         .map(|edited| edited + 8),
+   })
+}
+
+/// [`message_writer`]'s serializer itself, and where the message's id is.
+fn message_serializer<'ix>(ix: &'ix Index<'ix>) -> Found<(Func<'ix>, usize)> {
    let mut loaders = ix
       .text(b"mention_everyone")
       .into_iter()
@@ -857,10 +871,94 @@ pub fn message_writer(ix: &Index<'_>) -> Found<MessageWriter> {
    let &[(serialize, message_id)] = found.as_slice() else {
       return Err(format!("{} Message serializers", found.len()));
    };
-   Ok(MessageWriter {
-      serialize: entry(ix, &ix.func(serialize)?)?,
-      message_id,
+   Ok((ix.func(serialize)?, message_id))
+}
+
+/// Discord's parse of a `MESSAGE_UPDATE`, and the fields that tell the whole
+/// `Message` in what it gives.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct UpdateParse {
+   /// `fn(out, &GatewayEvent) -> out`. `out` holds the fields the event names
+   /// and, when it carries a whole message, that `Message`.
+   pub func:       usize,
+   /// `message + id` holds the id.
+   pub id:         usize,
+   /// `message + channel_id` holds the channel's id.
+   pub channel_id: usize,
+   /// `message + edited` holds when it was last edited, zero for never.
+   pub edited:     usize,
+}
+
+/// Locates [`UpdateParse`] from `handler`, `MESSAGE_UPDATE`'s.
+///
+/// The handler, `fn(out, store, event, cx)`, hands its event to the parse
+/// before anything else sees it.
+pub fn update_parse(ix: &Index<'_>, handler: usize) -> Found<UpdateParse> {
+   let (Some(event), Some(taken)) = (ix.isa.slot_arg(1), ix.isa.slot_arg(0)) else {
+      return Err("no argument registers".to_owned());
+   };
+   let mut func = None;
+   flow::follow(ix.isa, &ix.func(handler)?.flat_steps(), event, |step, holds| {
+      if let Op::Call(target) = step.op
+         && holds(taken)
+      {
+         func.get_or_insert(target);
+      }
+   });
+   let func = func.ok_or("MESSAGE_UPDATE's handler passes its event to nothing")?;
+   super::entry_hookable(ix, func)?;
+   let (serialize, id) = message_serializer(ix)?;
+   let code = serialize.flat_steps();
+   Ok(UpdateParse {
+      func,
+      id,
+      channel_id: serialized_at(ix, &code, b"channel_id")?,
+      edited: serialized_at(ix, &code, b"edited_timestamp")?,
    })
+}
+
+/// [`update_parse`] from the gateway registry's `MESSAGE_UPDATE` entry.
+pub fn update_parse_of(ix: &Index<'_>) -> Found<UpdateParse> {
+   let registry = ix.registry()?;
+   let id = registry.id("MESSAGE_UPDATE").ok_or("no MESSAGE_UPDATE")?;
+   update_parse(ix, registry.entry(id).handler)
+}
+
+/// Where the `Message` its serializer `code` writes keeps the field it writes
+/// under `key`: the address passed beside the key, in the call that takes it.
+fn serialized_at(ix: &Index<'_>, code: &[Step], key: &[u8]) -> Found<usize> {
+   let name = || String::from_utf8_lossy(key).into_owned();
+   let (moved, base) = message_base(ix, code).ok_or("the serializer keeps no message")?;
+   let value = ix.isa.arg(3).ok_or("no value argument register")?;
+   let loaded = code
+      .iter()
+      .position(|step| {
+         matches!(step.op, Op::Addr { target, .. } if ix.image.read(target, key.len()) == Some(key))
+      })
+      .ok_or_else(|| format!("the serializer writes no {}", name()))?;
+   let start = code[..loaded]
+      .iter()
+      .rposition(flow::calls)
+      .map_or(0, |call| call + 1);
+   let end = code[loaded..]
+      .iter()
+      .position(flow::calls)
+      .map_or(code.len(), |call| loaded + call);
+   code[start..end]
+      .iter()
+      .rev()
+      .find_map(|step| {
+         match step.op {
+            Op::Offset {
+               reg,
+               base: from,
+               offset,
+            } if reg == value && from == base => usize::try_from(offset).ok(),
+            _ => None,
+         }
+      })
+      .and_then(|field| moved.checked_add(field))
+      .ok_or_else(|| format!("the serializer passes no address for {}", name()))
 }
 
 /// `(func, message_id)` when `func` is the serializer.

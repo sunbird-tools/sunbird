@@ -35,6 +35,8 @@ use crate::recorder::{
 type Events = unsafe extern "C" fn(*const u8, usize) -> *const usize;
 type Receive = unsafe extern "C" fn(*const u8, usize) -> bool;
 type Taken = unsafe extern "C" fn(*mut u8, usize) -> usize;
+type Parsed = extern "C" fn(*const u8, usize, *const u8, usize);
+type SetParsed = unsafe extern "C" fn(Parsed);
 
 /// The words of one `{name_ptr, name_len, handler}` registry record.
 const RECORD: usize = 3;
@@ -267,6 +269,15 @@ impl Session {
    }
 }
 
+/// Runs as the stand-in's handler parses an event.
+extern "C" fn parsed(name: *const u8, name_len: usize, data: *const u8, data_len: usize) {
+   // SAFETY: the stand-in passes the text of an event live for the call.
+   let text = |ptr, len| unsafe { std::str::from_utf8(std::slice::from_raw_parts(ptr, len)) };
+   if let (Ok("MESSAGE_UPDATE"), Ok(update)) = (text(name, name_len), text(data, data_len)) {
+      RECORDER.updated(update);
+   }
+}
+
 fn dispatch(receive: Receive, frame: &str) -> bool {
    // SAFETY: the stand-in stays loaded and reads the frame only during the call.
    unsafe { receive(frame.as_ptr(), frame.len()) }
@@ -367,6 +378,11 @@ fn gateway(stand_in: &Path, names: &str) -> Result<(Receive, Taken, GatewayRegis
          .then_some(symbol)
          .ok_or_else(|| failed(format!("no {}", name.to_string_lossy())))
    };
+   // SAFETY: the stand-in exports this symbol with this signature, and takes
+   // any function.
+   unsafe {
+      std::mem::transmute::<*mut c_void, SetParsed>(symbol(c"stand_in_gateway_parsed")?)(parsed);
+   }
    // SAFETY: the stand-in exports these symbols with these signatures.
    let (receive, taken, events) = unsafe {
       (
