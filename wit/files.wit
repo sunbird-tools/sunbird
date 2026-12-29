@@ -1,12 +1,61 @@
 package sunbird:plugin@0.1.0;
 
-/// Read one document the user picks on Android or iOS. Requires file-picker.
+/// Read files the user picks. Requires file-picker.
 interface file-picker {
    use commands.{file};
    enum pick-error { not-on-this-platform, dialog, unreadable }
 
-   /// Returns none on cancel. Files over 16 MiB or of unknown size return unreadable.
+   /// One document, on Android and iOS. Returns none on cancel. Files over 16 MiB or of unknown
+   /// size return unreadable.
    pick: async func() -> result<option<file>, pick-error>;
+
+   /// A file the user picked. It closes when dropped. Its path stays with the host.
+   resource picked-file {
+      name: func() -> string;
+      /// Its size in bytes when it was picked.
+      size: func() -> u64;
+      /// `length` bytes from `offset`, at most 1 MiB at once and fewer only where the file ends.
+      read: async func(offset: u64, length: u32) -> result<list<u8>, string>;
+      /// How many bytes of the body the last `http.send-file` of it has taken so far.
+      sent: func() -> u64;
+      /// Closes it now. An `http.send-file` under way fails.
+      close: func();
+   }
+
+   /// Like `pick`, also on desktop, and without handing over the whole file: `picked-file.read`
+   /// gives parts of it and `http.send-file` uploads it. Desktop takes a file of any size. Phones
+   /// load it, so they take 64 MiB at most. The error is for the user to read.
+   open: async func() -> result<option<picked-file>, string>;
+
+   /// Why Discord refuses a file.
+   enum refusal {
+      /// It is over the size the account may add there.
+      too-large,
+      /// Discord takes no such file there. Nothing tells of these yet.
+      not-allowed,
+   }
+
+   /// Keeps `refused-files-handler` asked until it is dropped.
+   resource refused-files;
+
+   /// Asks `refused-files-handler` about files the user adds to a message (dropped, pasted or from
+   /// Discord's file dialog) that Discord refuses. It is not asked for accounts with Nitro, whose
+   /// videos Discord may still shrink. Phones, macOS and Discord builds it can't watch return an
+   /// error.
+   on-refused-files: func(tag: u32) -> result<refused-files, string>;
+}
+
+interface refused-files-handler {
+   use types.{place};
+   use file-picker.{picked-file, refusal};
+
+   /// Whether the plugin takes files of `sizes` bytes, each over the `limit` Discord allows. Discord
+   /// waits for the answer. True keeps its own dialog away. False, a trap, a busy plugin or a file
+   /// the host can't open leaves them to Discord.
+   takes-refused-files: func(tag: u32, why: refusal, sizes: list<u64>, limit: u64) -> bool;
+   /// The files it took, in the same order, added to a message in `place`. The files added with
+   /// them that Discord allows are in the message as always. Each closes when dropped.
+   refused-files: async func(tag: u32, files: list<picked-file>, place: place);
 }
 
 /// Write-only exports. Requires the files grant.

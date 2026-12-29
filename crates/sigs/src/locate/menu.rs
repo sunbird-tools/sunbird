@@ -1578,6 +1578,48 @@ pub fn status_menu(ix: &Index<'_>) -> Found<usize> {
    Ok(build)
 }
 
+/// The menu of the message box's `+` button (Upload a File, Create Poll, ..).
+///
+/// It is built like [`status_menu`]'s dropdown, by a copy of that function
+/// the chat pane calls with the id `channel-attach`. The pane loads the id
+/// for the menu's element too, so only a call that takes it where the
+/// builder does, and its length after it, counts.
+#[cfg(desktop_locators)]
+pub fn attach_menu(ix: &Index<'_>) -> Found<usize> {
+   const ID: &[u8] = b"channel-attach";
+   /// Discord opens four menus with this copy, counted on six builds from
+   /// 2.0.101321 to 2.0.102204. The runtime leaves those with another id
+   /// alone.
+   const CALLERS: usize = 4;
+   let (Some(id), Some(len)) = (ix.isa.slot_arg(1), ix.isa.slot_arg(2)) else {
+      return Err("no registers for the + menu's id".to_owned());
+   };
+   let ids = ix.text(ID);
+   let mut found = Vec::new();
+   for pane in ix.literal(ID) {
+      flow::walk(ix.isa, &pane.flat_steps(), |_, step, regs| {
+         if let Op::Call(target) = step.op
+            && matches!(regs[usize::from(id)], Val::Addr(at) if ids.contains(&at))
+            && regs[usize::from(len)] == Val::Imm(ID.len() as u64)
+         {
+            found.push(pane.through_outlined(target).unwrap_or(target));
+         }
+      });
+   }
+   found.sort_unstable();
+   found.dedup();
+   let build = one("the + menu builder", &found)?;
+   let callers = ix.func(build)?.callers().len();
+   if callers != CALLERS {
+      return Err(format!(
+         "the + menu builder {build:#x} has {callers} callers, not {CALLERS}"
+      ));
+   }
+   Abi::sret(&[Ptr, Ptr, Scalar, Ptr, Ptr]).check(ix, "the + menu builder", build)?;
+   crate::locate::hookable(ix, build)?;
+   Ok(build)
+}
+
 /// The folder menu, found by the ids of Discord's own rows like the others.
 /// It builds its rows with the server menu's item constructor and returns
 /// them to its caller.

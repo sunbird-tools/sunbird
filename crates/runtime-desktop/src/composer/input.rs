@@ -280,6 +280,8 @@ fn enqueue(channel: u64, action: Action) -> u64 {
    id
 }
 
+/// Has `channel`'s message box, or else the open channel's, do what `make`
+/// asks when it next draws.
 fn request<T>(
    desktop: &Desktop,
    channel: Option<u64>,

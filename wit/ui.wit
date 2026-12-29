@@ -552,6 +552,11 @@ interface ui {
    /// `menu-handler`'s, with `user` and your own id. On Desktop only the x86-64 Windows and Linux
    /// clients have it.
    add-status-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
+   /// A row under Discord's own in the menu of the message box's `+` button. Its callbacks are
+   /// `menu-handler`'s, with `channel` and the id of the channel the box is in. Phones draw it as a
+   /// button above Discord's own in the sheet that `+` opens. On Desktop only the x86-64 Windows and
+   /// Linux clients have it.
+   add-attach-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
@@ -580,6 +585,9 @@ interface ui {
    insert-composer: func(text: string) -> result<_, ui-error>;
    /// During a composer press, type into its box only while it remains visible.
    insert-composer-in: func(channel: snowflake, text: string) -> result<_, ui-error>;
+   /// The same at any time, as once an upload is done, into the message box at `place`. `failed`
+   /// where none is on screen, and without a channel.
+   insert-composer-at: func(place: place, text: string) -> result<_, ui-error>;
    /// Starts `gesture` on `message`, as a double tap that returns it does. It runs on the next input
    /// Discord's window handles, which after a shortcut is its key-up. Desktop only, and `failed`
    /// for a message Discord hasn't drawn.
@@ -694,7 +702,7 @@ interface ui {
       piece: u32,
    }
    /// Which of this plugin's decorations and pieces `click-handler.message-clicked` landed on,
-   /// or `none` when the click hit the message itself or outside that call.
+   /// or `none` when the click hit the message itself, a local message's link or outside that call.
    clicked-decoration: func() -> option<clicked-piece>;
    /// What `add-image-lens` starts each press with.
    record image-lens {
