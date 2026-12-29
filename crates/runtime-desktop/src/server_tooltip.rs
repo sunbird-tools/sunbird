@@ -241,9 +241,9 @@ fn shown() -> Option<u64> {
 }
 
 fn invalidate(guild: u64) {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::ServerTooltip(guild)]);
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    {
       let _ = guild;
       crate::accessories::invalidate_discord_windows();
@@ -393,7 +393,7 @@ extern "C" fn render(
    if guild < MIN_SNOWFLAKE {
       return returned;
    }
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the tooltip receives the live Window during GPUI rendering.
    unsafe { crate::redraw::capture(crate::redraw::Target::ServerTooltip(guild), window) };
    let opened = SHOWN.swap(guild, Ordering::AcqRel) != guild;

@@ -15,6 +15,7 @@ use crate::{
       Op,
       Reg,
       Step,
+      Value,
       flow::{
          self,
          Val,
@@ -222,7 +223,7 @@ fn painters_for<'ix>(
    image: Func<'ix>,
    window: &Funcs<'ix>,
 ) -> Found<(Func<'ix>, Func<'ix>, Funcs<'ix>, bool)> {
-   const HEAD: usize = 24;
+   const HEAD: usize = 32;
    let mut calls = image.calls();
    calls.sort_unstable();
    calls.dedup();
@@ -264,7 +265,7 @@ fn painters_for<'ix>(
 }
 
 /// The arguments of `paint_image` needed to paint the picture again.
-#[cfg(x86_desktop)]
+#[cfg(desktop_locators)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
    /// The flag that paints the picture in grayscale.
@@ -277,10 +278,10 @@ pub struct Picture {
 
 /// The arguments of `paint_image`, at `image`.
 ///
-/// The flag is the one it reads a byte of, and of the two left beside the
+/// The flag is the one it reads or keeps a byte of, and of the two left beside the
 /// window, the bounds and the corners, it reads through the picture but not
 /// through the frame number.
-#[cfg(x86_desktop)]
+#[cfg(desktop_locators)]
 pub fn picture(ix: &Index<'_>, image: usize) -> Found<Picture> {
    let image = ix.func(image)?;
    let steps = image.steps();
@@ -291,6 +292,17 @@ pub fn picture(ix: &Index<'_>, image: usize) -> Found<Picture> {
       .try_into()
       .map_err(|found| format!("paint_image's bounds are arguments {found:?}"))?;
    let regs = regs_of(ix, &steps);
+   // All of arm64's arguments are in registers, and the scene keeps the flag.
+   let kept = (1..8).filter(|&index| {
+      let mut stored = false;
+      if let (Isa::Aarch64, Some(arg)) = (ix.isa, ix.isa.arg(index)) {
+         flow::follow(ix.isa, &steps, arg, |step, holds| {
+            stored |= matches!(step.op, Op::Store { value: Value::Reg(value), size: 1, .. }
+               if holds(value));
+         });
+      }
+      stored
+   });
    let bytes = steps
       .iter()
       .enumerate()
@@ -310,6 +322,7 @@ pub fn picture(ix: &Index<'_>, image: usize) -> Found<Picture> {
             _ => None,
          }
       })
+      .chain(kept)
       .collect::<Vec<_>>();
    let gray = only(bytes, "paint_image's gray flag")?;
    let corners = image_corners(ix, &image)?;

@@ -1340,8 +1340,15 @@ pub(crate) fn decode(ix: &Index<'_>, step: &Step) -> Option<Instruction> {
    (!insn.is_invalid()).then_some(insn)
 }
 
-/// Whether `Image::hook_call` can redirect the x86 call `step`.
+/// Whether `Image::hook_call` can redirect the call `step`, on arm64 a `bl`
+/// of the function's own rather than one in an outlined stub.
 pub(crate) fn hookable(ix: &Index<'_>, step: &Step) -> bool {
+   if ix.isa == Isa::Aarch64 {
+      return ix.image.read_u32(step.at).is_some_and(|word| {
+         matches!(phoenix_hook::arm64::decode(word, step.at), Insn::Bl { target }
+            if step.op == Op::Call(target))
+      });
+   }
    match ix.image.read(step.at, 2) {
       Some([0xE8, _]) => step.len == 5,
       Some([0xFF, 0x15]) => step.len == 6,

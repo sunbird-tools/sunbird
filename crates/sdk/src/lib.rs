@@ -203,16 +203,18 @@ names! {
       /// Keep the native typing dots still. Windows x86-64 only.
       NoAnimationTypingDots = "no-animation-typing-dots",
       /// User mentions in messages take the member's role color, text and pill, as
-      /// Discord's own mentions of a role do. x86-64 and macOS.
+      /// Discord's own mentions of a role do. x86-64, macOS and Linux arm64.
       RoleColorMentions = "role-color-mentions",
       /// Role headers in the member list take their role's color. x86-64 and macOS.
       RoleColorMemberList = "role-color-member-list",
-      /// People in a server's voice channels take their role color in the channel list. x86-64
-      /// and macOS.
+      /// People in a server's voice channels take their role color in the channel list. x86-64,
+      /// macOS and Linux arm64.
       RoleColorVoiceUsers = "role-color-voice-users",
-      /// People in the dialog of who reacted take their role color. x86-64 and macOS.
+      /// People in the dialog of who reacted take their role color. x86-64, macOS and Linux
+      /// arm64.
       RoleColorReactors = "role-color-reactors",
-      /// People in the dialog of who voted in a poll take their role color. x86-64 and macOS.
+      /// People in the dialog of who voted in a poll take their role color. x86-64, macOS and
+      /// Linux arm64.
       RoleColorPollVoters = "role-color-poll-voters",
       /// Jump goes straight to a blocked or ignored person's message without asking to unblock
       /// or unignore them first. Spam keeps its prompt. Windows x86-64 only.
@@ -244,9 +246,9 @@ names! {
       /// Desktop.
       FolderForceOpen = "folder-force-open",
       /// The bars of a voice message that plays are as tall as each pitch is loud, low ones on the
-      /// left. x86-64 Windows and Linux.
+      /// left. Linux and x86-64 Windows.
       VoiceMessageSpectrum = "voice-message-spectrum",
-      /// The wave of a voice message that plays is a line over its bars. x86-64 Windows and Linux.
+      /// The wave of a voice message that plays is a line over its bars. Linux and x86-64 Windows.
       VoiceMessageWave = "voice-message-wave",
    }
 }

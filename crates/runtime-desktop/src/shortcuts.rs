@@ -72,12 +72,12 @@ pub fn release(shortcut: &Shortcut) {
    keys.retain(|&(_, holders)| holders > 0);
 }
 
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 fn native_available() -> bool {
    crate::gpui_shortcuts::ready()
 }
 
-#[cfg(not(any(x86_desktop, target_os = "macos")))]
+#[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
 const fn native_available() -> bool {
    false
 }

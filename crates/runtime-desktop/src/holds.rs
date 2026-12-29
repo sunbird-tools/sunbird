@@ -16,7 +16,7 @@ use phoenix_runtime::{
    RowLook,
 };
 
-#[cfg(all(target_os = "linux", x86_desktop))] use crate::wheel;
+#[cfg(target_os = "linux")] use crate::wheel;
 use crate::{
    avatar_viewer,
    call_buttons,
@@ -179,7 +179,7 @@ pub fn missing(owner: &str) -> Vec<&'static str> {
             Hold::HorizontalServers(_) => !crate::rail_row::ready(),
             #[cfg(x86_desktop)]
             Hold::RoleColors(RoleColorPlace::VoiceUsers) => !crate::role_colors::voice_ready(),
-            #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+            #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
             Hold::VoiceSpectrum | Hold::VoiceWave => {
                !crate::elements::voice_message::ready()
             },
@@ -231,13 +231,13 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::StayAfterForward => forward::acquire(),
       Hold::NoDeleteConfirm | Hold::RepliesWithoutPing => crate::delete_confirm::ready(),
       Hold::OpenUnloadedUsers => user_link::acquire(),
-      #[cfg(all(target_os = "linux", x86_desktop))]
+      #[cfg(target_os = "linux")]
       Hold::WheelLineHeight => wheel::acquire(),
-      #[cfg(not(all(target_os = "linux", x86_desktop)))]
+      #[cfg(not(target_os = "linux"))]
       Hold::WheelLineHeight => false,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       Hold::Autoscroll => crate::autoscroll::acquire(),
-      #[cfg(not(any(x86_desktop, target_os = "macos")))]
+      #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
       Hold::Autoscroll => false,
       #[cfg(target_os = "linux")]
       Hold::NativeTitlebar => crate::titlebar::ready(),
@@ -247,19 +247,19 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::NoMessageFade => crate::message_fade::ready(),
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
-      #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+      #[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
       // Retain the request while page permissions recover. Only apply it
       // once ready, so disabling or unloading still cancels it normally.
       Hold::RoleColors(place) => crate::role_colors::installed(place),
-      #[cfg(not(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64"))))]
+      #[cfg(not(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64"))))]
       Hold::RoleColors(_) => false,
       #[cfg(all(windows, x86_desktop))]
       Hold::NoUnblockToJump => crate::jump_gate::acquire(),
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::NoUnblockToJump => false,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       Hold::CtrlEnterSend => crate::ctrl_enter::ready(),
-      #[cfg(not(any(x86_desktop, target_os = "macos")))]
+      #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
       Hold::CtrlEnterSend => false,
       #[cfg(any(x86_desktop, arm64_desktop))]
       Hold::GifPaste => crate::gif_paste::ready(),
@@ -275,9 +275,9 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::ActiveAccountBadge | Hold::ExpandedMessageToolbar | Hold::StillTypingDots => false,
       Hold::PlainFolders => folder_icons::plain_ready(),
       Hold::Folders(_) => crate::folder_toggle::ready(),
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       Hold::VoiceSpectrum | Hold::VoiceWave => crate::elements::voice_message::ready(),
-      #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+      #[cfg(not(any(target_os = "linux", all(windows, x86_desktop))))]
       Hold::VoiceSpectrum | Hold::VoiceWave => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
@@ -355,13 +355,13 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          #[cfg(not(all(windows, x86_desktop)))]
          Hold::NoUnblockToJump => {},
          Hold::ExpandRoles => roles::release(),
-         #[cfg(all(target_os = "linux", x86_desktop))]
+         #[cfg(target_os = "linux")]
          Hold::WheelLineHeight => wheel::release(),
-         #[cfg(not(all(target_os = "linux", x86_desktop)))]
+         #[cfg(not(target_os = "linux"))]
          Hold::WheelLineHeight => {},
-         #[cfg(any(x86_desktop, target_os = "macos"))]
+         #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
          Hold::Autoscroll => crate::autoscroll::release(),
-         #[cfg(not(any(x86_desktop, target_os = "macos")))]
+         #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
          Hold::Autoscroll => {},
          Hold::HiddenGift => {
             composer::hide_gift(false);
@@ -422,7 +422,7 @@ pub fn refresh_role_colors() {
    apply_role_colors(&held);
 }
 
-#[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
 fn apply_role_colors(held: &[Held]) {
    #[cfg(x86_desktop)]
    let ready = crate::role_colors::voice_ready();
@@ -431,7 +431,7 @@ fn apply_role_colors(held: &[Held]) {
    crate::role_colors::show(requested_colors(held, ready));
 }
 
-#[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
 fn requested_colors(held: &[Held], voice_ready: bool) -> impl Iterator<Item = RoleColorPlace> {
    held.iter().filter_map(move |entry| match entry.hold {
       Hold::RoleColors(RoleColorPlace::VoiceUsers) if !voice_ready => None,
@@ -497,7 +497,7 @@ fn apply(held: &[Held]) {
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
    #[cfg(all(windows, x86_desktop))]
    crate::typing_dots::enable(held.iter().any(|entry| entry.hold == Hold::StillTypingDots));
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]
    crate::gif_paste::enable(held.iter().any(|entry| entry.hold == Hold::GifPaste));
@@ -512,9 +512,9 @@ fn apply(held: &[Held]) {
    crate::folder_toggle::set(held.iter().filter_map(|entry| {
       if let Hold::Folders(act) = entry.hold { Some(act) } else { None }
    }));
-   #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+   #[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
    apply_role_colors(held);
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    crate::elements::voice_message::show(
       held.iter().any(|entry| entry.hold == Hold::VoiceSpectrum),
       held.iter().any(|entry| entry.hold == Hold::VoiceWave),

@@ -936,7 +936,7 @@ unsafe extern "C" fn sidebar_detour(
    window: *mut c_void,
    cx: *mut c_void,
 ) -> *mut RawAnyElement {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the Settings sidebar receives the live Window on GPUI's UI thread.
    unsafe {
       crate::redraw::capture(crate::redraw::Target::Settings, window);
@@ -1162,7 +1162,7 @@ unsafe extern "C" fn page_clicked<const PAGE: usize>(
    // The Settings redraw target is the page body's view, and the header
    // showing the tab's title is Discord's own. On macOS a forced redraw draws
    // only views that changed, so the header's is told too.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate(&[crate::redraw::Target::SettingsPane]);
    crate::modal::force_redraw();
 }
@@ -1198,9 +1198,9 @@ pub fn take_swapped() -> bool {
 }
 
 pub fn refresh() {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Settings]);
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    crate::modal::force_redraw();
 }
 
@@ -1266,7 +1266,7 @@ unsafe fn render_section(
       // SAFETY: `[cx]` is `*mut gpui::App` inside `Context<T>`.
       unsafe { *(cx.cast::<*mut c_void>()) }
    };
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the section's Window and Context belong to the active UI-thread render.
    unsafe {
       crate::redraw::observe_app(app);

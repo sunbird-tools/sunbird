@@ -1,7 +1,7 @@
-//! User mentions in messages on macOS. The current build looks a text
-//! position's style up inline, so there is no one function to answer for a
-//! mention. A user's mention becomes a role's in the markup itself instead, as
-//! the chat layout or a painter is about to read it.
+//! User mentions in messages on arm64. Its builds look a text position's style
+//! up inline, so there is no one function to answer for a mention. A user's
+//! mention becomes a role's in the markup itself instead, as the chat layout or
+//! a painter is about to read it.
 
 use std::sync::{
    OnceLock,

@@ -277,10 +277,10 @@ unsafe extern "C" fn pressed(
    // so it closes first through Discord's own Ctrl+G (`nav::GifPicker`),
    // which toggles it; Escape only leaves its current page.
    // SAFETY: a menu click listener, with GPUI's live window and app.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    let closed = unsafe { crate::gpui_shortcuts::press(window, app, b"g") };
-   // No GPUI shortcut hook on arm64 Linux and Windows, so the picker stays.
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   // No GPUI shortcut hook on arm64 Windows, so the picker stays.
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    let closed = {
       let _ = (window, app);
       false

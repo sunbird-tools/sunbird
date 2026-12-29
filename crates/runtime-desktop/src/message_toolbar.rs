@@ -249,12 +249,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       };
       let _ = slot.set(original);
    }
-   let hooked = hook(
-      image,
-      &ATTACH,
-      found.attach,
-      attach_detour as *const () as usize,
-   ) && hook(
+   // SAFETY: as in `hook`. `attach` returns through a slot, which the detour
+   // and the original take first.
+   let attached = unsafe {
+      crate::hook_sret_site::<AttachFn>(
+         image,
+         found.attach,
+         attach_detour as *const () as usize,
+         "message toolbar",
+      )
+   };
+   let hooked = attached.is_some_and(|attach| ATTACH.set(attach).is_ok()) && hook(
       image,
       &RECORD,
       found.record,
@@ -277,7 +282,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 fn hook<F: Copy>(image: &Image<'static>, slot: &OnceLock<F>, site: usize, detour: usize) -> bool {
    // SAFETY: runs from `prepare` before Discord's threads; each detour has the
    // ABI of the call it takes, `F`, and waits for `slot` before forwarding.
-   let Some(target) = (unsafe { crate::hook_call::<F>(image, site, detour, "message toolbar") })
+   let Some(target) = (unsafe { crate::hook_site::<F>(image, site, detour, "message toolbar") })
    else {
       return false;
    };

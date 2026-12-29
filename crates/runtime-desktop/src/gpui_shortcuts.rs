@@ -147,10 +147,10 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
       return result;
    }
    let mut copy = false;
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
-   // SAFETY: the event this call owns.
-   let lens = unsafe { crate::elements::lens::input(event) };
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
+   // SAFETY: the event this call owns and its live window.
+   let lens = unsafe { crate::elements::lens::input(window, event) };
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    if matches!(lens, crate::elements::lens::Input::Drop) {
       // SAFETY: this call takes ownership of the same input the original would
       // drop.
@@ -186,7 +186,7 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
       } else {
          &[]
       };
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       if bare && key == b"escape" {
          // Close the lens with the viewer, even while the mouse is down.
          crate::elements::lens::let_go();
@@ -231,7 +231,7 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
    }
    // SAFETY: forwards the host's live window, owned event, and app unchanged.
    let mut result = unsafe { original(window, event, app) };
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    if let crate::elements::lens::Input::PutBack(at) = lens {
       // SAFETY: the dispatcher's window stays live until it returns.
       unsafe { crate::elements::lens::put_back(window, at) };

@@ -59,7 +59,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    };
    // SAFETY: runs before Discord's threads; the detour has the setter's ABI.
    let color = unsafe {
-      super::hook_call::<TextColor>(
+      crate::hook_site::<TextColor>(
          image,
          group.color,
          color_detour as *const () as usize,

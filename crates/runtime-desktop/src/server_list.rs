@@ -194,14 +194,14 @@ pub fn remeasure() {
 }
 
 pub fn invalidate() {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::ServerRail]);
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    crate::accessories::invalidate_discord_windows();
 }
 
 extern "C" fn render(out: *mut u8, rail: *mut u8, window: *mut c_void, cx: *mut c_void) -> *mut u8 {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: Rail::render receives the live Window on GPUI's UI thread.
    unsafe { crate::redraw::capture(crate::redraw::Target::ServerRail, window) };
    // The jump is written just before `HEIGHTS` is set, all before Discord

@@ -2,7 +2,7 @@
 //!
 //! Read off the input dispatcher: its table by event has each mouse event's
 //! case copy the event's position into `Window::mouse_position`, and its
-//! modifiers, five bytes, into `Window::modifiers`. x86-64 only.
+//! modifiers, five bytes, into `Window::modifiers`.
 
 use std::ops::Range;
 
@@ -16,6 +16,7 @@ use crate::{
       Func,
       Index,
       Isa,
+      Native,
       Op,
       Reg,
       Step,
@@ -68,9 +69,6 @@ struct Case {
 /// Locates [`MouseInput`] in `dispatch`, GPUI's input dispatcher, whose
 /// key-down tag is `first`.
 pub fn mouse_input(ix: &Index<'_>, dispatch: usize, first: u32) -> Found<MouseInput> {
-   if !matches!(ix.isa, Isa::X86_64 { .. }) {
-      return Err("mouse events are read off x86-64 copies only".to_owned());
-   }
    let func = ix.func(dispatch)?;
    let steps = func.steps();
    let mut found = tables(&steps)
@@ -173,25 +171,56 @@ fn tagged_cases(ix: &Index<'_>, steps: &[Step], first: u32) -> Option<[Case; 4]>
    ([released, moving, scroll] == [slot; 3]).then_some([down, up, moved, wheel])
 }
 
-/// The jump tables `steps` read, by address.
-fn tables(steps: &[Step]) -> impl Iterator<Item = usize> + '_ {
+/// A jump table: x86's hold each case's distance from the table, arm64's how
+/// many instructions past `base` each is.
+#[derive(Clone, Copy)]
+struct Table {
+   start: usize,
+   base:  usize,
+   size:  u8,
+}
+
+/// The jump tables `steps` read.
+fn tables(steps: &[Step]) -> impl Iterator<Item = Table> + '_ {
    steps.iter().enumerate().filter_map(|(at, step)| {
-      let Op::Addr { reg, target } = step.op else {
+      let Op::Addr { reg, target: start } = step.op else {
          return None;
       };
-      steps[at + 1..]
-         .iter()
-         .take(3)
-         .any(|step| {
-            matches!(step.op, Op::LoadIndexed { base, scale: 4, size: 4, .. } if base == reg)
-         })
-         .then_some(target)
+      let read = &steps[at + 1..steps.len().min(at + 4)];
+      let size = read.iter().find_map(|step| {
+         match step.op {
+            Op::LoadIndexed {
+               base, scale, size, ..
+            } if base == reg && scale == size => Some(size),
+            _ => None,
+         }
+      })?;
+      let base = match step.native {
+         Native::X86(_) if size == 4 => start,
+         Native::Arm64(_) if size <= 2 => {
+            read.iter().find_map(|step| {
+               match step.op {
+                  Op::Addr { reg: base, target } if base != reg => Some(target),
+                  _ => None,
+               }
+            })?
+         },
+         _ => return None,
+      };
+      Some(Table { start, base, size })
    })
 }
 
-fn target(ix: &Index<'_>, func: &Func<'_>, table: usize, index: usize) -> Option<usize> {
-   let offset = ix.image.read_u32(table + 4 * index)?.cast_signed();
-   let target = table.checked_add_signed(isize::try_from(offset).ok()?)?;
+fn target(ix: &Index<'_>, func: &Func<'_>, table: Table, index: usize) -> Option<usize> {
+   let entry = ix
+      .image
+      .read(table.start + usize::from(table.size) * index, table.size.into())?;
+   let offset = match *entry {
+      [cases] => isize::from(cases) * 4,
+      [low, high] => isize::try_from(u16::from_le_bytes([low, high])).ok()? * 4,
+      _ => isize::try_from(i32::from_le_bytes(entry.try_into().ok()?)).ok()?,
+   };
+   let target = table.base.checked_add_signed(offset)?;
    (func.start..func.end).contains(&target).then_some(target)
 }
 
@@ -200,27 +229,11 @@ fn target(ix: &Index<'_>, func: &Func<'_>, table: usize, index: usize) -> Option
 fn case(ix: &Index<'_>, steps: &[Step], start: usize) -> Option<Case> {
    let at = steps.iter().position(|step| step.at == start)?;
    let steps = &steps[at..steps.len().min(at + CASE)];
-   let (event, position, pointer) = steps.iter().enumerate().find_map(|(i, step)| {
-      let Float::Load(load) = float(ix, step)? else {
-         return None;
-      };
-      // Linux 2.0.100825 reloads the window from the stack between the two moves.
-      let next = steps.get(i + 1)?;
-      let (store, window) = match next.op {
-         Op::Load {
-            reg, base, size: 8, ..
-         } if base == ix.isa.sp() => (steps.get(i + 2)?, Some(reg)),
-         _ => (next, None),
-      };
-      let Float::Spill { reg, base, offset } = float(ix, store)? else {
-         return None;
-      };
-      let whole = load.size == 8
-         && load.regs == [reg]
-         && base != load.base
-         && window.is_none_or(|reg| reg == base);
-      whole.then_some((load.base, load.offset, offset))
-   })?;
+   let (event, position, pointer) = if ix.isa == Isa::Aarch64 {
+      halves(steps)
+   } else {
+      whole(ix, steps)
+   }?;
    let reads = steps
       .iter()
       .take_while(|step| !matches!(step.op, Op::Jump(_) | Op::Branch(_)))
@@ -240,6 +253,75 @@ fn case(ix: &Index<'_>, steps: &[Step], start: usize) -> Option<Case> {
       modifiers,
       pointer: usize::try_from(pointer).ok()?,
       reads,
+   })
+}
+
+/// The event, where in it a case reads the position, and where in the window
+/// it stores that, each float on its own as arm64 does.
+fn halves(steps: &[Step]) -> Option<(Reg, isize, isize)> {
+   let block = steps
+      .iter()
+      .take_while(|step| !matches!(step.op, Op::Jump(_) | Op::Branch(_)));
+   let mut read: Option<([Reg; 2], Reg, isize)> = None;
+   for step in block.clone() {
+      match (step.op, read) {
+         (
+            Op::VecLoadPair {
+               regs,
+               base,
+               offset,
+               size: 4,
+            },
+            None,
+         ) => read = Some((regs, base, offset)),
+         (
+            Op::VecStore {
+               value,
+               base,
+               offset,
+               size: 4,
+            },
+            Some(([x, y], event, position)),
+         ) if value == x && base != event => {
+            let other = block.clone().any(|step| {
+               step.op
+                  == Op::VecStore {
+                     value: y,
+                     base,
+                     offset: offset + 4,
+                     size: 4,
+                  }
+            });
+            return other.then_some((event, position, offset));
+         },
+         _ => {},
+      }
+   }
+   None
+}
+
+/// What [`halves`] does, where one move copies both floats.
+fn whole(ix: &Index<'_>, steps: &[Step]) -> Option<(Reg, isize, isize)> {
+   steps.iter().enumerate().find_map(|(i, step)| {
+      let Float::Load(load) = float(ix, step)? else {
+         return None;
+      };
+      // Linux 2.0.100825 reloads the window from the stack between the two moves.
+      let next = steps.get(i + 1)?;
+      let (store, window) = match next.op {
+         Op::Load {
+            reg, base, size: 8, ..
+         } if base == ix.isa.sp() => (steps.get(i + 2)?, Some(reg)),
+         _ => (next, None),
+      };
+      let Float::Spill { reg, base, offset } = float(ix, store)? else {
+         return None;
+      };
+      let whole = load.size == 8
+         && load.regs == [reg]
+         && base != load.base
+         && window.is_none_or(|reg| reg == base);
+      whole.then_some((load.base, load.offset, offset))
    })
 }
 

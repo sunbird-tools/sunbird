@@ -3,6 +3,7 @@ use crate::{
    MenuTarget,
    MountSlot,
    PageControl,
+   RoleColorPlace,
    Tweak,
    UiRefusal,
    codecs::Preferences,
@@ -143,22 +144,24 @@ impl Tweak {
 
    pub fn check_desktop(self, (os, arch): (&str, &str)) -> Result<(), UiRefusal> {
       match self {
-         Self::WheelLineHeight if os != "linux" || arch != "x86_64" => {
+         Self::WheelLineHeight | Self::NativeTitlebar if os != "linux" => {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::NativeTitlebar if os != "linux" => Err(UiRefusal::NotOnThisPlatform),
-         Self::RoleColors(_)
-            if !matches!(
-               (os, arch),
-               ("windows" | "linux", "x86_64") | ("macos", "aarch64")
-            ) =>
+         Self::RoleColors(place)
+            if !match (os, arch) {
+               ("windows" | "linux", "x86_64") | ("macos", "aarch64") => true,
+               ("linux", "aarch64") => place != RoleColorPlace::MemberList,
+               _ => false,
+            } =>
          {
             Err(UiRefusal::NotOnThisPlatform)
          },
-         Self::VoiceMessageSpectrum
-         | Self::VoiceMessageWave
-         | Self::YoutubeEmbedAds
-         | Self::YoutubeEmbedUnblock
+         Self::VoiceMessageSpectrum | Self::VoiceMessageWave
+            if !matches!((os, arch), ("windows", "x86_64") | ("linux", _)) =>
+         {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
+         Self::YoutubeEmbedAds | Self::YoutubeEmbedUnblock
             if arch != "x86_64" || !matches!(os, "windows" | "linux") =>
          {
             Err(UiRefusal::NotOnThisPlatform)
@@ -173,7 +176,9 @@ impl Tweak {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoAnimationMessageFade if arch != "x86_64" => Err(UiRefusal::NotOnThisPlatform),
-         Self::MiddleClickAutoscroll | Self::CtrlEnterSend if arch != "x86_64" && os != "macos" => {
+         Self::MiddleClickAutoscroll | Self::CtrlEnterSend
+            if (os, arch) == ("windows", "aarch64") =>
+         {
             Err(UiRefusal::NotOnThisPlatform)
          },
          Self::NoHaptics => Err(UiRefusal::NotOnThisPlatform),
@@ -210,8 +215,12 @@ mod tests {
          let tweak = name.parse::<Tweak>().unwrap();
          for os in ["linux", "windows"] {
             assert!(tweak.check_desktop((os, "x86_64")).is_ok());
-            assert!(tweak.check_desktop((os, "aarch64")).is_err());
          }
+         assert!(tweak.check_desktop(("windows", "aarch64")).is_err());
+         assert_eq!(
+            tweak.check_desktop(("linux", "aarch64")).is_ok(),
+            name != "role-color-member-list"
+         );
          assert!(tweak.check_desktop(("macos", "aarch64")).is_ok());
          assert!(tweak.check_desktop(("macos", "x86_64")).is_err());
          assert!(MobileTweak::try_from(tweak).is_err());

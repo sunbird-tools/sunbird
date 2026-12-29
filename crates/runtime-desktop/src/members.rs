@@ -34,11 +34,11 @@ use phoenix_sigs::locate::{
    },
 };
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
 use phoenix_hook::arm64 as member_hook;
 #[cfg(x86_desktop)]
 use phoenix_hook::x86 as member_hook;
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 use crate::redraw::{self, Target};
 use crate::{
    accessories::{
@@ -83,14 +83,14 @@ impl Place {
    pub fn redraw(self) {
       match self {
          Self::Members => {
-            #[cfg(any(x86_desktop, target_os = "macos"))]
+            #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
             if redraw::has_target(Target::Members) {
                redraw::invalidate_or_fallback(&[Target::Members, Target::Dms, Target::Profiles]);
             } else {
                let _ = redraw::invalidate(&[Target::Dms, Target::Profiles]);
                crate::accessories::invalidate_discord_windows();
             }
-            #[cfg(not(any(x86_desktop, target_os = "macos")))]
+            #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
             crate::accessories::invalidate_discord_windows();
          },
          Self::Headers => crate::accessories::redraw(),
@@ -423,7 +423,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // Without it, decorations show their text instead of icons.
    gpui::locate_svg(ix);
    let dm = crate::located::DM_ROW.get(ix);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    if redraw::available()
       && let Ok(row) = &member
       && let Some(window) = row.window
@@ -488,7 +488,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
 }
 
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 fn install_member_capture(image: &Image<'static>, func: usize, window: usize) {
    static HOOK: OnceLock<phoenix_hook::Observed> = OnceLock::new();
    // SAFETY: the locator identifies the outer member renderer's entry and the
@@ -501,7 +501,7 @@ fn install_member_capture(image: &Image<'static>, func: usize, window: usize) {
    }
 }
 
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 extern "C" fn capture_member(slot: usize, regs: &member_hook::Regs) {
    // SAFETY: the locator verified this incoming argument slot.
    #[cfg(x86_desktop)]

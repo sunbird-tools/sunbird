@@ -6,7 +6,10 @@
 //! passing what a producer only the builders call returned. Decorations are
 //! drawn as Discord's node SVG leaves.
 
-use phoenix_hook::arm64::Insn;
+use phoenix_hook::{
+   arm64::Insn,
+   image::Format,
+};
 
 use crate::{
    Found,
@@ -29,6 +32,7 @@ use crate::{
       clears,
       regs_of,
       rows,
+      selectable::holders,
       settings,
    },
    one,
@@ -1457,41 +1461,58 @@ fn inlined_scale<'st>(ix: &Index<'_>, after: &'st [Step]) -> Option<(Scale, f32,
 pub fn node_style(ix: &Index<'_>, text: &NodeText, text_color: usize) -> Found<usize> {
    let ret = ix.isa.ret();
    let offset = isize::try_from(text_color).map_err(|err| err.to_string())?;
-   let some = |value| {
-      Op::Store {
-         value,
-         base: ret,
-         offset,
-         size: 4,
-      }
-   };
    let mut getters = Vec::new();
    for setter in ix.func(text.color)?.calls() {
       let Ok(setter) = ix.func(setter) else {
          continue;
       };
-      let steps = setter.steps();
       if ix.isa == Isa::Aarch64 {
-         // macOS may call an outlined prologue first. Check every call
-         // whose result receives the tag through a temporary register.
-         getters.extend(steps.array_windows().filter_map(|[call, tag, store]| {
+         // Linux shares parts of the setter in outlined stubs.
+         let steps = if ix.image.format == Format::Elf {
+            setter.flat_steps()
+         } else {
+            setter.steps()
+         };
+         // Check every call whose result, in whichever register it is by
+         // then, receives the tag through a temporary one.
+         for (at, call) in steps.iter().enumerate() {
             let Op::Call(getter) = call.op else {
-               return None;
+               continue;
             };
-            let Op::Imm { reg, value: 1 } = tag.op else {
-               return None;
-            };
-            (reg != ret && store.op == some(Value::Reg(reg))).then_some(getter)
-         }));
+            let after = &steps[at + 1..];
+            let after = &after[..after.iter().position(flow::calls).unwrap_or(after.len())];
+            let mut one = None;
+            for (step, held) in after.iter().zip(holders(ix.isa, after, ret)) {
+               match step.op {
+                  Op::Imm { reg, value: 1 } => one = Some(reg),
+                  Op::Store {
+                     value: Value::Reg(tag),
+                     base,
+                     offset: to,
+                     size: 4,
+                  } if one == Some(tag) && to == offset && held & 1 << base != 0 => {
+                     getters.push(getter);
+                  },
+                  _ => one = one.filter(|&reg| step.writes & 1 << reg == 0),
+               }
+            }
+         }
       } else {
          // Skip padding after a call, but never a write to the return register.
-         let steps = steps
-            .iter()
+         let steps = setter
+            .steps()
+            .into_iter()
             .filter(|step| step.op != Op::Other || step.writes & (1 << ret) != 0);
+         let some = Op::Store {
+            value: Value::Imm(1),
+            base: ret,
+            offset,
+            size: 4,
+         };
          let mut previous = Op::Other;
          for step in steps {
             if let Op::Call(getter) = previous
-               && step.op == some(Value::Imm(1))
+               && step.op == some
             {
                getters.push(getter);
             }

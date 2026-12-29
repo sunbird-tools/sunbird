@@ -273,9 +273,9 @@ pub fn supports(target: MenuTarget) -> bool {
       MenuTarget::Guild => TARGET_ORIG[2].get().is_some(),
       MenuTarget::Folder => TARGET_ORIG[4].get().is_some(),
       MenuTarget::Status => STATUS_ORIG.get().is_some(),
-      #[cfg(x86_desktop)]
+      #[cfg(any(x86_desktop, linux_arm64))]
       MenuTarget::MessageToolbar => crate::message_toolbar::ready(),
-      #[cfg(not(x86_desktop))]
+      #[cfg(not(any(x86_desktop, linux_arm64)))]
       MenuTarget::MessageToolbar => false,
    }
 }
@@ -759,7 +759,7 @@ pub fn press(token: u64) {
 }
 
 /// A plugin's button in the toolbar over a message.
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 pub struct ToolbarButton {
    pub action:    u64,
    pub label:     String,
@@ -769,7 +769,7 @@ pub struct ToolbarButton {
    pub secondary: Option<u64>,
 }
 
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 fn toolbar_target(message: u64) -> Target {
    Target::Message {
       id:      message,
@@ -779,7 +779,7 @@ fn toolbar_target(message: u64) -> Target {
 
 /// Both clicks belong to the same rendered message, even when another
 /// toolbar is built before the user presses the button.
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 fn secondary_click(parent: u64, target: Target, actions: &[ActionMeta]) -> Option<PendingClick> {
    let item = actions.iter().find(|item| {
       item.kind == MenuTarget::MessageToolbar
@@ -790,7 +790,7 @@ fn secondary_click(parent: u64, target: Target, actions: &[ActionMeta]) -> Optio
 }
 
 /// The buttons plugins show in the toolbar over `message`.
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 pub fn toolbar_buttons(message: u64) -> Vec<ToolbarButton> {
    if active(MenuTarget::MessageToolbar) == 0 {
       return Vec::new();
@@ -1009,7 +1009,7 @@ fn install_search_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    // arguments, which `menu::search_result_menu` checked, and the detour
    // forwards all eight.
    if let Some(orig) = unsafe {
-      crate::hook::<BuildMenuFn>(
+      crate::hook_sret::<BuildMenuFn>(
          image,
          menu.build,
          search_menu_detour as *const () as usize,
@@ -1472,9 +1472,9 @@ const STATUS_MENU_ID: &[u8] = b"account-status";
 /// Hooks the dropdown the account panel opens to set a status, so plugin
 /// rows show under Invisible. Its items reach it in an `Rc` only it holds.
 fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   // The builder is located on the Windows and Linux x86-64 builds alone, which
-   // is where `sigscan check` runs its locator.
-   if !crate::X86_CODE || cfg!(target_os = "macos") {
+   // `sigscan check` runs the locator on Linux, arm64 included, and on
+   // Windows x86-64 alone.
+   if cfg!(not(any(target_os = "linux", all(windows, x86_desktop)))) {
       log::info!("desktop context menu: no rows in the status menu on this platform");
       return;
    }
@@ -1491,7 +1491,7 @@ fn install_status_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    let detour = status_menu_detour as *const () as usize;
    // SAFETY: runs before Discord's threads, `build` is the located builder, and
    // the detour has its ABI.
-   let hooked = unsafe { crate::hook::<StatusMenuFn>(image, build, detour, "status menu") };
+   let hooked = unsafe { crate::hook_sret::<StatusMenuFn>(image, build, detour, "status menu") };
    if let Some(original) = hooked {
       let _ = STATUS_ORIG.set(original);
       log::info!("desktop context menu: hooked the status menu @ {build:#x}");
@@ -2610,7 +2610,7 @@ mod arm64 {
             orig_build:        None,
             msg_ptr_offset:    0,
             msg_id_offset:     menu.message_id_offset,
-            channel_id_offset: menu.channel_id_offset,
+            channel_id_offset: menu.message_channel_offset,
             props_new:         std::mem::transmute::<usize, super::PropsNewFn>(props_new),
             with_id:           std::mem::transmute::<usize, super::WithIdFn>(with_id),
             with_icon:         std::mem::transmute::<usize, super::WithIconFn>(with_icon),
@@ -2633,8 +2633,8 @@ mod arm64 {
       log::info!("desktop context menu: hooked MessageContextMenu {menu:x?}");
       super::install_target_menus(image, ix);
       super::install_status_menu(image, ix);
-      #[cfg(x86_desktop)]
-      super::install_dropdown(image, ix);
+      #[cfg(target_os = "linux")]
+      super::install_search_menu(image, ix);
    }
 
    unsafe extern "C" fn detour(

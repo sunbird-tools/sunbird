@@ -235,9 +235,9 @@ pub use desktop_hooks::{
 
 fn invalidate_dms() {
    DIRTY.store(true, Ordering::Release);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Dms]);
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    crate::modal::force_redraw();
 }
 

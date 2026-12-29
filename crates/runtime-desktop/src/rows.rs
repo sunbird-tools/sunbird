@@ -25,7 +25,7 @@ static LIVE: LazyLock<RwLock<BoundedCache<Seen>>> =
 
 // TapTap needs the author even when no plugin decorates messages.
 fn needs_message() -> bool {
-   #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
+   #[cfg(any(x86_desktop, linux_arm64, all(target_os = "macos", target_arch = "aarch64")))]
    if crate::role_colors::reads_rows() {
       return true;
    }
@@ -79,7 +79,7 @@ pub fn note(id: u64, at: usize, json: Option<Arc<str>>) {
 }
 
 /// The channel of message `id`, whose row renders or did.
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 pub fn channel(id: u64) -> Option<u64> {
    #[derive(serde::Deserialize)]
    struct Placed {

@@ -13,6 +13,8 @@ use iced_x86::{
    Register,
 };
 
+use phoenix_hook::arm64::Insn;
+
 use crate::{
    Found,
    index::{
@@ -28,6 +30,7 @@ use crate::{
          self,
          Val,
       },
+      op::Cond,
    },
    locate::{
       arg_offset,
@@ -101,17 +104,20 @@ fn copies_returned(ix: &Index<'_>, steps: &[Step], at: usize) -> bool {
          .any(|step| step.op == Op::Move { dst: ret, src: slot })
 }
 
-/// The x64 builder takes twelve words, or fourteen on Windows 2.0.101989.
-/// The original return slot must still receive the final state copy.
+/// The builder takes twelve words with its return slot, or fourteen on Windows
+/// 2.0.101989.
+///
+/// arm64 passes the slot in `x8` and three words on the stack. The original
+/// return slot must still receive the final state copy.
 pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
    let func = builder(ix)?;
    let build = func.start;
    let args = match (ix.isa, crate::locate::stack_arity(ix, &func)) {
-      (Isa::X86_64 { .. }, Some(12)) => 12,
+      (Isa::X86_64 { .. }, Some(12)) | (Isa::Aarch64, Some(11)) => 12,
       (Isa::X86_64 { win64: true }, Some(14)) => 14,
       (_, count) => return Err(format!("unsupported autocomplete builder arity {count:?}")),
    };
-   let first = ix.isa.arg(0).ok_or("no return slot")?;
+   let first = ix.isa.slot().ok_or("no return slot")?;
    let steps = seeded_steps(ix, func.flat_steps(), &[(first, 0)]);
    let regs = regs_of(ix, &steps);
    let saved_out = steps
@@ -153,16 +159,9 @@ pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
       steps
          .iter()
          .zip(&regs)
-         .filter_map(|(step, regs)| {
-            let Op::CmpMem {
-               base,
-               offset,
-               size: 4,
-               value,
-            } = step.op
-            else {
-               return None;
-            };
+         .enumerate()
+         .filter_map(|(at, (step, regs))| {
+            let (base, offset, value) = compared_field(step, steps.get(at + 1)?)?;
             (regs[usize::from(base)] == Val::Stack(src.checked_sub(offset)?)).then_some(value)
          })
          .collect(),
@@ -198,6 +197,28 @@ pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
    })
 }
 
+/// The field `step` compares with a constant, as its base, offset and that
+/// constant. arm64 loads it and compares the register in `next`.
+const fn compared_field(step: &Step, next: &Step) -> Option<(Reg, isize, u64)> {
+   match (step.op, next.op) {
+      (
+         Op::CmpMem {
+            base,
+            offset,
+            size: 4,
+            value,
+         },
+         _,
+      ) => Some((base, offset, value)),
+      (Op::Load { reg, base, offset, .. }, Op::Cmp { reg: tested, value })
+         if tested == reg && matches!(next.native, Native::Arm64(_)) =>
+      {
+         Some((base, offset, value))
+      },
+      _ => None,
+   }
+}
+
 fn builder<'a>(ix: &'a Index<'a>) -> Found<Func<'a>> {
    let candidates = ix
       .source("autocomplete_query.rs")
@@ -227,6 +248,9 @@ fn builder<'a>(ix: &'a Index<'a>) -> Found<Func<'a>> {
 /// the callee works both when the new items slice is in registers and when
 /// Win64 puts it on the stack.
 fn selection(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize, usize, usize)> {
+   if ix.isa == Isa::Aarch64 {
+      return arm64_selection(ix, func);
+   }
    let (prev, trigger) = (ix.isa.arg(0)?, ix.isa.arg(1)?);
    let steps = seeded_steps(ix, func.head(48), &[(prev, 0)]);
    let regs = regs_of(ix, &steps);
@@ -298,6 +322,60 @@ fn selection(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize, usize, us
       }
    }
    None
+}
+
+/// [`selection`] on arm64, which compares the trigger it loaded, passes the
+/// query to a call and multiplies the length it loaded:
+///
+/// ```text
+/// ldr w8, [prev, trigger]; cmp w8, w1; b.ne; add x0, prev, query; bl eq
+/// ldr x9, [prev, items + 16]; mov w8, stride; mul x10, x9, x8; ldr x8, [prev, items + 8]
+/// ```
+fn arm64_selection(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize, usize, usize)> {
+   const HEAD: usize = 48;
+   let (prev, trigger) = (ix.isa.arg(0)?, ix.isa.arg(1)?);
+   let mut steps = func.flat_steps();
+   steps.truncate(HEAD);
+   let steps = seeded_steps(ix, steps, &[(prev, 0)]);
+   let regs = regs_of(ix, &steps);
+   let field = |value: Val| usize::try_from(arg_offset(value)?).ok();
+   let loaded = |at: usize, reg: Reg| match regs[at][usize::from(reg)] {
+      Val::Spilled { slot, bias: 0 } => field(Val::Stack(slot)),
+      _ => None,
+   };
+   let compared = steps.iter().position(|step| {
+      matches!(step.native, Native::Arm64(Insn::CmpReg { rm, wide: false, .. }) if rm == trigger)
+   })?;
+   let Native::Arm64(Insn::CmpReg { rn, .. }) = steps[compared].native else {
+      return None;
+   };
+   let trigger = loaded(compared, rn)?;
+   let equal = compared + steps[compared..].iter().position(flow::calls)?;
+   let query = field(regs[equal][usize::from(prev)])?;
+   let (len, stride) = (equal + 1..steps.len()).find_map(|at| {
+      let Native::Arm64(Insn::Other(word)) = steps[at].native else {
+         return None;
+      };
+      // `mul xd, xn, xm`.
+      if word & 0xFFE0_FC00 != 0x9B00_7C00 {
+         return None;
+      }
+      let (n, m) = (Reg::try_from(word >> 5 & 31).ok()?, Reg::try_from(word >> 16 & 31).ok()?);
+      let Val::Imm(stride) = regs[at][usize::from(m)] else {
+         return None;
+      };
+      Some((loaded(at, n)?, usize::try_from(stride).ok()?))
+   })?;
+   let ptr = len.checked_sub(8)?;
+   steps
+      .iter()
+      .zip(&regs)
+      .any(|(step, regs)| {
+         matches!(step.op, Op::Load { base, offset, size: 8, .. }
+            if arg_offset(regs[usize::from(base)]).and_then(|at| at.checked_add(offset))
+               == isize::try_from(ptr).ok())
+      })
+      .then_some((trigger, query, ptr.checked_sub(8)?, stride))
 }
 
 /// The label, insert and absent fields of the item drop whose insert String
@@ -483,8 +561,18 @@ fn niche_at(ix: &Index<'_>, func: usize) -> Option<usize> {
    let field = ix.isa.arg(0)?;
    let steps = seeded_steps(ix, ix.func(func).ok()?.head(HEAD), &[(field, 0)]);
    let regs = regs_of(ix, &steps);
-   steps.iter().zip(&regs).find_map(|(step, regs)| {
+   steps.iter().zip(&regs).enumerate().find_map(|(at, (step, regs))| {
       match step.op {
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } if matches!(steps.get(at + 1)?.op, Op::Cmp { reg: tested, value: u64::MAX }
+            if tested == reg) =>
+         {
+            usize::try_from(arg_offset(regs[usize::from(base)])?.checked_add(offset)?).ok()
+         },
          Op::CmpMem {
             base,
             offset,
@@ -504,14 +592,24 @@ fn rewrites_mention(ix: &Index<'_>, steps: &[crate::index::Step], insert: usize)
       return false;
    };
    (0..steps.len()).any(|je| {
-      let Some(target) = tag_arm(ix, steps, je) else {
+      let arm = if ix.isa == Isa::Aarch64 {
+         arm64_tag_arm(steps, je).map(|(target, item)| (target, Some(item)))
+      } else {
+         tag_arm(ix, steps, je).map(|target| (target, None))
+      };
+      let Some((target, item)) = arm else {
          return false;
       };
-      let Ok(start) = steps.binary_search_by_key(&target, |step| step.at) else {
+      // An arm64 outlined stub's steps keep the stub's addresses.
+      let Some(start) = steps.iter().position(|step| step.at == target) else {
          return false;
       };
       steps[start..].iter().take(36).enumerate().any(|(n, step)| {
-         let Some(reg) = insert_address(ix, step, insert) else {
+         let address = item.map_or_else(
+            || insert_address(ix, step, insert),
+            |item| arm64_insert_address(&steps[start..=start + n], item, insert),
+         );
+         let Some(reg) = address else {
             return false;
          };
          let mut arg = reg == first;
@@ -589,6 +687,73 @@ fn tag_arm(ix: &Index<'_>, steps: &[crate::index::Step], je: usize) -> Option<us
          })
       })
       .then_some(target)
+}
+
+/// [`tag_arm`] on arm64, with the base and index the tag was loaded from:
+///
+/// ```text
+/// ldr x8, [items, index]; cmp x8, #0; cset w9, ne; subs x8, x8, x9; b.eq arm
+/// ```
+fn arm64_tag_arm(steps: &[Step], je: usize) -> Option<(usize, (Reg, Reg))> {
+   let [load, cmp, set, sub, branch] = steps.get(je.checked_sub(4)?..=je)? else {
+      return None;
+   };
+   let (Op::Branch(target), Native::Arm64(Insn::BCond { cond: 0, .. })) =
+      (branch.op, branch.native)
+   else {
+      return None;
+   };
+   let Op::LoadIndexed {
+      reg: tag,
+      base,
+      index,
+      offset: 0,
+      size: 8,
+      ..
+   } = load.op
+   else {
+      return None;
+   };
+   let Op::Select {
+      dst: flag,
+      cond: Cond::Eq,
+      if_true: 31,
+      if_false: 31,
+      increment: true,
+      ..
+   } = set.op
+   else {
+      return None;
+   };
+   let (tag_bits, flag_bits) = (u32::from(tag), u32::from(flag));
+   // `subs tag, tag, flag`.
+   let subs = 0xEB00_0000 | flag_bits << 16 | tag_bits << 5 | tag_bits;
+   (matches!(cmp.op, Op::Cmp { reg, value: 0 } if reg == tag)
+      && matches!(sub.native, Native::Arm64(Insn::Other(word)) if word == subs))
+   .then_some((target, (base, index)))
+}
+
+/// The register the last of `steps` points at the insert String of the item
+/// at `items` plus `index`: `add reg, item, insert` after `add item, items,
+/// index`.
+fn arm64_insert_address(
+   steps: &[Step],
+   (items, index): (Reg, Reg),
+   insert: usize,
+) -> Option<Reg> {
+   let (last, before) = steps.split_last()?;
+   let Op::Offset { reg, base, offset } = last.op else {
+      return None;
+   };
+   let set = before
+      .iter()
+      .rev()
+      .find(|step| step.writes & 1 << base != 0)?;
+   let add =
+      0x8B00_0000 | u32::from(index) << 16 | u32::from(items) << 5 | u32::from(base);
+   (usize::try_from(offset) == Ok(insert)
+      && matches!(set.native, Native::Arm64(Insn::Other(word)) if word == add))
+   .then_some(reg)
 }
 
 /// The register `step` points at an item's insert String: `add reg, insert`

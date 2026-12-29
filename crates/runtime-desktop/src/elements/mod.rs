@@ -87,9 +87,9 @@ macro_rules! hook {
 
 pub mod gradient;
 mod layout;
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub mod lens;
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 mod gray;
 mod paint;
 mod path;
@@ -164,7 +164,7 @@ use phoenix_themes::{
    },
 };
 
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub use self::paint::voice_message;
 use crate::{
    gpui_font::Handed,
@@ -352,22 +352,22 @@ fn debugging() -> bool {
    RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire)
 }
 
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 fn lensing() -> bool {
    lens::wanted() && supported()
 }
 
-#[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+#[cfg(not(any(target_os = "linux", all(windows, x86_desktop))))]
 const fn lensing() -> bool {
    false
 }
 
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 fn voicing() -> bool {
    voice_message::wanted() && supported()
 }
 
-#[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+#[cfg(not(any(target_os = "linux", all(windows, x86_desktop))))]
 const fn voicing() -> bool {
    false
 }
@@ -385,24 +385,24 @@ pub fn supported() -> bool {
 
 /// Whether this build's pictures can be gray.
 #[cfg_attr(
-   not(x86_desktop),
-   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+   not(any(x86_desktop, linux_arm64)),
+   expect(clippy::missing_const_for_fn, reason = "builds with gray pictures read what they hooked")
 )]
 pub fn grays() -> bool {
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, linux_arm64))]
    return supported() && gray::supported();
-   #[cfg(not(x86_desktop))]
+   #[cfg(not(any(x86_desktop, linux_arm64)))]
    false
 }
 
 #[cfg_attr(
-   not(x86_desktop),
-   expect(clippy::missing_const_for_fn, reason = "x86 reads what it hooked")
+   not(any(x86_desktop, linux_arm64)),
+   expect(clippy::missing_const_for_fn, reason = "builds with gray pictures read what they hooked")
 )]
 fn graying() -> bool {
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, linux_arm64))]
    return grays() && gray::wanted();
-   #[cfg(not(x86_desktop))]
+   #[cfg(not(any(x86_desktop, linux_arm64)))]
    false
 }
 
@@ -450,7 +450,7 @@ fn seen(path: &[&[u8]]) -> bool {
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if !elements_target(Isa::HOST, image.format) {
       *OFF.lock().unwrap_or_else(PoisonError::into_inner) =
-         Some("element rules need macOS on Apple silicon or x86-64 Linux or Windows".to_owned());
+         Some("element rules need Linux, macOS on Apple silicon or x86-64 Windows".to_owned());
       return;
    }
    let found = (|| {
@@ -471,9 +471,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    });
    match found {
       Ok(found) => {
-         #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+         #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
          gray::install(ix);
-         #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+         #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
          {
             lens::install(image, ix);
             voice_message::install(image, ix);

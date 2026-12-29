@@ -66,7 +66,7 @@ fn install_pick(image: &Image<'static>, found: VoiceName) {
    // SAFETY: runs before Discord's threads; the detour has the call's ABI,
    // whose arguments the locator checked.
    let orig = unsafe {
-      super::hook_sret_call::<PickColor>(
+      crate::hook_sret_site::<PickColor>(
          image,
          found.site,
          pick as *const () as usize,

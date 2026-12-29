@@ -8,7 +8,7 @@
 //! The window's ID stack is as valid while painting as during layout, so a
 //! selector is matched against the names on it.
 
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub mod voice_message;
 
 use std::cell::{
@@ -122,7 +122,7 @@ unsafe fn paint_with<const KIND: usize>(
    mut call: Call,
    pass: impl FnOnce(&Call) -> usize,
 ) -> usize {
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    {
       let mut done = false;
       // SAFETY: the caller's call, of `KIND`.
@@ -175,7 +175,7 @@ unsafe fn paint_with<const KIND: usize>(
 /// `x` are the arguments of the hooked paint function `kind`.
 unsafe fn repaint(kind: usize, x: &mut [usize; 8]) {
    let window = x[0];
-   #[cfg(x86_desktop)]
+   #[cfg(any(x86_desktop, linux_arm64))]
    if kind == IMAGE
       && super::gray::wanted()
       // SAFETY: the window being painted.

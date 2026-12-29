@@ -50,7 +50,7 @@ thread_local! {
    /// Whether this thread is inside the message box's own render.
    static IN_FIELD: Cell<bool> = const { Cell::new(false) };
    /// Whether the bar drew its suggestion list, which takes Enter.
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    pub(super) static LIST_DRAWN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -173,7 +173,7 @@ unsafe extern "C" fn field_detour(
       .expect("the detour only runs once ORIG_FIELD is set");
    let in_field = IN_FIELD.replace(true);
    let previous_field = FIELD_DRAWN.replace(false);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    let previous_list = LIST_DRAWN.replace(false);
    // SAFETY: the render's own pane and Context, before it runs.
    let drawing = super::room::DRAWING.replace(unsafe { make_room(a0, a4) });
@@ -186,7 +186,7 @@ unsafe extern "C" fn field_detour(
       // Window and Context stay live until this detour returns.
       unsafe { apply(a0, a1, a3, a4) };
    }
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    LIST_DRAWN.set(previous_list);
    out
 }
@@ -421,7 +421,7 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    }
    PANE.store(pane, Ordering::Relaxed);
    let pane = ptr::with_exposed_provenance::<u8>(pane);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::ctrl_enter::message_box_drawn(
       // SAFETY: the pane owns its editor `Entity`, which opens with its id.
       unsafe { pane.add(input.editor).cast::<u64>().read_unaligned() },
@@ -484,7 +484,7 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
          },
       }
    }
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    if focus {
       // SAFETY: the live Window this render draws into, on GPUI's thread, and
       // the pane's editor `Entity`, which opens with its id.
@@ -495,8 +495,8 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
          );
       }
    }
-   // Linux arm64 has no rich text focus to give.
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   // Windows arm64 has no rich text focus to give.
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    let _ = focus;
 }
 

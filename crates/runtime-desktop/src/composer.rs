@@ -852,7 +852,7 @@ pub mod buttons {
          // SAFETY: the native div returned by Div::id is exclusively ours here.
          unsafe { super::room::named(field, out) };
       }
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       if in_box && id == b"autocomplete-listbox" {
          super::input::LIST_DRAWN.set(true);
       }
@@ -1178,7 +1178,7 @@ pub mod buttons {
             let id = spot.button;
             // GPUI draws the picker over the toast a press may raise, so it
             // closes through Discord's own Ctrl+G, as `gif_menu` does.
-            #[cfg(any(x86_desktop, target_os = "macos"))]
+            #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
             if crate::gif_picker::holds(id) {
                crate::gpui_shortcuts::press_after_input(&[b"g"]);
             }
@@ -1227,9 +1227,9 @@ pub mod buttons {
       let previous_pane = PANE.replace(a0);
       #[cfg(any(x86_desktop, arm64_desktop))]
       let previous_field = super::input::FIELD_DRAWN.replace(false);
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       let previous_list = super::input::LIST_DRAWN.replace(false);
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       // SAFETY: these are the original arguments in the slots checked by view_notify.
       unsafe {
          observe_app([a0, a1, a2, a3, a4]);
@@ -1255,13 +1255,13 @@ pub mod buttons {
          // Window and Context stay live until this detour returns.
          unsafe { super::input::apply(a0, a1, a3, a4) };
       }
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       super::input::LIST_DRAWN.set(previous_list);
       let _ = panic::catch_unwind(AssertUnwindSafe(|| decorate(&raw mut out)));
       out
    }
 
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    unsafe fn observe_app(args: [usize; 5]) {
       let Some(&cx) = crate::redraw::composer_window()
          .and_then(|slot| args.get(slot + 1))

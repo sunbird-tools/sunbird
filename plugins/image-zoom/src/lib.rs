@@ -104,12 +104,12 @@ fn mount(options: &Options) -> Result<(), String> {
 struct ImageZoom;
 
 #[sunbird_sdk::plugin(
-   platform: ["windows-x86_64", "linux-x86_64"],
+   platform: ["windows-x86_64", "linux"],
    settings: Options,
    grants: [],
    description: "Hold the left mouse button over an image or GIF in the media viewer. Scroll to zoom, or hold Shift and scroll to resize the lens.",
-   version: "1.0.0",
-   min_sunbird: "2026.12.19.2012",
+   version: "1.0.1",
+   min_sunbird: "2026.12.28.2341",
    author: "Aria",
 )]
 impl Plugin for ImageZoom {

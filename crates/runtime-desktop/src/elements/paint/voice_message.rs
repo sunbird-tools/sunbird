@@ -107,7 +107,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          // SAFETY: runs before Discord's threads, and `sigs` found the
          // function, whose signature `ReadFn` spells.
          if let Some(original) =
-            unsafe { crate::hook::<ReadFn>(image, target, detour, "voice messages") }
+            unsafe { crate::hook_sret::<ReadFn>(image, target, detour, "voice messages") }
          {
             let _ = READ.set(original);
          }

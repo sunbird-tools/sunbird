@@ -4,8 +4,7 @@
 //! every scope draws as plain styled text.
 //!
 //! The text's `into_any_element` records its type name, and the handle, scope
-//! and region come from `mana-gpui/src/components/selectable.rs`. x86-64 only:
-//! the layouts are read off `movups` copies [`Op`] does not decode.
+//! and region come from `mana-gpui/src/components/selectable.rs`.
 
 use iced_x86::{
    Decoder,
@@ -16,6 +15,7 @@ use iced_x86::{
    OpKind,
    Register,
 };
+use phoenix_hook::arm64::Insn;
 
 use crate::{
    Found,
@@ -42,6 +42,8 @@ use crate::{
       },
    },
 };
+
+mod arm64;
 
 const TYPE_NAME: &[u8] = b"mana_gpui::components::selectable::SelectableText";
 
@@ -131,11 +133,8 @@ pub struct Selectable {
 }
 
 pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
-   if !matches!(ix.isa, Isa::X86_64 { .. }) {
-      return Err("selectable text reads x86-64 copies only".to_owned());
-   }
    let into_any = text_into_any(ix)?;
-   let size = read_extent(ix, &into_any, arg(ix, 1)?);
+   let size = read_extent(ix, &into_any, arg(ix, 0)?);
    let text = text_layout(ix, &into_any)?;
    if text.caller + 8 != size {
       return Err(format!(
@@ -144,7 +143,7 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
       ));
    }
    let handle_new = handle_new(ix)?;
-   let handle = if write_extent(ix, &handle_new, arg(ix, 0)?) == 24 {
+   let handle = if write_extent(ix, &handle_new, slot(ix)?) == 24 {
       Handle::Triple
    } else {
       Handle::Pair
@@ -157,7 +156,13 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
       .collect::<Vec<Func<'_>>>();
    let layouts = scope_news
       .iter()
-      .map(|scope_new| scope_layout(ix, scope_new, handle))
+      .map(|scope_new| {
+         if ix.isa == Isa::Aarch64 {
+            arm64::scope_layout(ix, scope_new, handle)
+         } else {
+            scope_layout(ix, scope_new, handle)
+         }
+      })
       .collect::<Found<Vec<ScopeLayout>>>()?;
    let Some((&scope, rest)) = layouts.split_first() else {
       return Err("selection scope constructor matched 0 times".to_owned());
@@ -170,10 +175,10 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
       .calls()
       .first()
       .ok_or("selection region makes no call")?;
-   if read_extent(ix, &ix.func(scope_into_any)?, arg(ix, 1)?) != scope.size {
+   if read_extent(ix, &ix.func(scope_into_any)?, arg(ix, 0)?) != scope.size {
       return Err("the region's first call does not take the scope".to_owned());
    }
-   let region_size = write_extent(ix, &region_new, arg(ix, 0)?).next_multiple_of(8);
+   let region_size = write_extent(ix, &region_new, slot(ix)?).next_multiple_of(8);
    let region_into_any = region_into_any(ix, &region_new, region_size)?;
    let location = ix
       .locations()
@@ -185,8 +190,8 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
       .ok_or("no Location in selectable.rs")?
       .file
       .slot;
-   Abi::plain(&[Ptr, Ptr, Scalar]).check(ix, "SelectableText::into_any", into_any.start)?;
-   Abi::plain(&[Ptr, Ptr, Ptr]).check(ix, "SelectableRegion::new", region_new.start)?;
+   Abi::sret(&[Ptr, Scalar]).check(ix, "SelectableText::into_any", into_any.start)?;
+   Abi::sret(&[Ptr, Ptr]).check(ix, "SelectableRegion::new", region_new.start)?;
    Ok(Selectable {
       text_into_any: into_any.start,
       text,
@@ -207,35 +212,51 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
 ///
 /// Discord binds Ctrl+C to it only in its message views' key context, through
 /// `on_action` listeners small enough to tell apart from the one other
-/// function here that ends `cmp _, -1; setne`.
+/// function here that ends `cmp _, -1; setne`. On arm64 a third, small callers
+/// and all, takes no arguments.
 pub fn copy_selection(ix: &Index<'_>) -> Found<usize> {
-   if !matches!(ix.isa, Isa::X86_64 { .. }) {
-      return Err("selection copy reads x86-64 code only".to_owned());
-   }
+   let app = ix.isa.arg(1);
    ix.source(SOURCE)
       .filter(|func| {
          func.steps().windows(2).any(|pair| {
             matches!(pair[0].op, Op::Cmp { value: u64::MAX, .. })
-               && matches!(pair[1].native, Native::X86(Mnemonic::Setne))
+               && matches!(
+                  pair[1].native,
+                  Native::X86(Mnemonic::Setne)
+                     | Native::Arm64(Insn::Cset {
+                        cond: arm64::NOT_EQUAL,
+                        ..
+                     })
+               )
          }) && func
             .callers()
             .iter()
             .any(|listener| listener.end - listener.start < LISTENER)
+            && app.is_some_and(|app| {
+               super::image::reads_before_writing(ix.isa, None, &func.steps(), app)
+            })
       })
       .one("selection copy")
       .map(|copy| copy.start)
 }
 
+/// The register argument `index` past the return slot arrives in.
 fn arg(ix: &Index<'_>, index: usize) -> Found<Reg> {
    ix.isa
-      .arg(index)
+      .slot_arg(index)
       .ok_or_else(|| format!("no argument register {index}"))
+}
+
+fn slot(ix: &Index<'_>) -> Found<Reg> {
+   ix.isa
+      .slot()
+      .ok_or_else(|| "no return slot register".to_owned())
 }
 
 /// The one loader of the type name whose callers pass it a `Location`, as
 /// `#[track_caller]` makes them.
 fn text_into_any<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
-   let caller = arg(ix, 2)?;
+   let caller = arg(ix, 1)?;
    ix.literal(TYPE_NAME)
       .filter(|func| {
          func
@@ -249,7 +270,7 @@ fn text_into_any<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
 /// The `Location`s `parent` passes in `reg` to its calls of `callee`.
 fn located_calls(ix: &Index<'_>, parent: &Func<'_>, reg: Reg, callee: usize) -> Vec<usize> {
    let mut found = Vec::new();
-   flow::walk(ix.isa, &parent.steps(), |_, step, regs| {
+   flow::walk(ix.isa, &parent.flat_steps(), |_, step, regs| {
       if matches!(step.op, Op::Call(target) | Op::Jump(target) if target == callee)
          && let Val::Addr(at) = regs[usize::from(reg)]
          && ix.location_at(at).is_some()
@@ -288,6 +309,9 @@ pub(super) struct Access {
    reason = "register numbers and displacements are bounded by the encoding"
 )]
 pub(super) fn accesses(ix: &Index<'_>, step: &Step) -> Vec<Access> {
+   if ix.isa == Isa::Aarch64 {
+      return arm64::access(step.op).into_iter().collect();
+   }
    let Some(code) = ix.image.read(step.at, usize::from(step.len)) else {
       return Vec::new();
    };
@@ -317,7 +341,7 @@ pub(super) fn accesses(ix: &Index<'_>, step: &Step) -> Vec<Access> {
 
 /// Where the fields `func` reads or writes through `entry` end.
 fn extent(ix: &Index<'_>, func: &Func<'_>, entry: Reg, write: bool) -> usize {
-   let steps = func.steps();
+   let steps = func.flat_steps();
    let masks = holders(ix.isa, &steps, entry);
    // macOS copies with `rep movs`, `rcx` elements from `[rsi]` to `[rdi]`.
    let mut copies = vec![None; steps.len()];
@@ -416,9 +440,10 @@ fn text_layout(ix: &Index<'_>, into_any: &Func<'_>) -> Found<TextLayout> {
    })
 }
 
+#[expect(clippy::too_many_lines, reason = "one pass per way of storing a field")]
 fn new_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<TextLayout> {
-   let (out, caller) = (ix.isa.arg(0)?, ix.isa.arg(2)?);
-   let steps = func.steps();
+   let (out, caller) = (ix.isa.slot()?, ix.isa.slot_arg(1)?);
+   let steps = func.flat_steps();
    let outs = holders(ix.isa, &steps, out);
    let callers = holders(ix.isa, &steps, caller);
    let mut stored = Vec::new();
@@ -431,6 +456,23 @@ fn new_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<TextLayout> {
    flow::walk(ix.isa, &steps, |_, _, held| regs.push(*held));
    for (((step, outs), callers), held) in steps.iter().zip(outs).zip(callers).zip(&regs) {
       let into_out = |base: Reg| outs & 1 << base != 0;
+      if let Op::StorePair {
+         values,
+         base,
+         offset,
+         size: 8,
+      } = step.op
+         && into_out(base)
+      {
+         for (value, at) in values.into_iter().zip([offset, offset + 8]) {
+            match held[usize::from(value)] {
+               _ if callers & 1 << value != 0 => stored.push(at),
+               _ if ix.isa.is_zero(Value::Reg(value)) => zeroed.push(at),
+               Val::Imm(8) => dangling.push(at),
+               _ => {},
+            }
+         }
+      }
       match step.op {
          Op::Store {
             value: Value::Reg(value),
@@ -455,7 +497,11 @@ fn new_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<TextLayout> {
             base,
             offset,
             size: 8,
-         } if into_out(base) && held[usize::from(value)] == Val::Imm(0) => zeroed.push(offset),
+         } if into_out(base)
+            && (held[usize::from(value)] == Val::Imm(0) || ix.isa.is_zero(Value::Reg(value))) =>
+         {
+            zeroed.push(offset);
+         },
          Op::Store {
             value: Value::Reg(_),
             base,
@@ -502,6 +548,15 @@ fn new_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<TextLayout> {
    })
 }
 
+fn x86_insn(ix: &Index<'_>, step: &Step) -> Option<iced_x86::Instruction> {
+   if ix.isa == Isa::Aarch64 {
+      return None;
+   }
+   ix.image
+      .read(step.at, usize::from(step.len))
+      .map(|code| Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode())
+}
+
 /// `and qword ptr [base + offset], 0`, which zeroes a field as `mov` does.
 #[expect(
    clippy::cast_possible_truncation,
@@ -509,10 +564,7 @@ fn new_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<TextLayout> {
    reason = "register numbers and displacements are bounded by the encoding"
 )]
 fn zeroes(ix: &Index<'_>, step: &Step) -> impl Iterator<Item = (Reg, isize)> {
-   let insn = ix
-      .image
-      .read(step.at, usize::from(step.len))
-      .map(|code| Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode());
+   let insn = x86_insn(ix, step);
    insn
       .filter(|insn| {
          insn.mnemonic() == Mnemonic::And
@@ -635,7 +687,7 @@ fn allocation_targets(ix: &Index<'_>, func: &Func<'_>) -> Vec<usize> {
       return Vec::new();
    };
    let mut targets = Vec::new();
-   flow::walk(ix.isa, &func.steps(), |_, step, regs| {
+   flow::walk(ix.isa, &func.flat_steps(), |_, step, regs| {
       if let Op::Call(target) = step.op
          && matches!(regs[usize::from(size)], Val::Imm(1..))
          && regs[usize::from(align)] == Val::Imm(8)
@@ -659,10 +711,10 @@ fn most_often(mut targets: Vec<usize>) -> usize {
 /// Whether `func` clones the `Rc`s its second argument points at, itself or
 /// through a call taking them first or, from 101321, second.
 fn clones_pair(ix: &Index<'_>, func: &Func<'_>) -> bool {
-   let (Some(pair), Some(first)) = (ix.isa.arg(1), ix.isa.arg(0)) else {
+   let (Some(pair), Some(first)) = (ix.isa.slot_arg(0), ix.isa.arg(0)) else {
       return false;
    };
-   let steps = func.steps();
+   let steps = func.flat_steps();
    let pairs = holders(ix.isa, &steps, pair);
    clones_from(ix, &steps, &pairs)
       || steps.iter().zip(&pairs).any(|(step, mask)| {
@@ -709,11 +761,12 @@ fn clones_from(ix: &Index<'_>, steps: &[Step], pairs: &[u32]) -> bool {
    cloned(0) && cloned(8)
 }
 
-/// `inc qword ptr [reg]`.
+/// `inc qword ptr [reg]`, or the store ending arm64's load, add and store.
 fn bumps(ix: &Index<'_>, step: &Step, reg: Reg) -> bool {
-   ix.image
-      .read(step.at, usize::from(step.len))
-      .map(|code| Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode())
+   if ix.isa == Isa::Aarch64 {
+      return matches!(step.op, Op::Store { base, offset: 0, size: 8, .. } if base == reg);
+   }
+   x86_insn(ix, step)
       .is_some_and(|insn| {
          insn.mnemonic() == Mnemonic::Inc
             && insn.op0_kind() == OpKind::Memory
@@ -728,22 +781,26 @@ fn bumps(ix: &Index<'_>, step: &Step, reg: Reg) -> bool {
 /// Whether `func` passes a `Location` in `components/selectable.rs` as a
 /// third argument, the scope converting its child.
 fn calls_with_location(ix: &Index<'_>, func: &Func<'_>) -> bool {
-   let Some(reg) = ix.isa.arg(2) else {
+   let Some(reg) = ix.isa.slot_arg(1) else {
       return false;
    };
    let mut found = false;
-   flow::walk(ix.isa, &func.steps(), |_, step, regs| {
-      if matches!(step.op, Op::Call(_))
-         && let Val::Addr(at) = regs[usize::from(reg)]
-         && let Some(location) = ix.location_at(at)
-      {
-         found |= ix
-            .str_of(location.file)
-            .replace('\\', "/")
-            .ends_with(SOURCE);
-      }
+   flow::walk(ix.isa, &func.flat_steps(), |_, step, regs| {
+      found |= matches!(step.op, Op::Call(_)) && located_here(ix, regs[usize::from(reg)]);
    });
    found
+}
+
+/// Whether `val` is a `Location` in `components/selectable.rs`.
+fn located_here(ix: &Index<'_>, val: Val) -> bool {
+   let Val::Addr(at) = val else {
+      return false;
+   };
+   ix.location_at(at).is_some_and(|location| {
+      ix.str_of(location.file)
+         .replace('\\', "/")
+         .ends_with(SOURCE)
+   })
 }
 
 /// What a store into the scope puts there.
@@ -881,7 +938,7 @@ fn scope_stores(
    scope_new: &Func<'_>,
 ) -> Found<(Vec<FrameStore>, Vec<ScopeStore>)> {
    const RDI: Reg = 7;
-   let (out, handle, key) = (arg(ix, 0)?, arg(ix, 1)?, arg(ix, 2)?);
+   let (out, handle, key) = (slot(ix)?, arg(ix, 0)?, arg(ix, 1)?);
    let steps = scope_new.steps();
    let (outs, handles, keys) = (
       holders(ix.isa, &steps, out),
@@ -1108,14 +1165,14 @@ fn handle_fields(fields: &[ScopeField], shape: Handle) -> Option<(Vec<usize>, Op
 /// The call each caller of a scope constructor makes next with the scope it
 /// built as third argument, and which names itself `"scope"`.
 fn region_new<'ix>(ix: &'ix Index<'ix>, scope_news: &[Func<'ix>]) -> Found<Func<'ix>> {
-   let (out, scope) = (arg(ix, 0)?, arg(ix, 2)?);
+   let (out, scope) = (slot(ix)?, arg(ix, 1)?);
    let mut found = Vec::new();
    for (scope_new, parent) in scope_news
       .iter()
       .flat_map(|scope_new| scope_new.callers().into_iter().map(move |parent| (scope_new, parent)))
    {
       let mut built = Vec::new();
-      flow::walk(ix.isa, &parent.steps(), |_, step, regs| {
+      flow::walk(ix.isa, &parent.flat_steps(), |_, step, regs| {
          let Op::Call(target) = step.op else {
             return;
          };
@@ -1154,13 +1211,13 @@ const REGION_SETTERS: usize = 2;
 /// constructor makes after it, past its builder methods, a single call that
 /// reads a whole region from its second argument.
 fn region_into_any(ix: &Index<'_>, region_new: &Func<'_>, region_size: usize) -> Found<usize> {
-   let source = arg(ix, 1)?;
+   let source = arg(ix, 0)?;
    let mut found = region_new
       .callers()
       .iter()
       .filter_map(|parent| {
          parent
-            .steps()
+            .flat_steps()
             .iter()
             .filter_map(|step| {
                match step.op {
@@ -1174,7 +1231,7 @@ fn region_into_any(ix: &Index<'_>, region_new: &Func<'_>, region_size: usize) ->
             .find(|&start| {
                ix.func(start).is_ok_and(|func| {
                   func.size() <= SHORT
-                     && func.calls().len() == 1
+                     && (ix.isa == Isa::Aarch64 || func.calls().len() == 1)
                      && copies(ix, &func, source) == region_size
                })
             })
@@ -1186,9 +1243,12 @@ fn region_into_any(ix: &Index<'_>, region_new: &Func<'_>, region_size: usize) ->
 }
 
 /// How many bytes `func` copies from what `entry` points at: its reads'
-/// extent, or the count of a `rep movsb` from it.
+/// extent, or the count of a `rep movsb` or arm64 `memcpy` from it.
 fn copies(ix: &Index<'_>, func: &Func<'_>, entry: Reg) -> usize {
    const RCX: Reg = 1;
+   if ix.isa == Isa::Aarch64 {
+      return arm64::copied(ix, func, entry);
+   }
    let mut count = None;
    flow::walk(ix.isa, &func.steps(), |_, step, regs| {
       let movsb = ix

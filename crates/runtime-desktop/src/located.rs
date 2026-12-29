@@ -269,7 +269,7 @@ pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::g
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub static COMPOSER_INPUT: Locator<gpui::composer_input::ComposerInput> =
    Locator::new("gpui::composer_input", |ix| gpui::composer_input::locate(ix));
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub static RICH_TEXT_FOCUS: Locator<gpui::composer_input::RichTextFocus> =
    Locator::new("gpui::composer_input::focus", |ix| gpui::composer_input::focus(ix));
 pub static GPUI_LAYOUTS: Locator<GpuiLayout> = Locator::new("gpui_layout::gpui_layouts", |ix| {
@@ -279,22 +279,22 @@ pub static MODAL: Locator<Modal> = Locator::new("modal::modal", |ix| {
    let layout = GPUI_LAYOUTS.get(ix)?;
    modal::modal(ix, GPUI.get(ix)?.div_into_any, &layout.div)
 });
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub static VIEW_NOTIFY: Locator<gpui::ViewNotify> =
    Locator::new("gpui::view_notify", |ix| gpui::view_notify(ix));
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub static NEXT_FRAME: Locator<gpui::NextFrame> =
    Locator::new("gpui::next_frame", |ix| gpui::next_frame(ix));
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub static APP_BORROW: Locator<gpui::AppBorrow> =
    Locator::new("gpui::app_borrow", |ix| gpui::app_borrow(ix));
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub static GPUI_ACTIONS: Locator<locate::gpui_action::Actions> =
    Locator::new("gpui_action::actions", |ix| locate::gpui_action::actions(ix));
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 pub static KEYSTROKE_DISPATCH: Locator<gpui::KeystrokeDispatch> =
    Locator::new("gpui::keystroke_dispatch", |ix| gpui::keystroke_dispatch(ix));
-#[cfg(all(target_os = "linux", x86_desktop))]
+#[cfg(target_os = "linux")]
 pub static LINUX_EVENT_LOOP: Locator<gpui::LinuxEventLoop> =
    Locator::new("gpui::linux_event_loop", |ix| gpui::linux_event_loop(ix));
 pub static TEXT_FIELDS: Locator<TextFields> =
@@ -375,11 +375,11 @@ pub static ELEMENT_SVG: Locator<locate::svg::SvgLayout> = Locator::new("svg::svg
 });
 pub static ELEMENT_PAINTS: Locator<locate::paint::Paints> =
    Locator::new("paint::paints", |ix| locate::paint::paints(ix));
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub static PICTURE: Locator<locate::paint::Picture> = Locator::new("paint::picture", |ix| {
    locate::paint::picture(ix, ELEMENT_PAINTS.get(ix)?.image)
 });
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub static MOUSE_INPUT: Locator<locate::mouse_input::MouseInput> =
    Locator::new("mouse_input::mouse_input", |ix| {
       let found = KEYSTROKE_DISPATCH.get(ix)?;
@@ -456,7 +456,7 @@ pub static AVATAR_VIEWER: Locator<AvatarViewer> =
    Locator::new("media_viewer::avatar_viewer", |ix| {
       media_viewer::avatar_viewer(ix)
    });
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub static HIDDEN_CURSOR: Locator<u8> =
    Locator::new("media_viewer::hidden_cursor", |ix| media_viewer::hidden_cursor(ix));
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
@@ -464,10 +464,10 @@ pub static VIEWER_OPENER: Locator<media_viewer::Opener> =
    Locator::new("media_viewer::opener", |ix| {
       media_viewer::opener(ix, &AVATAR_VIEWER.get(ix)?)
    });
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub static VIEWER_ZOOM: Locator<usize> =
    Locator::new("media_viewer::set_zoom", |ix| media_viewer::set_zoom(ix));
-#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+#[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
 pub static LENS_SOURCE: Locator<media_viewer::LensSource> =
    Locator::new("media_viewer::lens_source", |ix| {
       media_viewer::lens_source(ix)
@@ -529,7 +529,7 @@ pub static TIMEOUT_ICON: Locator<locate::header::TimeoutIcon> =
       locate::header::timeout_icon(ix)
    });
 /// Read before the arm64 header hooks rewrite `child_node` and the producer.
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 pub static MESSAGE_TOOLBAR: Locator<locate::message_toolbar::MessageToolbar> =
    Locator::new("message_toolbar", |ix| {
       locate::message_toolbar::message_toolbar(ix, HEADER.get(ix)?.child_node)
@@ -606,30 +606,30 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &COMPOSER_INPUT,
       &TEXT_FIELDS,
       &ANIMATION_FRAME,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       &VIEW_NOTIFY,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       &NEXT_FRAME,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       &APP_BORROW,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       &KEYSTROKE_DISPATCH,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       &GPUI_ACTIONS,
-      #[cfg(all(target_os = "linux", x86_desktop))]
+      #[cfg(target_os = "linux")]
       &LINUX_EVENT_LOOP,
       &MESSAGE_CONTEXT_MENU,
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       &MOUSE_INPUT,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &VIEWER_OPENER,
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       &VIEWER_ZOOM,
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       &LENS_SOURCE,
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       &HIDDEN_CURSOR,
-      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
       &PICTURE,
       &TARGET_MENUS,
       &STATUS_MENU,
@@ -681,7 +681,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &GIF_MENU,
       #[cfg(x86_desktop)]
       &GIF_ITEM,
-      #[cfg(x86_desktop)]
+      #[cfg(any(x86_desktop, linux_arm64))]
       &AUTOCOMPLETE,
       &PENDING_COUNTS,
       &UNREAD_BADGE,
@@ -695,7 +695,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SERVER_TOOLTIP,
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       &NODE_STYLE,
       &HEADER_TEXT,
       #[cfg(x86_desktop)]

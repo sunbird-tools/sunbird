@@ -989,7 +989,7 @@ pub fn sret_callee_full(detour: usize) -> Vec<u8> {
 
 /// The argument registers an [`observe_stub`] saves for its observer, as they
 /// were on entry.
-#[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
+#[cfg(arm64_desktop)]
 #[repr(C)]
 pub struct Regs {
    /// `x0` to `x8`, `x8` holding the return slot of a large return.
@@ -999,7 +999,7 @@ pub struct Regs {
    pub v:   [u128; 8],
 }
 
-#[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
+#[cfg(arm64_desktop)]
 impl Regs {
    /// The first four integer arguments, `x0` to `x3`.
    #[must_use]
@@ -1010,7 +1010,7 @@ impl Regs {
 
 /// Called on every entry of an observed function, on the caller's thread,
 /// with the context passed to [`observe`]. It must not unwind.
-#[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
+#[cfg(arm64_desktop)]
 pub type Observer = extern "C" fn(ctx: usize, regs: &Regs);
 
 /// Code that saves `x0` to `x8`, `x30` and `q0` to `q7` as a `Regs`, calls
@@ -1067,7 +1067,7 @@ pub fn observe_stub(observer: usize, ctx: usize, slot: usize) -> Vec<u8> {
 /// # Safety
 ///
 /// `addr` starts a function.
-#[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
+#[cfg(arm64_desktop)]
 pub unsafe fn observe(
    image: &Image<'static>,
    addr: usize,

@@ -113,12 +113,12 @@ pub(super) fn refresh(name: &str) {
    {
       crate::modal::replace_page(id, spec);
    }
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate_or_fallback(&[
       crate::redraw::Target::Settings,
       crate::redraw::Target::Overlays,
    ]);
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    crate::modal::force_redraw();
 }
 

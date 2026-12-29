@@ -2735,10 +2735,10 @@ pub fn press_header_button(engine: &Engine, id: u64) {
    });
 }
 
-#[cfg(any(x86_desktop, target_os = "macos"))]
+#[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
 use crate::gpui_shortcuts::ready as picker_shortcuts_ready;
 
-#[cfg(not(any(x86_desktop, target_os = "macos")))]
+#[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
 const fn picker_shortcuts_ready() -> bool {
    false
 }

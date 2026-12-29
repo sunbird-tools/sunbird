@@ -2528,7 +2528,7 @@ unsafe extern "C" fn modal_button_callback(
 /// a field modal's submit, or a page's primary footer button. Pages holding a
 /// multiline field keep Enter for new lines. Returns whether it ran.
 #[cfg_attr(
-   not(any(x86_desktop, target_os = "macos")),
+   not(any(x86_desktop, target_os = "macos", linux_arm64)),
    expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
 )]
 pub fn submit_on_enter(app: *mut c_void) -> bool {
@@ -2574,7 +2574,7 @@ pub fn submit_on_enter(app: *mut c_void) -> bool {
 /// The key of the one enabled primary button under `root`, if it has exactly
 /// one.
 #[cfg_attr(
-   not(any(x86_desktop, target_os = "macos")),
+   not(any(x86_desktop, target_os = "macos", linux_arm64)),
    expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
 )]
 fn only_primary(root: &PageNode) -> Option<u32> {
@@ -2599,7 +2599,7 @@ fn only_primary(root: &PageNode) -> Option<u32> {
 
 /// Whether `section` holds a multiline field.
 #[cfg_attr(
-   not(any(x86_desktop, target_os = "macos")),
+   not(any(x86_desktop, target_os = "macos", linux_arm64)),
    expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
 )]
 fn multiline(section: &ModalSection) -> bool {
@@ -3209,9 +3209,9 @@ fn set_install_status(status: FieldStatus) {
 }
 
 pub fn refresh_overlays() {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Overlays]);
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    force_redraw();
 }
 
@@ -3916,7 +3916,7 @@ unsafe extern "C" fn overlay_render_detour(
       let app = unsafe { *(cx.cast::<*mut c_void>()) };
       // SAFETY: `app` is null or a live `&mut gpui::App` on the UI thread.
       unsafe { crate::mana_theme::flush_pending(app) };
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       // SAFETY: `cx` is this UI-thread render's live Context<Workspace>,
       // holding the live App.
       unsafe {
@@ -3925,7 +3925,7 @@ unsafe extern "C" fn overlay_render_detour(
       }
       app
    };
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the workspace overlay receives the live Window on GPUI's UI thread.
    unsafe { crate::redraw::capture(crate::redraw::Target::Overlays, window) };
    let Some(orig) = ORIG_OVERLAY_RENDER.get().copied() else {
@@ -3934,7 +3934,7 @@ unsafe extern "C" fn overlay_render_detour(
    // SAFETY: always render Discord's own overlay stack first.
    let out = unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
    WINDOW_SEEN.store(true, Ordering::Release);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the main window's live Window and App in its overlay render.
    unsafe {
       crate::gpui_actions::deliver(window, app);
@@ -4089,7 +4089,7 @@ unsafe extern "C" fn settings_layer_detour(
       // SAFETY: `[cx]` is `*mut App` inside the layer's `Context`.
       unsafe { *(cx.cast::<*mut c_void>()) }
    };
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the Settings layer's Window and Context belong to this UI-thread render.
    unsafe {
       crate::redraw::observe_app(app);
@@ -4101,7 +4101,7 @@ unsafe extern "C" fn settings_layer_detour(
    // SAFETY: Discord's own render first, with its own arguments.
    let out = unsafe { orig(sret, layer, window, cx) };
    SETTINGS_AT.store(gpui::now_ms().max(1), Ordering::Release);
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    // SAFETY: the Settings layer's live Window and App, on GPUI's UI thread.
    unsafe {
       crate::gpui_actions::deliver(window, app);

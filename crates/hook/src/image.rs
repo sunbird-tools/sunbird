@@ -1352,7 +1352,7 @@ impl Image<'static> {
    ///
    /// # Safety
    /// As for [`Self::write_code`]. Keep the page live until any retry finishes.
-   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   #[cfg(any(target_os = "linux", all(windows, x86_desktop)))]
    pub unsafe fn write_code_byte(
       &self,
       addr: usize,

@@ -40,6 +40,7 @@ use phoenix_runtime::{
 #[cfg(windows)]
 mod composer;
 mod dialogs;
+#[cfg(not(linux_arm64))]
 mod member_list;
 #[cfg(target_arch = "aarch64")]
 mod mention_runs;
@@ -59,6 +60,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // Linux builds the pill inline without the separate Windows tooltip.
    #[cfg(windows)]
    composer::install(image, ix);
+   #[cfg(not(linux_arm64))]
    member_list::install(image, ix);
    voice::install(image, ix);
    dialogs::install(image, ix);
@@ -67,7 +69,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 pub fn installed(place: RoleColorPlace) -> bool {
    match place {
       RoleColorPlace::Mentions => mentions::ready(),
+      #[cfg(not(linux_arm64))]
       RoleColorPlace::MemberList => member_list::ready(),
+      // Its newest build draws role headers inside the list's own rows.
+      #[cfg(linux_arm64)]
+      RoleColorPlace::MemberList => false,
       RoleColorPlace::VoiceUsers => voice::installed(),
       RoleColorPlace::Reactors => dialogs::REACTORS.ready(),
       RoleColorPlace::PollVoters => dialogs::VOTERS.ready(),
@@ -105,49 +111,6 @@ pub fn reads_rows() -> bool {
    shows(RoleColorPlace::Mentions)
 }
 
-/// [`crate::hook_call`], which arm64 does at the entry of what `site` calls.
-///
-/// # Safety
-///
-/// As for [`crate::hook_call`].
-unsafe fn hook_call<F: Copy>(
-   image: &Image<'static>,
-   site: usize,
-   detour: usize,
-   what: &str,
-) -> Option<F> {
-   // SAFETY: forwarded from the caller.
-   #[cfg(x86_desktop)]
-   let hooked = unsafe { image.hook_call(site, &[], detour) };
-   // SAFETY: forwarded from the caller.
-   #[cfg(target_arch = "aarch64")]
-   let hooked = unsafe { image.hook_calls(&[(site, detour)]) };
-   // SAFETY: the original has the target's ABI, which is `F`'s.
-   unsafe { crate::typed(hooked, what) }
-}
-
-/// [`hook_call`] for a target returning through a slot, which `detour` and the
-/// returned original both take first.
-///
-/// # Safety
-///
-/// As for [`crate::hook_call`].
-unsafe fn hook_sret_call<F: Copy>(
-   image: &Image<'static>,
-   site: usize,
-   detour: usize,
-   what: &str,
-) -> Option<F> {
-   // SAFETY: x86-64 passes the slot first already.
-   #[cfg(x86_desktop)]
-   let hooked = unsafe { image.hook_call(site, &[], detour) };
-   // SAFETY: forwarded from the caller.
-   #[cfg(target_arch = "aarch64")]
-   let hooked = unsafe { image.hook_sret_call(site, detour) };
-   // SAFETY: the original has the target's ABI, which is `F`'s.
-   unsafe { crate::typed(hooked, what) }
-}
-
 /// Node text takes RGBA, but mention pills take a role RGB.
 fn text(color: RoleColor, message: Option<u64>) -> u32 {
    let opaque = |rgb: u32| phoenix_themes::Color::from_rgba_u32(rgb << 8 | 0xFF);
@@ -161,6 +124,7 @@ fn mention(color: RoleColor, message: u64) -> u32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Label {
+   #[cfg_attr(linux_arm64, expect(dead_code, reason = "role headers are not hooked there"))]
    Role(u64, u64),
    Member(u64, u64),
    /// The guild of a mention comes from its enclosing message.

@@ -32,6 +32,7 @@ use crate::discord::{
 /// Some arguments are narrow integers with unspecified high bits. Forward their
 /// object representation in the platform's integer registers and stack slots.
 type Word = std::mem::MaybeUninit<usize>;
+#[cfg(not(linux_arm64))]
 type BuildFn = unsafe extern "C" fn(
    *mut u8,
    Word,
@@ -98,6 +99,7 @@ struct Registration {
 }
 
 static FOUND: OnceLock<Autocomplete> = OnceLock::new();
+#[cfg(not(linux_arm64))]
 static BUILD: OnceLock<BuildFn> = OnceLock::new();
 static WIDE_BUILD: OnceLock<WideBuildFn> = OnceLock::new();
 static ROWS: RwLock<Vec<Registration>> = RwLock::new(Vec::new());
@@ -105,8 +107,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Locates and hooks the autocomplete state builder.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   // arm64 returns the state through `x8`, which this detour doesn't take.
-   if !crate::X86_CODE {
+   // `sigscan check` runs the locator only on Linux among the arm64 builds.
+   if !crate::X86_CODE && !cfg!(linux_arm64) {
       return;
    }
    let found = match crate::located::AUTOCOMPLETE.get(ix) {
@@ -123,6 +125,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // integer words. Keep separate signatures for both versions.
    let installed = unsafe {
       match args {
+         #[cfg(linux_arm64)]
+         12 => {
+            crate::hook::<usize>(
+               image,
+               target,
+               arm64::build as *const () as usize,
+               "autocomplete: hook failed",
+            )
+            .is_some_and(|orig| arm64::BUILD.swap(orig, Ordering::Release) == 0)
+         },
+         #[cfg(not(linux_arm64))]
          12 => {
             crate::hook::<BuildFn>(
                image,
@@ -149,10 +162,60 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
 }
 
+fn hooked() -> bool {
+   #[cfg(linux_arm64)]
+   let hooked = arm64::BUILD.load(Ordering::Acquire) != 0;
+   #[cfg(not(linux_arm64))]
+   let hooked = BUILD.get().is_some() || WIDE_BUILD.get().is_some();
+   hooked
+}
+
+/// The builder's arm64 detour. The state comes back through `x8` and three of
+/// the eleven arguments are on the stack, which no `sret` thunk passes on.
+#[cfg(linux_arm64)]
+mod arm64 {
+   use std::sync::atomic::AtomicUsize;
+
+   /// The original builder, 0 until it is hooked.
+   pub static BUILD: AtomicUsize = AtomicUsize::new(0);
+
+   extern "C" fn built(out: *mut u8) {
+      // SAFETY: `build` calls this with the slot the builder just filled.
+      unsafe { super::after_build(out) };
+   }
+
+   /// Calls the builder with its registers untouched and its three stack words
+   /// copied, then [`built`] with the slot, kept in `x19` meanwhile.
+   #[unsafe(naked)]
+   pub extern "C" fn build() {
+      core::arch::naked_asm!(
+         "stp x29, x30, [sp, #-32]!",
+         "mov x29, sp",
+         "str x19, [sp, #16]",
+         "mov x19, x8",
+         "sub sp, sp, #32",
+         "ldp x9, x10, [x29, #32]",
+         "ldr x11, [x29, #48]",
+         "stp x9, x10, [sp]",
+         "str x11, [sp, #16]",
+         "adrp x16, {original}",
+         "ldr x16, [x16, :lo12:{original}]",
+         "blr x16",
+         "mov x0, x19",
+         "bl {built}",
+         "mov sp, x29",
+         "ldr x19, [sp, #16]",
+         "ldp x29, x30, [sp], #32",
+         "ret",
+         original = sym BUILD,
+         built = sym built,
+      );
+   }
+}
+
 pub fn added(completions: WasmCompletions) -> Result<(), UiRefusal> {
    let (alloc, dealloc) = crate::discord::host_allocator();
-   if (BUILD.get().is_none() && WIDE_BUILD.get().is_none()) || alloc.is_none() || dealloc.is_none()
-   {
+   if !hooked() || alloc.is_none() || dealloc.is_none() {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
    let rows: Vec<_> = completions
@@ -199,6 +262,7 @@ pub fn removed(id: u64) {
    ACTIVE.store(!all.is_empty(), Ordering::Release);
 }
 
+#[cfg(not(linux_arm64))]
 unsafe extern "C" fn build(
    out: *mut u8,
    a1: Word,
@@ -465,4 +529,55 @@ unsafe fn free_string(raw: Raw, dealloc: HostDeallocFn) {
 const unsafe fn read_raw(field: *const u8) -> Raw {
    // SAFETY: the live String or Vec has the three-word host layout.
    unsafe { field.cast::<Raw>().read_unaligned() }
+}
+
+#[cfg(all(test, linux_arm64))]
+mod tests {
+   use std::sync::atomic::Ordering;
+
+   use super::arm64;
+
+   /// Stores its slot and arguments through `x8`, then ruins the registers a
+   /// callee may.
+   #[unsafe(naked)]
+   extern "C" fn builder() {
+      core::arch::naked_asm!(
+         "stp x0, x1, [x8]",
+         "stp x2, x3, [x8, #16]",
+         "stp x4, x5, [x8, #32]",
+         "stp x6, x7, [x8, #48]",
+         "ldp x9, x10, [sp]",
+         "ldr x11, [sp, #16]",
+         "stp x9, x10, [x8, #64]",
+         "str x11, [x8, #80]",
+         "mov x8, #0",
+         "mov x9, #0",
+         "ret",
+      );
+   }
+
+   #[repr(C)]
+   struct Built([usize; 11]);
+
+   #[test]
+   fn the_detour_passes_every_argument_and_the_slot() {
+      type Build = extern "C" fn(
+         usize,
+         usize,
+         usize,
+         usize,
+         usize,
+         usize,
+         usize,
+         usize,
+         usize,
+         usize,
+         usize,
+      ) -> Built;
+      arm64::BUILD.store(builder as *const () as usize, Ordering::Release);
+      // SAFETY: a `Built` comes back through `x8`, as the builder's state does.
+      let build = unsafe { std::mem::transmute::<*const (), Build>(arm64::build as *const ()) };
+      let Built(words) = build(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+      assert_eq!(words, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+   }
 }

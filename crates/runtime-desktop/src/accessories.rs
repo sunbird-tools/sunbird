@@ -667,7 +667,7 @@ pub fn cached_edits(message_id: u64) -> Vec<String> {
 
 /// Whether a plugin hides Discord's own buttons in the toolbar over
 /// `message_id`.
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 pub fn bare_toolbar(message_id: u64) -> bool {
    CACHE.read().is_ok_and(|cache| {
       cache
@@ -678,7 +678,7 @@ pub fn bare_toolbar(message_id: u64) -> bool {
 
 /// Whether a plugin draws the pictures of a message among `ids` in gray. Those
 /// that are no message's count for nothing.
-#[cfg(x86_desktop)]
+#[cfg(any(x86_desktop, linux_arm64))]
 pub fn gray_media(ids: impl IntoIterator<Item = u64>) -> bool {
    CACHE.read().is_ok_and(|cache| {
       ids.into_iter()
@@ -764,9 +764,9 @@ pub fn invalidate_discord_windows() {
 }
 
 pub fn redraw() {
-   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Messages]);
-   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   #[cfg(not(any(x86_desktop, target_os = "macos", linux_arm64)))]
    invalidate_discord_windows();
 }
 
@@ -786,7 +786,7 @@ impl RenderContext {
          window: args.map_or(ptr::null_mut(), |args| pointer(args.window)),
          app:    args.and_then(|args| args.app).map_or(ptr::null_mut(), pointer),
       };
-      #[cfg(any(x86_desktop, target_os = "macos"))]
+      #[cfg(any(x86_desktop, target_os = "macos", linux_arm64))]
       // SAFETY: the locator verified these arguments and this render owns them.
       unsafe {
          crate::redraw::observe_app(render.app);
