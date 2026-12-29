@@ -140,6 +140,11 @@ pub fn picker_after_input(key: &'static [u8; 1], shift: bool) {
 unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool, bool) {
    let original = *ORIGINAL.wait();
    let layout = KEY_DOWN.wait();
+   #[cfg(x86_desktop)]
+   // SAFETY: the event this call owns.
+   unsafe {
+      crate::send_hold::input(event);
+   }
    // SAFETY: forwards the host's live window, owned event, and app.
    if let Some(result) =
       unsafe { crate::autoscroll::input(window, event, app, layout.tag, *DROP_EVENT.wait()) }

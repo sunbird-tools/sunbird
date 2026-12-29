@@ -128,6 +128,7 @@ mod rows;
 mod safe_mode;
 mod scrolling;
 mod selectable;
+#[cfg(x86_desktop)] mod send_hold;
 mod server_icon;
 mod server_list;
 mod server_tooltip;
@@ -193,6 +194,7 @@ use phoenix_runtime::{
    ButtonSpec,
    ButtonStyle,
    ChoiceSpec,
+   ComposerDraft,
    Decoration,
    DiscordBuild,
    Error,
@@ -624,6 +626,38 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("embed_script", || embed_script::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("clients", || clients::install(&image, &ix));
+   #[cfg(not(x86_desktop))]
+   log::info!("channel marks: not located on arm64, messages can't be previewed");
+   // Before anything else hooks the store's code: sunhook reads on past the end
+   // of a function, and refuses it over half an instruction another hook left.
+   #[cfg(x86_desktop)]
+   feature("channel_marks", || {
+      match located::CHANNEL_MARKS.get(&ix) {
+         Ok(found) => {
+            // SAFETY: `found` is of this client, whose threads have not
+            // started, and `hook` returns the trampoline.
+            unsafe {
+               phoenix_runtime::marks::install(found, |target, detour| {
+                  hook::<usize>(&image, target, detour, "channel mark hook failed")
+               });
+            }
+         },
+         Err(err) => log::warn!("channel marks: {err}, messages can't be previewed"),
+      }
+   });
+   feature("saved_messages", || {
+      match located::SAVED_ROW.get(&ix) {
+         Ok(found) => {
+            // SAFETY: as for the channel marks.
+            unsafe {
+               phoenix_runtime::marks::install_row(found, |target, detour| {
+                  hook::<usize>(&image, target, detour, "saved message hook failed")
+               });
+            }
+         },
+         Err(err) => log::warn!("saved messages: {err}, messages can't be previewed"),
+      }
+   });
    feature("user_settings", || user_settings::install(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("voice", || voice::install(&ix));
@@ -679,6 +713,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("icons", || icons::install(&image, &ix));
    feature("composer", || composer::install(&image, &ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("send_hold", || send_hold::install(&ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
    if X86_CODE {
@@ -746,9 +782,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       }
    });
    let walked = located::get("registry::gateway", || {
-      GatewayRegistry::locate(&image)
-         .map(|walked| walked.entries().to_vec())
-         .map_err(|err| err.to_string())
+      ix.registry().map(|walked| walked.entries().to_vec())
    });
    let registry = walked.map_or_else(
       // Walked again for the runtime's own error.
@@ -1179,6 +1213,10 @@ impl Platform for Desktop {
          MountSlot::HeaderActions => toolbar::ready(),
          MountSlot::ServerList => server_list::ready(),
          MountSlot::GifPicker => gif_picker::buttons_ready(),
+         #[cfg(x86_desktop)]
+         MountSlot::SendHold => send_hold::ready(),
+         #[cfg(not(x86_desktop))]
+         MountSlot::SendHold => return Err(UiRefusal::NotOnThisPlatform),
       };
       if !drawn {
          return Err(UiRefusal::NotFoundInThisBuild);
@@ -1261,6 +1299,10 @@ impl Platform for Desktop {
             },
             button.menu.clone(),
          ),
+         Some(MountSlot::SendHold) => {
+            #[cfg(x86_desktop)]
+            send_hold::set(id);
+         },
          None => {},
       }
    }
@@ -1275,6 +1317,10 @@ impl Platform for Desktop {
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          Some(MountSlot::GifPicker) => gif_picker::remove(id),
+         Some(MountSlot::SendHold) => {
+            #[cfg(x86_desktop)]
+            send_hold::remove(id);
+         },
          None => folder_icons::remove(id),
       }
    }
@@ -1649,6 +1695,15 @@ impl Platform for Desktop {
    #[cfg(any(x86_desktop, arm64_desktop))]
    fn composer_visible(&self, target: phoenix_runtime::ComposerTarget) -> bool {
       composer::input::visible(self, target.channel)
+   }
+
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_draft(&self, target: phoenix_runtime::ComposerTarget) -> Option<ComposerDraft> {
+      composer::input::draft(self, Some(target.channel))
+   }
+
+   fn hides_local(&self) -> bool {
+      discord::hooked() && phoenix_runtime::marks::kept()
    }
 
    #[cfg(any(x86_desktop, target_os = "macos"))]

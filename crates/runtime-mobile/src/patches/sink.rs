@@ -316,7 +316,8 @@ impl Patches {
          self.suggest(&mut extra);
       }
 
-      let settled = self.refresh_hidden();
+      let mut settled = self.refresh_hidden();
+      settled.extend(self.reconcile_send_hold());
       let slot_parents = self
          .slots
          .iter()
@@ -522,6 +523,9 @@ impl Patches {
       let (mut orphans, parents) = self.drop_deleted(deleted);
       touched.extend(parents);
       self.drop_held(deleted);
+      self
+         .send_held
+         .retain(|id| !deleted.contains(id) && !created.contains_key(id));
       // A replacement modal may reuse the hidden one's id.
       self.confirmations
          .retain(|_, q| !deleted.contains(&q.modal) && !created.contains_key(&q.modal));
@@ -624,6 +628,7 @@ impl Patches {
          );
       unhides_hidden
          || held
+         || ops.iter().any(|op| self.resets_send_hold(op))
          || updates_list_on
          || rewrites_children
          || recolors
@@ -635,7 +640,8 @@ impl Patches {
       clippy::too_many_lines,
       reason = "one arm per kind of op the rewriter changes, read top to bottom"
    )]
-   fn splice(&self, op: Op, splice: &mut Splice, out: &mut Vec<Op>) {
+   fn splice(&self, mut op: Op, splice: &mut Splice, out: &mut Vec<Op>) {
+      self.keep_send_hold(&mut op);
       match op {
          Op::Create {
             id,

@@ -24,6 +24,8 @@ mod icons;
 #[cfg(target_os = "android")] mod install;
 mod js;
 #[cfg(target_os = "android")] mod jvm;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+mod outgoing;
 #[cfg(target_os = "android")] mod loader;
 #[cfg(any(target_os = "android", target_os = "ios"))] mod located;
 mod patches;
@@ -218,6 +220,11 @@ impl Platform for Mobile {
       // SAFETY: every registry handler takes the store state first, and this
       // runs inside one.
       unsafe { staff::apply(store) };
+      #[cfg(target_arch = "aarch64")]
+      // SAFETY: as above.
+      unsafe {
+         outgoing::answer(store);
+      };
    }
 
    #[cfg(target_os = "ios")]
@@ -338,6 +345,26 @@ impl Platform for Mobile {
 
    fn composer_visible(&self, target: phoenix_runtime::ComposerTarget) -> bool {
       patches::commands::composer_visible(target)
+   }
+
+   fn composer_draft(
+      &self,
+      target: phoenix_runtime::ComposerTarget,
+   ) -> Option<phoenix_runtime::ComposerDraft> {
+      patches::commands::composer_draft(target)
+   }
+
+   #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+   fn outgoing(&self, channel: u64, text: &str) -> Option<phoenix_runtime::Outgoing> {
+      outgoing::ask(channel, text)
+   }
+
+   fn hides_local(&self) -> bool {
+      discord::hooked() && phoenix_runtime::marks::kept()
+   }
+
+   fn deliver(&self, event: &str, data: &str, _expires: std::time::Instant) {
+      socket::deliver(event, data);
    }
 
    fn command_added(

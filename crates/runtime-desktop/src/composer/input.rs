@@ -29,6 +29,7 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
+   ComposerDraft,
    Platform,
    UiRefusal,
 };
@@ -47,6 +48,8 @@ thread_local! {
    /// Message boxes by pane, most recently drawn first. Presses run on this same UI thread.
    static BOXES: RefCell<Vec<(usize, u64)>> = const { RefCell::new(Vec::new()) };
    pub(super) static FIELD_DRAWN: Cell<bool> = const { Cell::new(false) };
+   /// Whether the box drew the files waiting in it.
+   pub(super) static FILES_DRAWN: Cell<bool> = const { Cell::new(false) };
    /// Whether this thread is inside the message box's own render.
    static IN_FIELD: Cell<bool> = const { Cell::new(false) };
    /// Whether the bar drew its suggestion list, which takes Enter.
@@ -80,7 +83,7 @@ enum Action {
    /// Answered only when the box may be taken for the account in front's.
    Read {
       front: Option<u64>,
-      done:  mpsc::Sender<String>,
+      done:  mpsc::Sender<ComposerDraft>,
    },
    Visible {
       front: Option<u64>,
@@ -118,6 +121,7 @@ pub(super) fn install(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
       let _ = ORIG_FIELD.set(orig);
    }
    let _ = INPUT.set(input);
+   super::reply::install(ix);
 }
 
 /// Whether the message box is drawn inside its own render, which the button
@@ -173,6 +177,7 @@ unsafe extern "C" fn field_detour(
       .expect("the detour only runs once ORIG_FIELD is set");
    let in_field = IN_FIELD.replace(true);
    let previous_field = FIELD_DRAWN.replace(false);
+   let previous_files = FILES_DRAWN.replace(false);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    let previous_list = LIST_DRAWN.replace(false);
    // SAFETY: the render's own pane and Context, before it runs.
@@ -186,6 +191,7 @@ unsafe extern "C" fn field_detour(
       // Window and Context stay live until this detour returns.
       unsafe { apply(a0, a1, a3, a4) };
    }
+   FILES_DRAWN.set(previous_files);
    #[cfg(any(x86_desktop, target_os = "macos"))]
    LIST_DRAWN.set(previous_list);
    out
@@ -203,6 +209,10 @@ pub fn insert(desktop: &Desktop, channel: Option<u64>, text: &str) -> Result<(),
 }
 
 pub fn text(desktop: &Desktop, channel: Option<u64>) -> Option<String> {
+   Some(draft(desktop, channel)?.text)
+}
+
+pub fn draft(desktop: &Desktop, channel: Option<u64>) -> Option<ComposerDraft> {
    let front = phoenix_runtime::account::current_user();
    request(desktop, channel, |done| Action::Read { front, done }).ok()
 }
@@ -465,9 +475,17 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
          Action::Visible { done, .. } => {
             let _ = done.send(());
          },
-         Action::Read { done, .. } => {
+         Action::Read { front, done } => {
             if let Some(text) = &text {
-               let _ = done.send(text.clone());
+               let (pane, channel, files) = (pane.addr(), channel as u64, FILES_DRAWN.get());
+               let _ = done.send(ComposerDraft {
+                  account: front,
+                  channel,
+                  text: text.clone(),
+                  reply: super::reply::waiting(pane, channel),
+                  files: Some(files),
+                  sent: Some(super::outgoing::of(pane, channel, text)),
+               });
             }
          },
          Action::Insert {

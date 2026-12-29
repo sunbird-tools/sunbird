@@ -12,6 +12,8 @@ pub enum MobileSlot {
    Composer,
    Header,
    GifPicker,
+   /// Android only.
+   SendHold,
 }
 
 impl TryFrom<MountSlot> for MobileSlot {
@@ -22,6 +24,7 @@ impl TryFrom<MountSlot> for MobileSlot {
          MountSlot::ComposerActions => Ok(Self::Composer),
          MountSlot::HeaderActions => Ok(Self::Header),
          MountSlot::GifPicker => Ok(Self::GifPicker),
+         MountSlot::SendHold => Ok(Self::SendHold),
          MountSlot::ServerList | MountSlot::AccountActions => Err(UiRefusal::NotOnThisPlatform),
       }
    }
