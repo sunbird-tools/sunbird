@@ -136,6 +136,8 @@ pub mod stream_source;
 #[cfg(desktop_locators)]
 pub mod typing_dots;
 #[cfg(desktop_locators)]
+pub mod uploads;
+#[cfg(desktop_locators)]
 pub mod user_link;
 #[cfg(desktop_locators)]
 pub mod user_panel;
@@ -920,6 +922,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "file uploads",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let found = uploads::uploads(ix)?;
+            hookable(ix, found.stage)?;
+            Ok(format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "go live controls",
       families: DESKTOP,
       run:      |ix| {
@@ -1179,6 +1193,16 @@ pub const LOCATORS: &[Locator] = &[
       name:     "status menu",
       families: DESKTOP,
       run:      |ix| on_profiles_target(ix, || menu::status_menu(ix).map(|found| format!("{found:#x}"))),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "attach menu",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            menu::attach_menu(ix).map(|found| format!("{found:#x}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

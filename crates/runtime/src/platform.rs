@@ -5,6 +5,7 @@
 
 use std::{
    ffi::c_void,
+   io::Read,
    path::{
       Path,
       PathBuf,
@@ -1093,6 +1094,20 @@ pub enum MenuTarget {
    Folder,
    /// The menu where you set your status, on yourself.
    Status,
+   /// The menu of the message box's `+` button, on the open channel.
+   Attach,
+}
+
+/// A file the user chose.
+pub enum FilePick {
+   Path(PathBuf),
+   /// One that has no path here, as on phones.
+   Bytes {
+      name:  String,
+      bytes: Vec<u8>,
+   },
+   /// One that can't be read, and why.
+   Unread(String),
 }
 
 /// Which side of one of Discord's own menu rows a plugin's row goes.
@@ -1338,6 +1353,30 @@ pub enum CommandOutcome {
 pub trait Platform: Sync {
    /// Sends `request` through the platform's own HTTP stack.
    fn send(&self, request: &Request) -> Result<Response, FetchError>;
+
+   /// Like [`Self::send`], with `len` bytes read from `body` in place of
+   /// `request.body`, while they go out where the platform can.
+   fn upload(
+      &self,
+      request: &Request,
+      body: &mut (dyn Read + Send),
+      _len: u64,
+   ) -> Result<Response, FetchError> {
+      let mut bytes = Vec::new();
+      body.read_to_end(&mut bytes).map_err(|err| {
+         FetchError::Platform {
+            url:     request.url.clone(),
+            message: format!("reading the body: {err}"),
+         }
+      })?;
+      self.send(&Request {
+         url:              request.url.clone(),
+         method:           request.method.clone(),
+         headers:          request.headers.clone(),
+         body:             Some(bytes),
+         follow_redirects: request.follow_redirects,
+      })
+   }
 
    /// Runs `sql` with `args` bound to its `?`s over the cache at `database`.
    fn query(&self, database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError>;
@@ -1701,6 +1740,8 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Types `text` into the message box `target`, or else into the open
+   /// channel's.
    fn insert_composer(
       &self,
       _target: Option<ComposerTarget>,
@@ -1801,6 +1842,12 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Turns asking about files Discord refuses on or off. On, the ones the
+   /// user adds to a message reach [`crate::wasm_take_refused_files`].
+   fn refused_files(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Magnifies the media viewer's picture under the pointer while it is
    /// pressed, or stops. The zoom and size a press ends with reach
    /// [`crate::wasm_lens_changed`] with the id that came with its lens.
@@ -1865,6 +1912,16 @@ pub trait Platform: Sync {
       _value: Option<&str>,
    ) -> Result<(), SecretError> {
       Err(SecretError::NotOnThisPlatform)
+   }
+
+   /// One file the user agrees to give a plugin, in a native dialog or the
+   /// phone's picker. Blocks.
+   fn open_file(
+      &self,
+      _plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<FilePick>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
    }
 
    /// Native Save As dialog. Blocks until the user chooses a path or cancels.
@@ -2053,6 +2110,10 @@ pub trait Platform: Sync {
    /// Forgets what `decorator` drew for item `id`, or for every item, and
    /// asks it again.
    fn redecorate(&self, _decorator: &WasmDecorator, _id: Option<u64>) {}
+
+   /// Draws the bar [`crate::local::progress`] tells of and the link
+   /// [`crate::local::action`] does under message `id` anew.
+   fn extras_changed(&self, _id: u64) {}
 }
 
 #[cfg(test)]

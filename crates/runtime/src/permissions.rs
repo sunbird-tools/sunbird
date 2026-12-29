@@ -102,7 +102,7 @@ impl Permission {
          Self::Http => "any host",
          Self::Database => "read and write its own SQLite database",
          Self::Files => "save new files on your device",
-         Self::FilePicker => "read files you choose on a phone",
+         Self::FilePicker => "read files you choose",
          Self::Messages => "read and rewrite",
          Self::GlobalShortcuts => "keys pressed in any app",
          Self::Hooks => "full access",

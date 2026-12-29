@@ -2,7 +2,10 @@
 
 use std::{
    fs,
-   io::Write as _,
+   io::{
+      self,
+      Write as _,
+   },
    path::{
       Path,
       PathBuf,
@@ -37,10 +40,19 @@ use super::{
       },
    },
    imports::owner,
+   picked_file::{
+      Picked,
+      PickedFile,
+   },
+   refused_files::RefusedFiles,
    session::off_thread,
 };
+use crate::{
+   FilePick,
+   UiRefusal,
+};
 
-/// Shared by the phone's picker and save confirmation, and by JS Save As.
+/// Shared by the file pickers, the phone's save confirmation and JS Save As.
 static ASKING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct Asking;
@@ -231,6 +243,34 @@ pub(crate) fn pick(
    Ok(Some(file))
 }
 
+/// Why [`open`] asked nothing.
+const NO_DIALOG: &str = "no file dialog opened, or one is open already";
+
+/// The file the user chose, opened, or why it can't be.
+fn open(
+   plugin: &str,
+   active: &dyn Fn() -> bool,
+) -> Result<Option<io::Result<Picked>>, &'static str> {
+   let platform = crate::platform().ok_or("Sunbird has not started")?;
+   let chosen = platform.open_file(plugin, active).map_err(|why| {
+      match why {
+         UiRefusal::NotOnThisPlatform => "not on this platform",
+         UiRefusal::NotFoundInThisBuild | UiRefusal::Failed => NO_DIALOG,
+      }
+   })?;
+   // The desktop's dialog outlasts its plugin.
+   Ok(chosen.filter(|_| active()).map(|chosen| {
+      Picked::of(match chosen {
+         // Only the leaf, whatever the document provider calls it.
+         FilePick::Bytes { mut name, bytes } => {
+            name.drain(..name.rfind('/').map_or(0, |at| at + 1));
+            FilePick::Bytes { name, bytes }
+         },
+         chosen => chosen,
+      })
+   }))
+}
+
 /// Android creates a new Downloads entry only after confirmation.
 pub(crate) fn download(
    plugin: &str,
@@ -269,11 +309,26 @@ async fn dialog<T, R: Send + 'static, E: Copy + Send + 'static>(
    off_thread(&plugin, job).await.ok_or(busy)?
 }
 
-impl file_picker::Host for Guest {}
+impl file_picker::Host for Guest {
+   fn on_refused_files(&mut self, tag: u32) -> Result<Resource<RefusedFiles>, String> {
+      self.hook_refused_files(tag)
+   }
+}
 
 impl<T: Send> file_picker::HostWithStore<T> for HasSelf<Guest> {
    async fn pick(accessor: &Accessor<T, Self>) -> Result<Option<commands::File>, PickError> {
       Ok(dialog(accessor, PickError::Dialog, pick).await?.map(Into::into))
+   }
+
+   async fn open(accessor: &Accessor<T, Self>) -> Result<Option<Resource<PickedFile>>, String> {
+      let opened = dialog(accessor, NO_DIALOG, open).await?;
+      let Some(picked) = opened.transpose().map_err(|err| err.to_string())? else {
+         return Ok(None);
+      };
+      accessor
+         .with(|mut access| access.get().table.push(picked.into()))
+         .map(Some)
+         .map_err(|err| err.to_string())
    }
 }
 

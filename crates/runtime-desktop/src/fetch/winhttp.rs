@@ -3,7 +3,10 @@
 
 use std::{
    ffi::c_void,
-   io,
+   io::{
+      self,
+      Read,
+   },
    ptr,
 };
 
@@ -101,6 +104,12 @@ unsafe extern "system" {
       total_len: u32,
       context: usize,
    ) -> i32;
+   fn WinHttpWriteData(
+      request: *mut c_void,
+      buffer: *const c_void,
+      to_write: u32,
+      written: *mut u32,
+   ) -> i32;
    fn WinHttpReceiveResponse(request: *mut c_void, reserved: *mut c_void) -> i32;
    fn WinHttpQueryHeaders(
       request: *mut c_void,
@@ -193,7 +202,10 @@ fn last_error() -> String {
    clippy::too_many_lines,
    reason = "one WinHTTP request, opened to closed"
 )]
-pub fn send(request: &Request) -> Result<Response, FetchError> {
+pub fn send(
+   request: &Request,
+   upload: Option<(&mut dyn Read, u64)>,
+) -> Result<Response, FetchError> {
    let url = request.url.as_str();
    let wide_url = wide(url);
    let mut host_buf = vec![0u16; 256];
@@ -333,20 +345,56 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       }
    }
 
-   let (body_ptr, body_len) = match &request.body {
-      Some(bytes) => {
-         let len = u32::try_from(bytes.len()).map_err(|_| {
-            FetchError::TooLarge {
-               url: url.to_owned(),
-            }
-         })?;
-         (bytes.as_ptr().cast::<c_void>(), len)
+   let size = |len: u64| {
+      u32::try_from(len).map_err(|_| {
+         FetchError::TooLarge {
+            url: url.to_owned(),
+         }
+      })
+   };
+   let (body_ptr, body_len, total) = match (&upload, &request.body) {
+      (Some((_, len)), _) => (ptr::null(), 0, size(*len)?),
+      (None, Some(bytes)) => {
+         let len = size(bytes.len() as u64)?;
+         (bytes.as_ptr().cast::<c_void>(), len, len)
       },
-      None => (ptr::null(), 0),
+      (None, None) => (ptr::null(), 0, 0),
    };
    // SAFETY: `body_ptr` is valid for `body_len` bytes when non-null.
-   if unsafe { WinHttpSendRequest(req.0, ptr::null(), 0, body_ptr, body_len, body_len, 0) } == 0 {
+   if unsafe { WinHttpSendRequest(req.0, ptr::null(), 0, body_ptr, body_len, total, 0) } == 0 {
       return Err(os_err(url, "WinHttpSendRequest"));
+   }
+   if let Some((body, _)) = upload {
+      let mut chunk = vec![0u8; 64 << 10];
+      loop {
+         let read = body.read(&mut chunk).map_err(|err| {
+            FetchError::Platform {
+               url:     url.to_owned(),
+               message: format!("reading the body: {err}"),
+            }
+         })?;
+         if read == 0 {
+            break;
+         }
+         let mut left = &chunk[..read];
+         while !left.is_empty() {
+            let mut written = 0u32;
+            // SAFETY: `left` holds as many bytes as passed, and `req.0` has a
+            // sent request.
+            let sent = unsafe {
+               WinHttpWriteData(
+                  req.0,
+                  left.as_ptr().cast(),
+                  u32::try_from(left.len()).unwrap_or(64 << 10),
+                  &raw mut written,
+               )
+            };
+            if sent == 0 || written == 0 {
+               return Err(os_err(url, "WinHttpWriteData"));
+            }
+            left = &left[written as usize..];
+         }
+      }
    }
    // SAFETY: `req.0` has a sent request.
    if unsafe { WinHttpReceiveResponse(req.0, ptr::null_mut()) } == 0 {
