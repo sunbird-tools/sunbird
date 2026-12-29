@@ -72,6 +72,7 @@ mod no_unblock_to_jump;
 mod notification_volume;
 mod one_ping_per_dm;
 mod pin_dms;
+mod platform_spoofer;
 mod preview_message;
 mod questify;
 mod quick_delete;
