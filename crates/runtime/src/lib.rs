@@ -57,6 +57,7 @@ pub mod installer;
 pub mod js;
 pub mod local;
 pub mod located;
+pub mod marks;
 pub mod markup;
 pub mod native;
 pub mod pending_delete;
@@ -93,6 +94,7 @@ pub use platform::{
    CommandOutcome,
    CommandRefusal,
    Completion,
+   ComposerDraft,
    ComposerTarget,
    Decoration,
    DecorationHit,
@@ -105,6 +107,7 @@ pub use platform::{
    DmSectionMove,
    DmSectionOrder,
    DmSectionSpec,
+   DraftReply,
    Face,
    FloatingPanelLook,
    FolderAct,
@@ -132,6 +135,8 @@ pub use platform::{
    PanelButtonSpec,
    PanelHeight,
    PanelSpec,
+   Outgoing,
+   PendingReply,
    PickedGif,
    PanelWidth,
    Picker,
@@ -779,6 +784,10 @@ pub fn wasm_sticker_pick(sticker: u64, channel: Option<u64>) -> bool {
 /// plugin in turn.
 #[must_use]
 pub fn wasm_double_tap(message: &str, modifiers: Option<TapModifiers>) -> Option<Gesture> {
+   // Discord has no message to act on behind one shown only here.
+   if local::made_up_message(message) {
+      return None;
+   }
    wasm::actions::double_tapped(message, modifiers)
 }
 
@@ -804,6 +813,10 @@ pub use wasm::actions::wasm_decorator_clicks;
 /// a decorator drew on the message reaches its plugin alone.
 #[must_use]
 pub fn wasm_message_click(message: &str, hit: Option<DecorationHit>) -> bool {
+   // Discord has no message to act on behind one shown only here.
+   if local::made_up_message(message) {
+      return false;
+   }
    wasm::actions::clicked(message, hit)
 }
 

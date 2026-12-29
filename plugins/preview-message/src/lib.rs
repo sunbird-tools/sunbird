@@ -8,7 +8,8 @@ use sunbird::plugin::{
    host::current_user,
    messages::{
       LocalMessage,
-      composer_text_in,
+      PreviewError,
+      composer_draft_in,
       composer_visible,
       sent_as,
       show_local,
@@ -46,13 +47,31 @@ thread_local! {
    static PREVIEW: RefCell<Option<LocalMessage>> = const { RefCell::new(None) };
 }
 
+/// Shows `text` as a made-up bot's message, for builds where Discord would hear
+/// of one of the user's own. A bot's never counts as read by them. `current`
+/// says whether the press still counts, which slow hooks can outlast.
+async fn as_a_bot(
+   place: Place,
+   text: String,
+   current: impl Fn() -> bool,
+) -> Result<LocalMessage, PreviewError> {
+   if !current() {
+      return Err(PreviewError::Unavailable);
+   }
+   let sent = sent_as(place, text).await.ok_or(PreviewError::KeptBack)?;
+   if !current() {
+      return Err(PreviewError::Unavailable);
+   }
+   show_local(place, &sent, "Preview").ok_or(PreviewError::Unavailable)
+}
+
 struct PreviewMessage;
 
 #[sunbird_sdk::plugin(
    grants: [messages],
    description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
-   version: "1.0.1",
-   min_sunbird: "2026.12.27.1610",
+   version: "1.1.0",
+   min_sunbird: "2026.12.27.1930",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {
@@ -81,37 +100,53 @@ impl Plugin for PreviewMessage {
       let press = PRESS.get().wrapping_add(1);
       PRESS.set(press);
       drop(PREVIEW.take());
-      let Some(text) = place.channel.and_then(composer_text_in) else {
+      let Some(draft) = place.channel.and_then(composer_draft_in) else {
          toast("No message box to preview");
          return;
       };
-      if text.trim().is_empty() {
-         toast("Nothing to preview yet");
+      if draft.text().trim().is_empty() {
+         toast(match draft.has_files() {
+            Some(true) => "Files can't be previewed",
+            Some(false) => "Nothing to preview yet",
+            None => "No text to preview, and files can't be",
+         });
          return;
       }
-      if current_user() != user {
-         return;
-      }
-      let sent = sent_as(place, text).await;
-      // Slow hooks can finish after a newer press or a channel switch.
-      if PRESS.get() != press || current_user() != user {
-         return;
-      }
-      let visible = place.channel.is_some_and(composer_visible);
-      if current_user() != user {
-         return;
-      }
-      if !visible {
+      let visible = || place.channel.is_some_and(composer_visible);
+      if !visible() {
          toast("Could not confirm the message box is still open");
          return;
       }
-      let Some(sent) = sent else {
-         toast("A plugin would keep this message from being sent");
-         return;
+      let current = || PRESS.get() == press && current_user() == user && visible();
+      // The draft keeps its own channel and account, whatever is open by then.
+      let preview = match draft.preview().await {
+         Err(PreviewError::Unavailable) => as_a_bot(place, draft.text(), current).await,
+         preview => preview,
       };
-      match show_local(place, &sent, "Preview") {
-         Some(message) => PREVIEW.set(Some(message)),
-         None => toast("Could not preview here"),
+      // Slow hooks can finish after a newer press, which has its own preview.
+      if PRESS.get() != press {
+         return;
+      }
+      match preview {
+         Ok(message) => {
+            PREVIEW.set(Some(message));
+            match draft.has_files() {
+               Some(true) => toast("Previewed without your files"),
+               Some(false) => {},
+               None => toast("Any files you added aren't in the preview"),
+            }
+         },
+         Err(PreviewError::KeptBack) => {
+            toast("A plugin would keep this message from being sent");
+         },
+         Err(PreviewError::NoMessage) => {
+            toast(if draft.text().trim_start().starts_with('/') {
+               "Commands can't be previewed"
+            } else {
+               "Can't preview this, it wouldn't be sent as a message"
+            });
+         },
+         Err(PreviewError::Unavailable) => toast("Could not preview here"),
       }
    }
 }

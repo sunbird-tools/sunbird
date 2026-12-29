@@ -783,6 +783,14 @@ fn queue(
    id
 }
 
+/// Has a handler call run soon, for [`crate::Platform::gateway`] to get the
+/// store. The event itself does nothing: no queued one has its id.
+pub fn wake() {
+   if let Some((platform, nothing)) = crate::platform().zip(mark(0, "{}")) {
+      platform.deliver("MESSAGE_CREATE", &nothing, Instant::now() + DELIVER_WINDOW);
+   }
+}
+
 /// A queued preview must not survive a switch away and back on an idle gateway.
 /// Its removal does, to its own account's store.
 pub(crate) fn account_switched(user: u64) {

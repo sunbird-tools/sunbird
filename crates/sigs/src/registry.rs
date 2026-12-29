@@ -237,7 +237,7 @@ const LONGEST_UNLISTED: usize = 64 * 1024;
 /// `steps` through the first `ret` or unconditional jump back or out of
 /// `steps` that no earlier branch reaches past, where a function without
 /// unwind bounds ends.
-fn flow_ended(mut steps: Vec<op::Step>) -> Vec<op::Step> {
+pub(crate) fn flow_ended(mut steps: Vec<op::Step>) -> Vec<op::Step> {
    let bound = steps.last().map_or(0, |step| step.at);
    let mut reach = 0;
    let end = steps.iter().position(|step| {

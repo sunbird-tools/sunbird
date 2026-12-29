@@ -9,6 +9,7 @@ use std::{
       RefCell,
    },
    collections::HashMap,
+   ffi::c_void,
    mem::MaybeUninit,
    sync::{
       Arc,
@@ -171,6 +172,8 @@ thread_local! {
    static CLEAR: Cell<bool> = const { Cell::new(false) };
    static SUBMITS: Cell<u64> = const { Cell::new(0) };
    static RAN: RefCell<Option<Ran>> = const { RefCell::new(None) };
+   /// Set while [`ask`] runs, to whether it came to a command.
+   static ASKED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// Phoenix resolves a submitted draft up to three times (compose, analytics,
@@ -504,6 +507,11 @@ fn peek<const N: usize>(addr: usize) -> Option<[usize; N]> {
       *word = usize::from_ne_bytes(*chunk);
    }
    (bytes.len() == N * WORD).then_some(words)
+}
+
+/// The text of the `String` that starts at `word`, when it reads as one.
+pub fn string_at(word: &usize) -> Option<String> {
+   peek_text((&raw const *word).addr(), 1 << 16)
 }
 
 /// The `String` (or `Vec`) at `addr` as `(cap, ptr, len)`, when it reads as
@@ -1595,6 +1603,33 @@ unsafe extern "C" fn submit_detour(
    unsafe { orig(out, client, channel, text, len, flag) }
 }
 
+/// Has the message box's submit compose `text` into `out`, which sends
+/// nothing, and says whether that came to a command. None runs. `None` where
+/// the submit, or the executor that tells a command, isn't hooked.
+///
+/// # Safety
+///
+/// On the message box's thread, with the live client it submits for and room
+/// for the submit's answer.
+pub unsafe fn ask(out: *mut u8, client: *const c_void, channel: u64, text: &str) -> Option<bool> {
+   let submit = *SUBMIT.get()?;
+   EXECUTE.get()?;
+   let before = ASKED.replace(Some(false));
+   let client = Word::new(client.expose_provenance());
+   // SAFETY: forwarded from the caller, past the detour that notes a submit.
+   unsafe {
+      submit(
+         out,
+         client,
+         channel,
+         text.as_ptr(),
+         text.len(),
+         Word::new(0),
+      )
+   };
+   ASKED.replace(before)
+}
+
 /// Runs a plugin command the executor was handed by name with the values
 /// Discord parsed, answering with its text as `/shrug` does.
 unsafe extern "C" fn execute(
@@ -1607,6 +1642,11 @@ unsafe extern "C" fn execute(
    options: *mut u8,
 ) -> *mut u8 {
    let orig = orig(&EXECUTE);
+   if ASKED.get().is_some() {
+      ASKED.set(Some(true));
+      // SAFETY: forwards the executor's arguments, which only resolves them.
+      return unsafe { orig(out, a1, a2, name, len, matched, options) };
+   }
    // SAFETY: the command's name, `len` bytes.
    let called = unsafe { text_at(name, len) };
    let found = std::panic::catch_unwind(|| {

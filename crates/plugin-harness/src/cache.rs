@@ -29,10 +29,11 @@ pub enum Table {
    GuildSettings,
    Relationships,
    Settings,
+   Drafts,
 }
 
 impl Table {
-   pub const ALL: [Self; 10] = [
+   pub const ALL: [Self; 11] = [
       Self::Meta,
       Self::Guilds,
       Self::Channels,
@@ -43,6 +44,7 @@ impl Table {
       Self::GuildSettings,
       Self::Relationships,
       Self::Settings,
+      Self::Drafts,
    ];
 
    pub const fn name(self) -> &'static str {
@@ -57,6 +59,7 @@ impl Table {
          Self::GuildSettings => "user_guild_settings",
          Self::Relationships => "relationships",
          Self::Settings => "user_settings_proto",
+         Self::Drafts => "drafts",
       }
    }
 
@@ -115,7 +118,7 @@ impl Table {
          Self::ReadStates => parse::<ReadState>(row, &mut seen)?,
          Self::GuildSettings => parse::<GuildSettings>(row, &mut seen)?,
          Self::Relationships => parse::<Relationship>(row, &mut seen)?,
-         Self::Meta | Self::Messages | Self::Settings => {},
+         Self::Meta | Self::Messages | Self::Settings | Self::Drafts => {},
       }
       Ok(extra)
    }
@@ -163,6 +166,20 @@ pub struct Channel {
    pub last_message_id: Option<String>,
    #[serde(default, skip_serializing_if = "Vec::is_empty")]
    pub recipient_ids:   Vec<String>,
+}
+
+/// The text in a channel's message box, keyed `<channel>:0` in `drafts`.
+#[derive(Serialize, Deserialize)]
+pub struct Draft {
+   pub draft: String,
+}
+
+/// The reply in a channel's message box, keyed `<channel>:reply` in `drafts`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DraftReply {
+   pub message_id:     String,
+   pub author_id:      String,
+   pub should_mention: bool,
 }
 
 /// A channel's row of `read_states`, keyed by the channel.
