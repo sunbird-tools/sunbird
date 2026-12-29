@@ -1524,6 +1524,7 @@ impl Platform for Desktop {
       // After the swap, so the next frame draws only the new trees. A panel's
       // header is drawn as the page outside a modal.
       modal::retire_sliders(id, Some(&page.root));
+      selectable::retire(id, &page.root);
       modal::retire_sliders(modal::page_outside_modal(id), page.header.as_ref());
    }
 

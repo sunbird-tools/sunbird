@@ -13,6 +13,11 @@ use std::{
    },
 };
 
+use phoenix_runtime::{
+   PageKind,
+   PageNode,
+   TextStyle,
+};
 use phoenix_sigs::locate::selectable::{
    Handle,
    Selectable,
@@ -218,6 +223,26 @@ pub fn region(child: RawAnyElement, page: u64, key: u64) -> RawAnyElement {
    }
 }
 
+/// Forgets the selections of code boxes missing from page `page`'s new `tree`,
+/// which Ctrl+C would copy ahead of a box still shown. Their handles leak as a
+/// closed page's do.
+pub fn retire(page: u64, tree: &PageNode) {
+   fn shows(node: &PageNode, key: u64) -> bool {
+      let code = matches!(
+         node.kind,
+         PageKind::Text {
+            style: TextStyle::Code { .. },
+            ..
+         }
+      );
+      code && u64::from(node.key) == key || node.children.iter().any(|child| shows(child, key))
+   }
+   let mut held = HANDLES.lock().unwrap_or_else(PoisonError::into_inner);
+   if held.0 == page {
+      held.1.retain(|&key, _| shows(tree, key));
+   }
+}
+
 /// Whether [`text`] makes selectable elements, and `RawDiv`s take them.
 pub fn ready() -> bool {
    FOUND.get().is_some() && gpui::supports_push_any()
@@ -231,4 +256,51 @@ pub fn code_box(mut div: RawDiv, id: &str, page: u64, key: u64) -> RawAnyElement
    gpui::write_any(div, any.as_mut_ptr());
    // SAFETY: `write_any` wrote the whole element.
    region(unsafe { any.assume_init() }, page, key)
+}
+
+#[cfg(test)]
+mod tests {
+   use phoenix_runtime::{
+      Align,
+      PageKind,
+      PageNode,
+      Space,
+      TextStyle,
+   };
+
+   use super::{
+      HANDLES,
+      retire,
+   };
+
+   #[test]
+   fn an_update_forgets_only_the_code_boxes_it_dropped() {
+      let text = |key, style| {
+         PageNode {
+            key,
+            kind: PageKind::Text {
+               text: String::new(),
+               style,
+               color: None,
+            },
+            children: Vec::new(),
+         }
+      };
+      let code = TextStyle::Code { highlight: false };
+      // Key 1 stays a code box, key 2 becomes plain text and key 3 is gone.
+      let tree = PageNode {
+         key:      4,
+         kind:     PageKind::Column {
+            gap:   Space::None,
+            align: Align::Start,
+         },
+         children: vec![text(1, code), text(2, TextStyle::Muted)],
+      };
+      let page = 0x5eed_0003;
+      *HANDLES.lock().unwrap() = (page, [1, 2, 3].map(|key| (key, [0; 3])).into());
+      retire(page + 1, &tree);
+      assert_eq!(HANDLES.lock().unwrap().1.len(), 3);
+      retire(page, &tree);
+      assert!(HANDLES.lock().unwrap().1.keys().eq([&1]));
+   }
 }

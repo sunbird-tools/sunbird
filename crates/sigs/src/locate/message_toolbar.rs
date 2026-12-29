@@ -21,6 +21,7 @@ use crate::{
       Reg,
       Step,
       Value,
+      flow,
       op::LogicOp,
    },
    locate::{
@@ -336,7 +337,7 @@ fn props(ix: &Index<'_>, steps: &[Step], message: usize) -> Found<(usize, Vec<(u
                .iter()
                .take(TEST_REACH)
                .any(|step| matches!(step.op, Op::Test { lhs, .. } if lhs == reg))
-            || kept_and_tested(&steps[at + 1..], reg) =>
+            || kept_and_tested(ix.isa, &steps[at + 1..], reg) =>
          {
             shown.push((offset, 0));
          },
@@ -365,13 +366,23 @@ fn props(ix: &Index<'_>, steps: &[Step], message: usize) -> Found<(usize, Vec<(u
 
 /// Whether an arm64 `tbz` tests `reg` after it was stored. The flag of a
 /// message that failed to send is tested without being stored.
-fn kept_and_tested(steps: &[Step], reg: Reg) -> bool {
+fn kept_and_tested(isa: Isa, steps: &[Step], reg: Reg) -> bool {
    let mut stored = false;
-   steps.iter().take(TEST_REACH).any(|step| {
-      stored |= matches!(step.op, Op::Store { value: Value::Reg(value), size: 1, .. }
-         if value == reg);
-      stored && matches!(step.native, Native::Arm64(Insn::Tbz { rt, .. }) if rt == reg)
-   })
+   steps
+      .iter()
+      .take(TEST_REACH)
+      .take_while(|step| !rewrites(isa, step, reg))
+      .any(|step| {
+         stored |= matches!(step.op, Op::Store { value: Value::Reg(value), size: 1, .. }
+            if value == reg);
+         stored && matches!(step.native, Native::Arm64(Insn::Tbz { rt, .. }) if rt == reg)
+      })
+}
+
+/// Whether `reg` may hold something else after `step`.
+const fn rewrites(isa: Isa, step: &Step, reg: Reg) -> bool {
+   step.writes & 1 << reg != 0
+      || flow::calls(step) && isa.caller_saved() & 1 << reg != 0
 }
 
 /// The value of `flag` the step called next compares it with first, like the
@@ -388,22 +399,22 @@ fn none_of(ix: &Index<'_>, steps: &[Step], flag: Reg) -> Option<u8> {
    // arm64 compares a zero-extended copy, `and w8, w2, #0xff`.
    let mut extended = None;
    steps.iter().zip(held).find_map(|(step, held)| {
-      match step.op {
-         Op::Cmp { reg, value } if held & 1 << reg != 0 || extended == Some(reg) => {
-            u8::try_from(value).ok()
-         },
+      if let Op::Cmp { reg, value } = step.op
+         && (held & 1 << reg != 0 || extended == Some(reg))
+      {
+         return u8::try_from(value).ok();
+      }
+      extended = match step.op {
          Op::Logic {
             op: LogicOp::And,
             dst,
             lhs,
             src: Value::Imm(0xFF),
             ..
-         } if held & 1 << lhs != 0 => {
-            extended = Some(dst);
-            None
-         },
-         _ => None,
-      }
+         } if held & 1 << lhs != 0 => Some(dst),
+         _ => extended.filter(|&reg| !rewrites(ix.isa, step, reg)),
+      };
+      None
    })
 }
 
@@ -536,4 +547,55 @@ fn commanded(ix: &Index<'_>, steps: &[Step], address: Reg) -> Option<usize> {
          .take(STORE_REACH)
          .find(|&next| stored_at(&steps[next], reg).is_some_and(|slot| in_command(next, slot)))
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      Isa,
+      kept_and_tested,
+      none_of,
+   };
+   use crate::index::{
+      Index,
+      test_image,
+   };
+
+   const RET: u32 = 0xD65F_03C0;
+
+   #[test]
+   fn only_the_flag_itself_counts_as_tested() {
+      const STRB: u32 = 0x3900_43E8; // strb w8, [sp, #16]
+      const MOV: u32 = 0x5280_0028; // mov w8, #1
+      const BL: u32 = 0x9400_0002; // bl #8
+      const TBZ: u32 = 0x3600_0048; // tbz w8, #0, #8
+      let tested = |words: &[u32]| {
+         test_image::arm64(words, |ix| {
+            let steps = ix.func(test_image::BASE).unwrap().steps();
+            kept_and_tested(Isa::Aarch64, &steps, 8)
+         })
+      };
+      assert!(tested(&[STRB, TBZ, RET, RET]));
+      assert!(!tested(&[STRB, MOV, TBZ, RET, RET]));
+      assert!(!tested(&[STRB, BL, TBZ, RET, RET]));
+   }
+
+   #[test]
+   fn a_flag_copy_is_compared_only_until_its_register_changes() {
+      const AND: u32 = 0x1200_1C48; // and w8, w2, #0xff
+      const MOV: u32 = 0x5280_00E8; // mov w8, #7
+      const CMP_COPY: u32 = 0x7100_1D1F; // cmp w8, #7
+      const CMP_FLAG: u32 = 0x7100_085F; // cmp w2, #2
+      let none = |callee: &[u32]| {
+         // bl #8
+         let words = [&[0x9400_0002, RET], callee].concat();
+         let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+         let image = test_image::macho(code, &[1, 8]);
+         let ix = Index::new(&image, Isa::Aarch64);
+         let steps = ix.func(test_image::BASE).unwrap().steps();
+         none_of(&ix, &steps, 2)
+      };
+      assert_eq!(none(&[AND, CMP_COPY, RET]), Some(7));
+      assert_eq!(none(&[AND, MOV, CMP_COPY, CMP_FLAG, RET]), Some(2));
+   }
 }
