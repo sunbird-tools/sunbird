@@ -309,7 +309,7 @@ unsafe fn enter(call: &Call) -> Leave {
    let styling = sheet(lays_out).is_some();
    let lensing = super::lensing();
    let room = crate::rail_row::placement();
-   let marking = crate::edits::clicking();
+   let marking = super::listening();
    if adding() || !(inspecting || styling || marking || lensing || room.is_some()) {
       return leave;
    }
@@ -326,7 +326,7 @@ unsafe fn enter(call: &Call) -> Leave {
    }
    if marking {
       // SAFETY: the window and Div belong to this layout call.
-      unsafe { mark_edited(window, div) };
+      unsafe { listen(window, div) };
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };
@@ -496,16 +496,31 @@ pub(super) unsafe fn base_style(interactivity: *mut u8) -> Option<Style> {
 }
 
 /// Points over Discord's "(edited)" mark and hands its presses to
-/// [`crate::edits::PRESS`]. The `Div` is built again each frame, so the
-/// listener is added once per build of it.
+/// [`crate::edits::PRESS`], and those on the message box's + button to
+/// [`crate::upload_click`]. A `Div` is built again each frame, so a listener is
+/// added once per build of it.
 ///
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
-unsafe fn mark_edited(window: usize, div: *mut u8) {
+unsafe fn listen(window: usize, div: *mut u8) {
    // SAFETY: forwarded from the caller.
-   let Some((interactivity, message)) = (unsafe { own_name(window, div) })
-      .and_then(|(interactivity, name, _)| Some((interactivity, crate::edits::marked(name)?)))
-   else {
+   let Some((interactivity, name, stack)) = (unsafe { own_name(window, div) }) else {
+      return;
+   };
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   if name == crate::upload_click::BUTTON
+      && crate::upload_click::wanted()
+      && stack.names(0).any(|id| id == crate::upload_click::BOX)
+   {
+      // SAFETY: the live Div owns this interactivity.
+      unsafe { crate::upload_click::listen(interactivity) };
+   }
+   #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+   let _ = stack;
+   if !crate::edits::clicking() {
+      return;
+   }
+   let Some(message) = crate::edits::marked(name) else {
       return;
    };
    // SAFETY: the live `Div`'s.
