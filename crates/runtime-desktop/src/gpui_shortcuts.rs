@@ -144,6 +144,9 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
    if let Some(result) =
       unsafe { crate::autoscroll::input(window, event, app, layout.tag, *DROP_EVENT.wait()) }
    {
+      // Autoscroll hands a middle press on itself.
+      // SAFETY: the dispatcher's window stays live until it returns.
+      unsafe { crate::ctrl_enter::press_over(window) };
       return result;
    }
    let mut copy = false;
@@ -159,6 +162,7 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
    }
    // SAFETY: the locator validated the live PlatformInput tag and key-down fields.
    if !event.is_null() && unsafe { event.cast::<u32>().read_unaligned() } == layout.tag {
+      crate::ctrl_enter::key_pressed();
       // SAFETY: key-down owns the string and five modifier bytes at these offsets.
       let (ptr, len, control, alt, shift, platform, held) = unsafe {
          (
@@ -231,6 +235,8 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
    }
    // SAFETY: forwards the host's live window, owned event, and app unchanged.
    let mut result = unsafe { original(window, event, app) };
+   // SAFETY: the dispatcher's window stays live until it returns.
+   unsafe { crate::ctrl_enter::press_over(window) };
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    if let crate::elements::lens::Input::PutBack(at) = lens {
       // SAFETY: the dispatcher's window stays live until it returns.

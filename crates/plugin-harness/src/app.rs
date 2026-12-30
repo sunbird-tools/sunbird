@@ -2837,6 +2837,12 @@ impl Page<'_> {
       &self.spec.title
    }
 
+   /// The plugin that opened it.
+   #[must_use]
+   pub fn plugin(&self) -> Option<String> {
+      phoenix_runtime::wasm_page_plugin(self.id)
+   }
+
    fn nodes(&self) -> Vec<&PageNode> {
       let mut found = Vec::new();
       let mut rest = Vec::new();

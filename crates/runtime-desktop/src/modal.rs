@@ -2702,25 +2702,56 @@ pub fn open_page(spec: PageModalSpec) -> u64 {
 
 type OnClose = Arc<dyn Fn() + Send + Sync>;
 
-/// What runs when the user closes the page with this id (its Close button or
-/// the scrim), but not when [`close_page`] closes it, and whether it also
-/// runs when another page takes this one's place.
-static ON_CLOSE: Mutex<Option<(u64, OnClose, bool)>> = Mutex::new(None);
+/// What the user closing a page does.
+struct Closing {
+   page:       u64,
+   /// Runs when the user closes the page (its Close button or the scrim), but
+   /// not when [`close_page`] closes it.
+   run:        OnClose,
+   /// Whether it also runs when another page takes this one's place.
+   on_replace: bool,
+   /// The plugin that opened the page, empty for one of our own.
+   #[cfg_attr(
+      not(any(x86_desktop, target_os = "macos")),
+      expect(dead_code, reason = "only a button that gives the focus back asks")
+   )]
+   plugin:     String,
+}
+
+/// The newest page's, if it has one.
+static ON_CLOSE: Mutex<Option<Closing>> = Mutex::new(None);
 
 /// [`open_page`], running `on_close` on a worker thread when the user closes
 /// it. Only the newest page keeps its `on_close`.
 pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
-   open_page_with(spec, on_close, false)
+   open_page_with(spec, on_close, false, "")
 }
 
 /// [`open_page_closing`] for a page whose `on_close` frees what it holds,
 /// which also runs when another page replaces it. A dialog over it only
 /// covers it. The cleanup has to bear running after its own [`close_page`].
 pub fn open_page_freeing(spec: PageModalSpec, on_close: OnClose) -> u64 {
-   open_page_with(spec, Some(on_close), true)
+   open_page_with(spec, Some(on_close), true, "")
 }
 
-fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bool) -> u64 {
+/// Whether `plugin` opened page `id`.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+fn page_by(id: u64, plugin: &str) -> bool {
+   ON_CLOSE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .is_some_and(|closing| closing.page == id && closing.plugin == plugin)
+}
+
+/// [`open_page_closing`] for a page of `plugin`, or [`open_page_freeing`] with
+/// `on_replace`.
+pub fn open_page_with(
+   spec: PageModalSpec,
+   on_close: Option<OnClose>,
+   on_replace: bool,
+   plugin: &str,
+) -> u64 {
    /// Held from the swap of the close slot to the page going on screen: a
    /// page opened between the two would free one that then ends up shown.
    static OPENING: Mutex<()> = Mutex::new(());
@@ -2729,13 +2760,25 @@ fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bo
    let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
    let replaced = std::mem::replace(
       &mut *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner),
-      on_close.map(|run| (id, run, on_replace)),
+      on_close.map(|run| {
+         Closing {
+            page: id,
+            run,
+            on_replace,
+            plugin: plugin.to_owned(),
+         }
+      }),
    );
    set_active(ActiveModal::Page { id, spec });
    drop(opening);
    // Off this thread, like a close, since the caller can be a plugin holding
    // the engine the cleanup takes.
-   if let Some((_, run, true)) = replaced {
+   if let Some(Closing {
+      run,
+      on_replace: true,
+      ..
+   }) = replaced
+   {
       page_work(move || run());
    }
    id
@@ -2744,8 +2787,8 @@ fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bo
 /// Takes page `id`'s `on_close`, if it still has one.
 fn take_on_close(id: u64) -> Option<OnClose> {
    let mut slot = ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner);
-   if slot.as_ref().is_some_and(|(page, ..)| *page == id) {
-      slot.take().map(|(_, run, _)| run)
+   if slot.as_ref().is_some_and(|closing| closing.page == id) {
+      slot.take().map(|closing| closing.run)
    } else {
       None
    }
@@ -4043,6 +4086,27 @@ fn settings_drawn_recently() -> bool {
 }
 
 fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   {
+      let page = |modal: &ActiveModal| {
+         match modal {
+            ActiveModal::Page { id, .. } => *id,
+            _ => 0,
+         }
+      };
+      // One that fades out is closed.
+      let open = MODAL_OPEN
+         .load(Ordering::Acquire)
+         .then(|| active_modal().active.as_ref().map(page))
+         .flatten();
+      let own = |plugin: &str| open.is_some_and(|page| page_by(page, plugin));
+      // SAFETY: the live Window this render draws into, on GPUI's thread.
+      if unsafe { crate::ctrl_enter::dialog_drawn(window, open.is_some(), own) } {
+         // Text takes what is typed as it was drawn last, with the focus or
+         // without.
+         crate::accessories::invalidate_discord_windows();
+      }
+   }
    if !MODAL_OPEN.load(Ordering::Acquire) {
       IN_SETTINGS.store(false, Ordering::Release);
       clear_modal_selects();
@@ -7147,6 +7211,10 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
+   /// Held by the tests that use the modal actions, which opening a page
+   /// clears.
+   static TEST_LOCK: super::Mutex<()> = super::Mutex::new(());
+
    #[test]
    fn an_update_retires_only_the_sliders_it_dropped() {
       use phoenix_runtime::{
@@ -7318,6 +7386,9 @@ mod tests {
          },
       };
 
+      let _guard = TEST_LOCK
+         .lock()
+         .unwrap_or_else(super::PoisonError::into_inner);
       let first_hits = Arc::new(AtomicUsize::new(0));
       let first_counter = Arc::clone(&first_hits);
       let fp = super::select_fingerprint([("recent", "Most recent"), ("custom", "Custom")]);
@@ -7372,6 +7443,37 @@ mod tests {
 
       super::clear_modal_selects();
       assert!(super::lookup_modal_action(id).is_none());
+   }
+
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[test]
+   fn a_page_belongs_to_the_plugin_that_opened_it() {
+      use std::sync::Arc;
+
+      use super::{
+         PageModalSpec,
+         close_page,
+         open_page_freeing,
+         open_page_with,
+         page_by,
+      };
+
+      let _guard = TEST_LOCK
+         .lock()
+         .unwrap_or_else(super::PoisonError::into_inner);
+      let spec = || {
+         PageModalSpec {
+            title:    String::new(),
+            sections: Vec::new(),
+            frames:   Vec::new(),
+         }
+      };
+      let page = open_page_with(spec(), Some(Arc::new(|| {})), true, "mine");
+      assert!(page_by(page, "mine"));
+      assert!(!page_by(page, "other"));
+      let next = open_page_freeing(spec(), Arc::new(|| {}));
+      assert!(!page_by(next, "mine"), "a page of our own");
+      close_page(next);
    }
 
    #[test]

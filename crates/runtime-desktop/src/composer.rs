@@ -315,6 +315,8 @@ pub mod buttons {
    pub struct Button {
       pub picker:     Option<Picker>,
       pub id:         u64,
+      /// The plugin that added it.
+      pub plugin:     String,
       pub label:      String,
       /// The plugin's ARGB tint.
       pub tint:       Option<u32>,
@@ -1188,13 +1190,13 @@ pub mod buttons {
             if crate::gif_picker::holds(id) {
                crate::gpui_shortcuts::press_after_input(&[b"g"]);
             }
-            let picker = BUTTONS
+            let button = BUTTONS
                .lock()
                .unwrap_or_else(PoisonError::into_inner)
                .iter()
                .find(|button| button.id == id)
-               .and_then(|button| button.picker);
-            let side = if let Some(picker) = picker {
+               .map(|button| (button.picker, button.plugin.clone()));
+            let side = if let Some((Some(picker), _)) = button {
                if event.is_null() {
                   return;
                }
@@ -1213,6 +1215,11 @@ pub mod buttons {
                }
                Some(side)
             } else {
+               #[cfg(any(x86_desktop, target_os = "macos"))]
+               if let Some((_, plugin)) = button {
+                  // SAFETY: GPUI lends this listener the live Window.
+                  unsafe { crate::ctrl_enter::button_pressed(window, plugin) };
+               }
                None
             };
             // Resolve on the UI thread before another draw can reuse the pane.

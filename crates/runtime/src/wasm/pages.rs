@@ -652,6 +652,12 @@ pub(crate) fn is_open(id: u64) -> bool {
    lock(&PAGES).contains_key(&id)
 }
 
+/// The plugin that shows page `id`.
+pub(crate) fn plugin(id: u64) -> Option<String> {
+   let session = lock(&PAGES).get(&id)?.session.upgrade()?;
+   Some(session.shared.name.clone())
+}
+
 /// Forgets page `id`, closing it on screen when the plugin asked.
 pub(crate) fn close(id: u64) {
    let Some(page) = lock(&PAGES).remove(&id) else {

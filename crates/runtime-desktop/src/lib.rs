@@ -283,8 +283,15 @@ pub use safe_mode::begin as begin_safe_mode;
 
 struct Desktop;
 
-/// The slot each mounted wasm button is drawn in, by its id.
-static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::default);
+/// A wasm button on screen: the slot it is drawn in, and its plugin.
+#[derive(Clone)]
+struct Mounted {
+   slot:   MountSlot,
+   plugin: String,
+}
+
+/// The mounted wasm buttons, by id.
+static MOUNTED: LazyLock<Mutex<HashMap<u64, Mounted>>> = LazyLock::new(Mutex::default);
 
 /// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
@@ -1171,7 +1178,7 @@ impl Platform for Desktop {
 
    fn mount_button(
       &self,
-      _plugin: &str,
+      plugin: &str,
       slot: MountSlot,
       id: u64,
       button: &ButtonSpec,
@@ -1189,7 +1196,10 @@ impl Platform for Desktop {
       MOUNTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .insert(id, slot);
+         .insert(id, Mounted {
+            slot,
+            plugin: plugin.to_owned(),
+         });
       self.update_button(id, button);
       Ok(())
    }
@@ -1201,11 +1211,14 @@ impl Platform for Desktop {
       // holds it).
       const DIMMED: u32 = 0x3800_0000;
 
-      let slot = MOUNTED
+      let (slot, plugin) = MOUNTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .get(&id)
-         .copied();
+         .cloned()
+         .map(|mounted| (mounted.slot, mounted.plugin))
+         .unzip();
+      let plugin = plugin.unwrap_or_default();
       let label = button.label.clone();
       let danger = button.style == ButtonStyle::Danger;
       let tint = if danger {
@@ -1228,6 +1241,7 @@ impl Platform for Desktop {
             buttons::set(place, buttons::Button {
                picker: None,
                id,
+               plugin,
                label,
                tint,
                background,
@@ -1257,6 +1271,7 @@ impl Platform for Desktop {
             buttons::Button {
                picker: None,
                id,
+               plugin,
                label,
                tint,
                background,
@@ -1272,7 +1287,8 @@ impl Platform for Desktop {
       let slot = MOUNTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .remove(&id);
+         .remove(&id)
+         .map(|mounted| mounted.slot);
       match slot {
          Some(MountSlot::ComposerActions | MountSlot::AccountActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
@@ -1455,7 +1471,9 @@ impl Platform for Desktop {
          modal::recycle_page_later(None, &[id]);
          phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed);
       });
-      let shown = modal::open_page_closing(page_modal(id, page, true), Some(dismissed));
+      let plugin = phoenix_runtime::wasm_page_plugin(id).unwrap_or_default();
+      let shown =
+         modal::open_page_with(page_modal(id, page, true), Some(dismissed), false, &plugin);
       PAGES
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
