@@ -1,6 +1,7 @@
 [workspace]
 members  = [
   "active-account-badge",
+  "always-animate",
   "always-expand-roles",
   "always-super",
   "anonymise-file-names",
