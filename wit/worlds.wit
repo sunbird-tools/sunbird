@@ -83,6 +83,10 @@ world with-global-shortcuts {
    import global-shortcuts;
 }
 
+world with-ipc {
+   import ipc;
+}
+
 /// Everything a plugin can import or export. A plugin's own world exports only the handlers it
 /// implements; the host takes each one but `lifecycle` as optional.
 world plugin {
@@ -98,6 +102,7 @@ world plugin {
    include with-native;
    include with-gateway-send;
    include with-global-shortcuts;
+   include with-ipc;
    export settings-handler;
    export ui-handler;
    export menu-handler;
@@ -120,4 +125,5 @@ world plugin {
    export stopping-handler;
    export gateway-send-handler;
    export dm-list-handler;
+   export ipc-handler;
 }

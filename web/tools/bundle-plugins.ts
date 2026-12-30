@@ -90,6 +90,7 @@ const discordLoaders = (): Record<string, DiscordLoader> => {
 
 // The runtime reads one manifest field per leading comment line.
 const banner = (m: Phoenix.Manifest) => [
+  m.id && `id ${m.id}`,
   `description ${m.description}`,
   `version ${m.version}`,
   `author ${m.author}`,

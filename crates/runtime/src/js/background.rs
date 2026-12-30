@@ -30,6 +30,7 @@ use crate::{
    arguments::Attachment,
    discord,
    fetch,
+   ipc,
    js::{
       Engine,
       Registry,
@@ -81,6 +82,12 @@ impl Engine {
                   .map(Ok)
             },
             Settlement::Json(Ok(Some(json))) => ctx.json_parse(json).map(Ok),
+            Settlement::Ipc(answer) => {
+               match answer.take() {
+                  Ok(json) => ctx.json_parse(json).map(Ok),
+                  Err(err) => Ok(Err(err.to_string())),
+               }
+            },
             Settlement::Json(Ok(None))
             | Settlement::Picked(Ok(None))
             | Settlement::Saved(Ok(None))
@@ -128,6 +135,7 @@ pub enum Settlement {
    Saved(Result<Option<String>, &'static str>),
    /// `null` for a secret that isn't kept.
    Secret(Result<Option<String>, SecretError>),
+   Ipc(ipc::Answer),
 }
 
 /// Runs `work` on its own thread and returns a promise it settles.
@@ -160,7 +168,10 @@ pub fn in_background<'js>(
 }
 
 /// A promise registered for [`Engine::settle`], and its id.
-fn pending<'js>(ctx: &Ctx<'js>, owner: &str) -> rquickjs::Result<(rquickjs::Promise<'js>, u64)> {
+pub(super) fn pending<'js>(
+   ctx: &Ctx<'js>,
+   owner: &str,
+) -> rquickjs::Result<(rquickjs::Promise<'js>, u64)> {
    static NEXT: AtomicU64 = AtomicU64::new(0);
 
    let (promise, resolve, reject) = ctx.promise()?;

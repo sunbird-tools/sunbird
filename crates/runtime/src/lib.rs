@@ -54,6 +54,7 @@ pub mod gateway;
 pub mod highlight;
 pub mod initial_plugins;
 pub mod installer;
+mod ipc;
 pub mod js;
 pub mod local;
 pub mod located;
@@ -375,6 +376,7 @@ pub struct PluginInfo {
 /// The `// @key value` lines a bundle starts with.
 #[derive(Clone, Debug, Default)]
 pub struct Header {
+   pub id:          Option<String>,
    pub platform:    PluginPlatform,
    pub description: Option<String>,
    pub version:     Option<String>,
@@ -411,6 +413,7 @@ impl From<&str> for Header {
       let mut header = Self::default();
       for (key, value) in banner(source) {
          match key {
+            "id" => header.id = Some(value.to_owned()),
             "description" => header.description = Some(value.to_owned()),
             "version" => header.version = Some(value.to_owned()),
             "author" => header.author = Some(value.to_owned()),

@@ -4356,63 +4356,58 @@ fn parse_choice_options<'js>(options: &Object<'js>) -> rquickjs::Result<Vec<moda
 /// Runs a plugin command the message types out, then the
 /// `phoenix.messages.onSend` hooks and slash commands, against the JSON payload
 /// of an outgoing `POST /channels/<channel_id>/messages` request on desktop.
-pub fn intercept_send_body(
-   engine: Option<&Engine>,
-   channel_id: &str,
-   body: &[u8],
-) -> RequestAction {
-   let run_body = |ctx: Option<&Ctx<'_>>| {
-      let hooked = ctx.is_some_and(|ctx| {
-         ctx.userdata::<Registry<'_>>()
-            .is_some_and(|registry| !registry.interceptors.borrow().is_empty())
-      });
-      let commanded = ctx.is_some_and(|ctx| {
-         ctx.userdata::<Desktop<'_>>()
-            .is_some_and(|registry| !registry.commands.borrow().is_empty())
-      });
-      if !hooked
-         && !commanded
-         && !phoenix_runtime::wasm_intercepts_sends()
-         && !phoenix_runtime::wasm::commands::has_commands()
-      {
-         return RequestAction::Pass;
-      }
-      let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(body) else {
-         return RequestAction::Pass;
-      };
-      let Some(original) = payload
-         .get("content")
-         .and_then(serde_json::Value::as_str)
-         .map(str::to_owned)
-      else {
-         return RequestAction::Pass;
-      };
-      let typed = match commands::typed(&original) {
-         Some((name, args)) => commands::run_any(ctx, name, Input::Typed(args), channel_id),
-         None => Outcome::Unknown,
-      };
-      let value = match typed {
-         Outcome::Unknown => original.clone(),
-         Outcome::Nothing => return RequestAction::Drop,
-         Outcome::Send(text) => text,
-      };
-      let value = match ctx {
-         Some(ctx) => intercept_text(ctx, channel_id, value),
-         None => Some(value),
-      };
-      let Some(value) = value.and_then(|value| phoenix_runtime::wasm_on_send(value, Some(channel_id)))
-      else {
-         return RequestAction::Drop;
-      };
-      if value == original {
-         return RequestAction::Pass;
-      }
-      if let Some(obj) = payload.as_object_mut() {
-         obj.insert("content".to_owned(), serde_json::Value::String(value));
-      }
-      serde_json::to_vec(&payload).map_or(RequestAction::Pass, RequestAction::Replace)
+pub fn intercept_send_body(channel_id: &str, body: &[u8]) -> RequestAction {
+   let scripted = phoenix_runtime::engine().is_some_and(|engine| {
+      engine.with(|ctx| {
+         let hooked = ctx
+            .userdata::<Registry<'_>>()
+            .is_some_and(|registry| !registry.interceptors.borrow().is_empty());
+         let commanded = ctx
+            .userdata::<Desktop<'_>>()
+            .is_some_and(|registry| !registry.commands.borrow().is_empty());
+         hooked || commanded
+      })
+   });
+   if !scripted
+      && !phoenix_runtime::wasm_intercepts_sends()
+      && !phoenix_runtime::wasm::commands::has_commands()
+   {
+      return RequestAction::Pass;
+   }
+   let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(body) else {
+      return RequestAction::Pass;
    };
-   engine.map_or_else(|| run_body(None), |engine| engine.with(|ctx| run_body(Some(&ctx))))
+   let Some(original) = payload
+      .get("content")
+      .and_then(serde_json::Value::as_str)
+      .map(str::to_owned)
+   else {
+      return RequestAction::Pass;
+   };
+   let typed = match commands::typed(&original) {
+      Some((name, args)) => commands::run_any(name, Input::Typed(args), channel_id),
+      None => Outcome::Unknown,
+   };
+   let value = match typed {
+      Outcome::Unknown => original.clone(),
+      Outcome::Nothing => return RequestAction::Drop,
+      Outcome::Send(text) => text,
+   };
+   let value = match phoenix_runtime::engine() {
+      Some(engine) => engine.with(|ctx| intercept_text(&ctx, channel_id, value)),
+      None => Some(value),
+   };
+   let Some(value) = value.and_then(|value| phoenix_runtime::wasm_on_send(value, Some(channel_id)))
+   else {
+      return RequestAction::Drop;
+   };
+   if value == original {
+      return RequestAction::Pass;
+   }
+   if let Some(obj) = payload.as_object_mut() {
+      obj.insert("content".to_owned(), serde_json::Value::String(value));
+   }
+   serde_json::to_vec(&payload).map_or(RequestAction::Pass, RequestAction::Replace)
 }
 
 /// Counts the handler toward the emoji unlock. Desktop has no picker presses

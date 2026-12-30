@@ -32,7 +32,7 @@ pub enum PermissionError {
    #[error(
       "@permissions: {0} is not one of gateway, rewrite, gateway-send, discord, discord-read, \
        discord-write, http, links, database, files, file-picker, messages, global-shortcuts, \
-       hooks, native"
+       ipc, hooks, native"
    )]
    Unknown(String),
 }
@@ -68,6 +68,8 @@ pub enum Permission {
    /// Shortcuts pressed in any app, and recording one, which takes the next key
    /// pressed anywhere.
    GlobalShortcuts,
+   /// Calling and exposing services to other plugins.
+   Ipc,
    /// Host modules and the raw view tree.
    Hooks,
    /// `phoenix.native` and the plugin's own native library, which reaches
@@ -91,6 +93,7 @@ impl Permission {
          Self::FilePicker => "Pick files",
          Self::Messages => "Messages",
          Self::GlobalShortcuts => "Global shortcuts",
+         Self::Ipc => "Inter-plugin communication",
          Self::Hooks => "Hooks",
          Self::Native => "Native code",
       }
@@ -111,6 +114,7 @@ impl Permission {
          Self::FilePicker => "read files you choose on a phone",
          Self::Messages => "read and rewrite",
          Self::GlobalShortcuts => "keys pressed in any app",
+         Self::Ipc => "exchange data with other plugins",
          Self::Hooks => "full access",
          Self::Native => "runs its own code, unchecked",
       }
@@ -132,6 +136,7 @@ impl fmt::Display for Permission {
          Self::FilePicker => "file-picker",
          Self::Messages => "messages",
          Self::GlobalShortcuts => "global-shortcuts",
+         Self::Ipc => "ipc",
          Self::Hooks => "hooks",
          Self::Native => "native",
       })
@@ -155,6 +160,7 @@ impl FromStr for Permission {
          "file-picker" => Ok(Self::FilePicker),
          "messages" => Ok(Self::Messages),
          "global-shortcuts" => Ok(Self::GlobalShortcuts),
+         "ipc" => Ok(Self::Ipc),
          "hooks" => Ok(Self::Hooks),
          "native" => Ok(Self::Native),
          _ => Err(PermissionError::Unknown(name.to_owned())),
@@ -552,6 +558,7 @@ impl Permissions {
                      | Permission::Files
                      | Permission::FilePicker
                      | Permission::Database
+                     | Permission::Ipc
                ) && declared.contains(&Permission::Hooks))
          },
       }
@@ -815,6 +822,7 @@ mod tests {
          Permission::Files,
          Permission::FilePicker,
          Permission::Database,
+         Permission::Ipc,
          Permission::GlobalShortcuts,
          Permission::Links,
          Permission::Native,

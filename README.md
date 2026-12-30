@@ -273,6 +273,7 @@ Both TypeScript manifests and Rust plugin attributes accept a single target (`pl
 | `phoenix.stores` | Read-only SQL over Phoenix's local cache. |
 | `phoenix.discord` | Discord API calls in your session, plus request and response interceptors. |
 | `phoenix.fetch` | HTTP requests to other hosts. |
+| `phoenix.ipc` | Services plugins offer each other: calls, events, and which ones are running. |
 | `phoenix.bridge` | Android host modules by number, for low-level work. |
 | `phoenix.themes` | `.theme.css` and `.theme.json` themes on Desktop Phoenix and phones, when the current build supports them. |
 
@@ -289,7 +290,8 @@ Declare only what a plugin uses. Settings, storage, logging, commands, and high-
 - `messages`: reading and rewriting message and composer text through `messages`
 - `gateway-send`: changing or dropping the gateway frames the client sends, like presence and voice state, through `gateway.onSend`
 - `global-shortcuts`: shortcuts pressed in any app through `ui.addGlobalShortcut`, and recording one with `ui.recordShortcut` while the plugin's settings page is open (Windows only)
-- `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `files`, `file-picker`, `global-shortcuts` and `links`.
+- `ipc`: offering services to other plugins and using theirs through `ipc`, under the id in the plugin's `// @id` line
+- `hooks`: host modules through `bridge` and the raw view tree. It includes the permissions above except `files`, `file-picker`, `global-shortcuts`, `links` and `ipc`.
 
 Each plugin page in Settings lists what the plugin can reach. An update that asks for more than the copy you have is refused until you remove the plugin and install it again.
 
@@ -303,7 +305,7 @@ A few notes from the type file are worth knowing before you start:
 
 ### Rust plugins
 
-The plugins in this repository are Rust crates in the [`plugins/`](plugins/) workspace, each compiled to a WebAssembly component against [`sunbird-sdk`](crates/sdk). The SDK is a plugin's one dependency: it re-exports the `wit-bindgen` bindings for the `sunbird:plugin` interface in [`wit/`](wit/), so a plugin's component imports exactly the grants it declares. A plugin is one `impl Plugin` behind `#[sunbird_sdk::plugin(..)]`. The attribute carries the manifest (`description`, `version`, `author`, and the optional `platform`, `enabled`, `warning`, `unlisted`, `restart`, `min_sunbird` and `min_discord`) plus `grants`, `tags` (the enum its handlers receive) and `settings` (a `#[derive(Settings)]` struct that becomes the plugin's settings page). Only the handlers the `impl` defines are exported.
+The plugins in this repository are Rust crates in the [`plugins/`](plugins/) workspace, each compiled to a WebAssembly component against [`sunbird-sdk`](crates/sdk). The SDK is a plugin's one dependency: it re-exports the `wit-bindgen` bindings for the `sunbird:plugin` interface in [`wit/`](wit/), so a plugin's component imports exactly the grants it declares. A plugin is one `impl Plugin` behind `#[sunbird_sdk::plugin(..)]`. The attribute carries the manifest (`description`, `version`, `author`, and the optional `id`, `platform`, `enabled`, `warning`, `unlisted`, `restart`, `min_sunbird` and `min_discord`) plus `grants`, `tags` (the enum its handlers receive) and `settings` (a `#[derive(Settings)]` struct that becomes the plugin's settings page). Only the handlers the `impl` defines are exported.
 
 ```rust
 use std::cell::RefCell;
@@ -354,7 +356,7 @@ Start from [`plugins/example`](plugins/example/src/lib.rs) for a tour of the API
 
 A new plugin is a `plugins/<name>/` crate with a `Cargo.toml` and `src/lib.rs`, added to the members of [`plugins/Cargo.toml`](plugins/Cargo.toml). Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to build one plugin for testing; it needs the nightly toolchain that `plugins/rust-toolchain.toml` pins and `wasm-opt` from Binaryen (install it separately or set `WASM_OPT` to its path). On Windows, with the local debug shell enabled for the target client, `.\scripts\dev.ps1 -HotReload my-plugin` bundles it and reloads it through that shell. Leave that shell off outside development, because it can run code with your Discord session. For tests, `nu scripts/test-plugins.nu --linux <discord-phoenix> my_plugin` runs a plugin's `crates/plugin-harness` scenarios against a Discord build; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), `gateway_send` for the frames the client sends, and `global_shortcuts` for shortcuts pressed in any app. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
+Rust plugins declare `grants` instead of `// @permissions`: `gateway` for gateway events and the message cache, `rewrite` to change or drop them, `discord_read` and `discord_write` for Discord API calls as you, `http` for `fetch`-style requests to other hosts, `messages` for outgoing message text, `native` for loading native libraries (which asks the user first), `gateway_send` for the frames the client sends, `global_shortcuts` for shortcuts pressed in any app, and `ipc` (with an `id`) for services shared with other plugins. Each grant adds the matching `with-*` world from [`wit/worlds.wit`](wit/worlds.wit), and a handler that needs a grant the plugin did not declare fails to compile.
 
 With `grants: [files]`, Rust plugins can [save new files](wit/files.wit) on Windows, macOS and Linux (Zenity or KDialog). `files::save_as("chat.html".into()).await?` shows Save As and returns `None` on cancel. For related files, `files::new_folder()?` creates a fresh directory under Sunbird's `exports`. Use `folder.create("chat.html")?` for each file and `folder.show().await?` to reveal the folder. Both flows support `file.write(chunk).await?` and `file.name()` for relative links. Plugins cannot read files or overwrite existing names. Android and iOS return `not-on-this-platform`.
 

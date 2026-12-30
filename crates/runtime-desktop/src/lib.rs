@@ -278,6 +278,7 @@ use crate::os::{
    Os,
 };
 
+pub use js::ui::intercept_send_body;
 #[cfg(target_os = "linux")]
 pub use safe_mode::begin as begin_safe_mode;
 

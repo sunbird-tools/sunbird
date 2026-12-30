@@ -1844,7 +1844,7 @@ fn run(
       answer(Done::Ran(None));
       attach(name, &files, arguments)?
    };
-   let text = sent(name, js::run_now(name, Input::Picked(arguments), channel));
+   let text = sent(name, js::run_any(name, Input::Picked(arguments), channel));
    (!answer(Done::Ran(text.clone()))).then_some(text).flatten()
 }
 

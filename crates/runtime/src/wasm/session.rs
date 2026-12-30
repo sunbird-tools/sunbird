@@ -661,6 +661,9 @@ impl Clock {
    }
 }
 
+/// When a timer fires, and its number among those that fire then.
+pub(crate) type TimerKey = (Instant, u64);
+
 /// What the executor runs at a deadline.
 enum Timer {
    Wake(oneshot::Sender<()>),
@@ -670,7 +673,7 @@ enum Timer {
 /// The thread that steps every session and fires every timer.
 pub(crate) struct Exec {
    ready:  Mutex<VecDeque<Arc<Session>>>,
-   timers: Mutex<BTreeMap<(Instant, u64), Timer>>,
+   timers: Mutex<BTreeMap<TimerKey, Timer>>,
    thread: thread::Thread,
    /// Whether the executor is between waking and parking.
    busy:   AtomicBool,
@@ -718,8 +721,12 @@ impl Exec {
    }
 
    /// Runs `run` on the executor thread after `wait`.
-   pub(crate) fn after(&self, wait: Duration, run: Box<dyn FnOnce() + Send>) {
-      self.add(wait, Timer::Run(run));
+   pub(crate) fn after(&self, wait: Duration, run: Box<dyn FnOnce() + Send>) -> TimerKey {
+      self.add(wait, Timer::Run(run))
+   }
+
+   pub(crate) fn cancel(&self, timer: TimerKey) {
+      lock(&self.timers).remove(&timer);
    }
 
    /// Resolves after `wait`.
@@ -729,11 +736,12 @@ impl Exec {
       rx
    }
 
-   fn add(&self, wait: Duration, timer: Timer) {
+   fn add(&self, wait: Duration, timer: Timer) -> TimerKey {
       static NEXT: AtomicU64 = AtomicU64::new(0);
-      let at = Instant::now() + wait;
-      lock(&self.timers).insert((at, NEXT.fetch_add(1, Ordering::Relaxed)), timer);
+      let key = (Instant::now() + wait, NEXT.fetch_add(1, Ordering::Relaxed));
+      lock(&self.timers).insert(key, timer);
       self.thread.unpark();
+      key
    }
 
    /// Fires due timers between steps, so a session that keeps waking itself

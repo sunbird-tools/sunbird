@@ -1414,6 +1414,7 @@ dependencies = [
  "misstep",
  "phoenix-hook",
  "phoenix-runtime",
+ "phoenix-runtime-desktop",
  "phoenix-sigs",
  "rquickjs",
  "rusqlite",
