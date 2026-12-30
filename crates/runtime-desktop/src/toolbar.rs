@@ -312,7 +312,7 @@ fn add(toolbar: *mut u8, button: &HeaderButton, cx: *mut c_void) {
 unsafe extern "C" fn on_click(
    data: *const u64,
    _event: *const c_void,
-   _window: *mut c_void,
+   window: *mut c_void,
    _app: *mut c_void,
 ) {
    if data.is_null() {
@@ -320,6 +320,8 @@ unsafe extern "C" fn on_click(
    }
    // SAFETY: `data` is the `u64` in the `RcBox` `add` made.
    let id = unsafe { data.read() };
+   // SAFETY: GPUI lends its click handlers the live window.
+   crate::popover::pressed(id, unsafe { crate::elements::pointer(window) });
    let _ = worker().send(id);
 }
 

@@ -269,6 +269,8 @@ struct ThemeState {
    home:              Option<PathBuf>,
    config:            ThemeConfig,
    active_spec:       Option<CachedSpec>,
+   /// The rules for the elements plugins hide, over any theme's.
+   hiding:              Option<Arc<Elements>>,
    /// Whether an ephemeral JS override (`setCss`) is
    /// currently displayed on screen instead of the persisted `themes.json`
    /// stack.
@@ -299,6 +301,7 @@ impl Default for ThemeState {
          home:                None,
          config:              ThemeConfig::default(),
          active_spec:         None,
+         hiding:              None,
          ephemeral_active:    false,
          base:                None,
          patched_installed:   false,
@@ -1000,6 +1003,49 @@ fn sync_radius_scale(scale: Option<f32>) -> u32 {
    bits
 }
 
+/// Publishes the element rules of `spec` and those that hide elements.
+fn apply_elements(state: &ThemeState, spec: Option<&CachedSpec>) {
+   let source = match state.config.active.as_deref() {
+      _ if state.ephemeral_active => "CSS set by a plugin",
+      Some(file) => file,
+      None => "quick CSS",
+   };
+   let theme = spec.map(|spec| &spec.elements);
+   let joined = match (theme, &state.hiding) {
+      (Some(theme), Some(hiding)) => Some(Arc::new(theme.followed_by(hiding))),
+      (theme, hiding) => theme.or(hiding.as_ref()).map(Arc::clone),
+   };
+   crate::elements::apply(joined.as_ref(), source, state.home.as_deref());
+}
+
+/// The rules that hide what each of `selectors` names.
+fn hiding<'a>(selectors: impl Iterator<Item = &'a str>) -> Option<Elements> {
+   let css = selectors.fold(String::new(), |css, selector| {
+      css + selector + " { display: none; }\n"
+   });
+   (!css.is_empty()).then(|| ThemeSpec::parse_css(&css).elements())
+}
+
+/// Whether `text` is one selector whose elements [`hide_elements`] can hide.
+#[must_use]
+pub fn is_selector(text: &str) -> bool {
+   !text.contains(['{', '}'])
+      && hiding(std::iter::once(text)).is_some_and(|rules| rules.problems.is_empty())
+}
+
+/// Hides exactly the elements `selectors` name, whatever the theme does.
+pub fn hide_elements<'a>(selectors: impl Iterator<Item = &'a str>) {
+   let hiding = hiding(selectors).map(Arc::new);
+   let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   if state.hiding == hiding {
+      return;
+   }
+   state.hiding = hiding;
+   apply_elements(&state, state.active_spec.as_ref());
+   drop(state);
+   request_apply();
+}
+
 /// Shows `spec`, or Discord's own look where it is `None`, once the UI thread
 /// draws, and publishes what hooks read without the state lock: the radius
 /// scale and the element rules. Returns whether it themes anything.
@@ -1014,16 +1060,7 @@ fn publish(spec: Option<CachedSpec>, by_plugin: bool) -> bool {
       .as_ref()
       .and_then(|spec| spec.for_mode(base_mode).radius_scale);
    let _ = sync_radius_scale(scale);
-   let source = match state.config.active.as_deref() {
-      _ if by_plugin => "CSS set by a plugin",
-      Some(file) => file,
-      None => "quick CSS",
-   };
-   crate::elements::apply(
-      spec.as_ref().map(|spec| &spec.elements),
-      source,
-      state.home.as_deref(),
-   );
+   apply_elements(&state, spec.as_ref());
    let active = spec.is_some();
    let changed = state.active_spec != spec;
    let drawn = state.base.is_some();

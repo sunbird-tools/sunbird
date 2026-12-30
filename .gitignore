@@ -98,6 +98,7 @@
 !plugins/*/src/**/*.png
 !plugins/*/src/**/*.rs
 !plugins/*/src/**/*.ts
+!plugins/expression-picker/src/emoji.txt
 !plugins/tsconfig.json
 
 !scripts/

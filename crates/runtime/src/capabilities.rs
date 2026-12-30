@@ -90,7 +90,9 @@ impl PageControl {
          | Self::Panes
          | Self::ContextMenu
          | Self::ServerIcon
-         | Self::Tabs => Err(UiRefusal::NotOnThisPlatform),
+         | Self::Tabs
+         | Self::Tile
+         | Self::Gallery => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }

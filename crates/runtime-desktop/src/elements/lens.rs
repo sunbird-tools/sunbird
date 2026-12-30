@@ -621,6 +621,46 @@ pub unsafe fn input(event: *mut u8) -> Input {
    Input::Pass
 }
 
+/// Where the pointer was as the wheel turned, and by how many pixels, a page
+/// going down for less than zero. None for any other event.
+///
+/// # Safety
+/// `event` is null or the live `PlatformInput` the dispatcher was handed.
+pub unsafe fn wheel(event: *const u8) -> Option<([f32; 2], f32)> {
+   let at = &LOCATED.get()?.input;
+   // SAFETY: the locator read these fields of this enum off the dispatcher,
+   // and the tag says the event has them.
+   unsafe {
+      if event.is_null() || event.cast::<u32>().read_unaligned() != at.wheel.tag {
+         return None;
+      }
+      let position = event
+         .add(at.wheel.position)
+         .cast::<[f32; 2]>()
+         .read_unaligned();
+      let [x, y] = event.add(at.delta + 4).cast::<[f32; 2]>().read_unaligned();
+      let lines = event.add(at.delta).cast::<u32>().read_unaligned() == 1;
+      #[expect(clippy::cast_possible_truncation, reason = "a hundred pixels a notch")]
+      let turned = (x + y) * if lines { (NOTCH / LINES) as f32 } else { 1.0 };
+      turned.is_finite().then_some((position, turned))
+   }
+}
+
+/// Where the pointer is in `window`.
+///
+/// # Safety
+/// `window` is null or a live GPUI window.
+pub unsafe fn pointer(window: *const c_void) -> Option<(f32, f32)> {
+   let at = LOCATED.get()?.input.pointer;
+   if window.is_null() {
+      return None;
+   }
+   // SAFETY: the window's pointer position, where the dispatcher writes each
+   // event's.
+   let [x, y] = unsafe { window.cast::<[f32; 2]>().byte_add(at).read_unaligned() };
+   (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
 /// Returns the window's pointer to `at`, where [`input`] took it from.
 ///
 /// # Safety

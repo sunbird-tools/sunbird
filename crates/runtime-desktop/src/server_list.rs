@@ -55,6 +55,8 @@ use crate::{
 /// A plugin's button, as drawn.
 pub struct Button {
    pub id:    u64,
+   /// Among the plugins' buttons, the lowest first.
+   pub order: i32,
    pub label: String,
    pub ghost: bool,
 }
@@ -171,6 +173,7 @@ pub fn set(button: Button) {
    } else {
       buttons.push(button);
    }
+   buttons.sort_by_key(|button| button.order);
    drop(buttons);
    REMEASURE.store(true, Ordering::Release);
    invalidate();
@@ -421,7 +424,7 @@ const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
 unsafe fn press(
    data: *const u8,
-   _event: *mut u8,
+   event: *mut u8,
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
@@ -432,7 +435,9 @@ unsafe fn press(
          && modal::hovered(hitbox, window)
          && let Some(tx) = worker()
       {
-         let _ = tx.send(data as u64);
+         let id = data as u64;
+         crate::popover::pressed(id, crate::double_click::press_position(event.cast()));
+         let _ = tx.send(id);
       }
    });
 }

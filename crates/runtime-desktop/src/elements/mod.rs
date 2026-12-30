@@ -172,6 +172,28 @@ use crate::{
    notices,
 };
 
+/// Where the pointer is in `window`, on the builds that know.
+///
+/// # Safety
+/// `window` is null or a live GPUI window.
+#[cfg_attr(
+   not(all(x86_desktop, any(windows, target_os = "linux"))),
+   expect(
+      clippy::missing_const_for_fn,
+      reason = "the other builds read the window"
+   )
+)]
+pub unsafe fn pointer(window: *const c_void) -> Option<(f32, f32)> {
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   // SAFETY: forwarded from the caller.
+   return unsafe { lens::pointer(window) };
+   #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+   {
+      let _ = window;
+      None
+   }
+}
+
 /// What the hooks need from the binary, found in `install`.
 struct Found {
    layout: ElementLayout,

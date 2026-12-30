@@ -162,10 +162,10 @@ fn body_id(id: u64) -> String {
    format!("sunbird-panel-{id}")
 }
 
-/// Whether a panel is open at all, which the shared page press handlers ask
-/// before they answer with no modal on screen.
+/// Whether a panel or a popover is open at all, which the shared page press
+/// handlers ask before they answer with no modal on screen.
 pub fn any() -> bool {
-   !panels().is_empty()
+   crate::popover::page().is_some() || !panels().is_empty()
 }
 
 fn panels() -> MutexGuard<'static, Vec<FloatingPanel>> {
@@ -350,7 +350,7 @@ pub fn close(id: u64) -> bool {
 /// modal as, its body by the wasm page's own id or, for a JS panel, by the
 /// sections the plugin numbered. Only the spaces it drew in are named, since
 /// the counters overlap and a stray key would free another page's boxes.
-fn recycle(id: u64, wasm: bool) {
+pub fn recycle(id: u64, wasm: bool) {
    let header = crate::modal::page_outside_modal(id);
    let nodes: &[u64] = if wasm { &[id, header] } else { &[header] };
    crate::modal::recycle_fields((!wasm).then_some(id), nodes);
@@ -631,7 +631,11 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    // A close that lands between this snapshot and the draw below leaves a
    // table the draw registers into again, so each frame drops the tables of
    // panels the list no longer holds.
-   crate::modal::retain_panel_actions(&drawn.iter().map(|panel| panel.id).collect::<Vec<u64>>());
+   let open = drawn
+      .iter()
+      .map(|panel| panel.id)
+      .chain(crate::popover::page());
+   crate::modal::retain_panel_actions(&open.collect::<Vec<u64>>());
    // Plugins and the server row can need this stack's bounds without a panel.
    let measures = cfg!(all(target_os = "linux", x86_desktop))
       && (SIZE_REQUESTED.load(Ordering::Relaxed) || crate::elements::pads_body());

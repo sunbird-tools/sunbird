@@ -599,7 +599,7 @@ const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
 unsafe fn mouse_press(
    data: *const u8,
-   _event: *mut u8,
+   event: *mut u8,
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
@@ -607,7 +607,9 @@ unsafe fn mouse_press(
 ) {
    let _ = panic::catch_unwind(|| {
       if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
-         press(data as u64);
+         let id = data as u64;
+         crate::popover::pressed(id, crate::double_click::press_position(event.cast()));
+         press(id);
       }
    });
 }

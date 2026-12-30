@@ -29,6 +29,7 @@ members  = [
   "edit-users",
   "emoji-spam",
   "example",
+  "expression-picker",
   "fake-profile-themes",
   "favorite-anything",
   "fix-embeds",

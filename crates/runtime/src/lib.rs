@@ -137,6 +137,7 @@ pub use platform::{
    Picker,
    Piece,
    Platform,
+   PopoverLook,
    ProgressSpec,
    Rendered,
    RoleColorPlace,
@@ -822,6 +823,12 @@ pub fn wasm_edited_click(message: u64) {
 /// Passes what the user did on wasm page `page` to the plugin that opened it.
 pub fn wasm_page_event(page: u64, event: PageEvent) {
    wasm::pages::event(page, event);
+}
+
+/// The plugin that shows wasm page `page`.
+#[must_use]
+pub fn wasm_page_plugin(page: u64) -> Option<String> {
+   wasm::pages::plugin(page)
 }
 
 /// Tells the plugin behind wasm profile tab `tab` that it opened on `user`.

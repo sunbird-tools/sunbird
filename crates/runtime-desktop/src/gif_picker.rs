@@ -411,6 +411,7 @@ pub fn set_button(button: Button, menu: Vec<MenuEntry>) {
       },
       None => buttons.push(Entry { button, menu }),
    }
+   buttons.sort_by_key(|entry| entry.button.order);
    drop(buttons);
    accessories::invalidate_discord_windows();
 }

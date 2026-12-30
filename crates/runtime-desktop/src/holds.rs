@@ -71,6 +71,8 @@ pub enum Hold {
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
+   /// The elements a theme's selector names.
+   HiddenElement(String),
    NoF1,
    Spotify(Tweak),
    SpotifyPremium,
@@ -103,6 +105,13 @@ struct Held {
 }
 
 impl Hold {
+   /// Hides the elements `selector` names, a theme's selector that starts with
+   /// an id. None for any other text.
+   pub fn hidden_element(selector: &str) -> Option<Self> {
+      (selector.starts_with('#') && crate::mana_theme::is_selector(selector))
+         .then(|| Self::HiddenElement(selector.to_owned()))
+   }
+
    /// What the hold patches, for a plugin whose hold this build lacks.
    const fn what(&self) -> &'static str {
       match self {
@@ -128,6 +137,7 @@ impl Hold {
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
+         Self::HiddenElement(_) => "parts of Discord's window",
          Self::NoF1 => "F1 key",
          Self::Spotify(_) => "Spotify",
          Self::SpotifyPremium => "Spotify profile",
@@ -299,6 +309,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
+      Hold::HiddenElement(_) => crate::elements::supported(),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => crate::embed_script::hooked(),
@@ -391,6 +402,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::SuperReactions
          | Hold::HiddenCalls
          | Hold::HiddenRow(_)
+         | Hold::HiddenElement(_)
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::SilentAlert(_)
@@ -529,6 +541,13 @@ fn apply(held: &[Held]) {
    composer::hide_rows(held.iter().filter_map(|entry| {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
    }));
+   crate::mana_theme::hide_elements(held.iter().filter_map(|entry| {
+      if let Hold::HiddenElement(selector) = &entry.hold {
+         Some(selector.as_str())
+      } else {
+         None
+      }
+   }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    crate::embed_script::set(
@@ -537,4 +556,18 @@ fn apply(held: &[Held]) {
          .iter()
          .any(|entry| entry.hold == Hold::YoutubeEmbedUnblock),
    );
+}
+
+#[cfg(test)]
+mod tests {
+   use super::Hold;
+
+   #[test]
+   fn a_selector_that_starts_with_an_id_names_elements_to_hide() {
+      let hides = |selector: &str| Hold::hidden_element(selector).is_some();
+      assert!(hides("#composer-scroller #sticker"));
+      assert!(!hides("composer.gift"));
+      assert!(!hides("#one { width: 0; } #two"));
+      assert!(!hides("#one:no-such-state(2)"));
+   }
 }

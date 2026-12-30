@@ -18,6 +18,9 @@ static KEYS: Mutex<Vec<(Shortcut, usize)>> = Mutex::new(Vec::new());
 static WORKER: OnceLock<mpsc::Sender<Shortcut>> = OnceLock::new();
 /// The wasm plugins' shortcuts by their ids.
 static WASM: Mutex<Vec<(u64, Shortcut)>> = Mutex::new(Vec::new());
+/// Those without Ctrl and Alt, each with its plugin, whose open popover they
+/// need.
+static BARE: Mutex<Vec<(u64, String, Shortcut)>> = Mutex::new(Vec::new());
 /// Takes the next shortcut pressed instead of its handlers while a settings
 /// page records one, and says whether it did.
 type Recorder = Box<dyn FnOnce(&Shortcut) -> bool + Send>;
@@ -34,14 +37,25 @@ pub fn stop_recording() {
    RECORDING.lock().unwrap_or_else(PoisonError::into_inner).take();
 }
 
-/// Holds `shortcut` for wasm shortcut `id`.
-pub fn hold_wasm(id: u64, shortcut: Shortcut) {
+/// Holds `shortcut` for wasm shortcut `id` of `plugin`.
+pub fn hold_wasm(id: u64, plugin: &str, shortcut: Shortcut) {
+   if !shortcut.ctrl && !shortcut.alt {
+      BARE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .push((id, plugin.to_owned(), shortcut));
+      return;
+   }
    hold(&shortcut);
    WASM.lock().unwrap_or_else(PoisonError::into_inner).push((id, shortcut));
 }
 
 /// Lets wasm shortcut `id` go.
 pub fn release_wasm(id: u64) {
+   BARE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .retain(|(held, ..)| *held != id);
    let mut wasm = WASM.lock().unwrap_or_else(PoisonError::into_inner);
    let Some(at) = wasm.iter().position(|(held, _)| *held == id) else {
       return;
@@ -143,6 +157,31 @@ pub fn take(key: &str, mods: Modifiers, held: bool) -> bool {
       })
       .map(|(shortcut, _)| shortcut.clone());
    shortcut.is_some_and(|shortcut| held || worker().send(shortcut).is_ok())
+}
+
+/// Hands `key`, pressed without Ctrl and Alt over a popover of `plugin`, to
+/// that plugin. False when it holds no such key.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub fn take_bare(plugin: &str, key: &str, shift: bool, held: bool) -> bool {
+   let ids = BARE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .filter(|(_, owner, shortcut)| {
+         owner == plugin && shortcut.shift == shift && shortcut.key.eq_ignore_ascii_case(key)
+      })
+      .map(|&(id, ..)| id)
+      .collect::<Vec<_>>();
+   if ids.is_empty() {
+      return false;
+   }
+   if !held {
+      crate::modal::page_work(move || {
+         ids.into_iter()
+            .for_each(phoenix_runtime::wasm_button_pressed);
+      });
+   }
+   true
 }
 
 fn worker() -> &'static mpsc::Sender<Shortcut> {
@@ -1306,5 +1345,32 @@ pub mod linux {
          let held = tap_modifiers();
          assert_eq!((held.ctrl, held.shift), expected);
       }
+   }
+}
+
+#[cfg(all(test, any(x86_desktop, target_os = "macos")))]
+mod tests {
+   use phoenix_runtime::ShortcutSpec;
+
+   use super::{
+      hold_wasm,
+      release_wasm,
+      take_bare,
+   };
+
+   #[test]
+   fn a_key_without_ctrl_and_alt_is_taken_for_its_own_plugin() {
+      let tab = ShortcutSpec {
+         key:   "tab".into(),
+         ctrl:  false,
+         shift: true,
+         alt:   false,
+      };
+      hold_wasm(1, "one", tab);
+      assert!(take_bare("one", "tab", true, true));
+      assert!(!take_bare("one", "tab", false, true));
+      assert!(!take_bare("two", "tab", true, true));
+      release_wasm(1);
+      assert!(!take_bare("one", "tab", true, true));
    }
 }

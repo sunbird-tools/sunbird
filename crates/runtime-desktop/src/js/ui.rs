@@ -2195,13 +2195,15 @@ fn open_page<'js>(
       modal::recycle_page_later(Some(page_id), &[]);
       forget_page_callbacks(page_id);
    });
-   let modal_id = modal::open_page_freeing(
+   let modal_id = modal::open_page_with(
       PageModalSpec {
          title,
          sections,
          frames,
       },
-      dismissed,
+      Some(dismissed),
+      true,
+      plugin,
    );
    if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
       *registry.open_page.borrow_mut() = Some(OpenPage {
@@ -2553,6 +2555,7 @@ fn profile_sections<'js>(
                   on_press: Arc::new(move || {
                      modal::open_prompt(Prompt {
                         title:     title.clone(),
+                        submit:    "Send",
                         on_submit: Arc::new(move |text| invoke_page_button(btn_id, Some(text))),
                      });
                   }),
@@ -2593,10 +2596,9 @@ fn hide<'js>(ctx: &Ctx<'js>, plugin: &str, id: &str) -> rquickjs::Result<Functio
       "composer.gift" => hold_handle(ctx, plugin, Hold::HiddenGift),
       "dm.call" => hold_handle(ctx, plugin, Hold::HiddenCalls),
       _ => {
-         let Some(row) = crate::composer::Row::named(id) else {
-            return noop_handle(ctx);
-         };
-         hold_handle(ctx, plugin, Hold::HiddenRow(row))
+         let hold = Hold::hidden_element(id)
+            .or_else(|| crate::composer::Row::named(id).map(Hold::HiddenRow));
+         hold.map_or_else(|| noop_handle(ctx), |hold| hold_handle(ctx, plugin, hold))
       },
    }
 }
@@ -2793,15 +2795,17 @@ fn add_composer_button<'js>(
       .borrow_mut()
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
-   let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
-   buttons::set(place, Button {
+   let state = Rc::new(RefCell::new(Button {
       picker,
       id,
+      order: 0,
+      plugin: plugin.to_owned(),
       label,
       tint,
       background: None,
       icon,
-   });
+   }));
+   buttons::set(place, state.borrow().clone());
 
    let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
@@ -2844,28 +2848,20 @@ fn add_composer_button<'js>(
             if !live {
                return Ok(());
             }
-            buttons::set(place, {
-               let mut state = state.borrow_mut();
-               if let Some(label) = label {
-                  state.0 = label;
-               }
-               match tint {
-                  ButtonTint::Keep => {},
-                  ButtonTint::Clear => state.1 = None,
-                  ButtonTint::Set(tint) => state.1 = Some(tint),
-               }
-               if let Some(icon) = icon {
-                  state.2 = composer_icon(Some(icon));
-               }
-               Button {
-                  picker,
-                  id,
-                  label: state.0.clone(),
-                  tint: state.1,
-                  background: None,
-                  icon: state.2,
-               }
-            });
+            let mut button = state.borrow_mut();
+            if let Some(label) = label {
+               button.label = label;
+            }
+            match tint {
+               ButtonTint::Keep => {},
+               ButtonTint::Clear => button.tint = None,
+               ButtonTint::Set(tint) => button.tint = Some(tint),
+            }
+            if let Some(icon) = icon {
+               button.icon = composer_icon(Some(icon));
+            }
+            buttons::set(place, button.clone());
+            drop(button);
             Ok(())
          },
       )?,
@@ -3220,7 +3216,12 @@ fn add_server_list_button<'js>(
             if let Some(label) = label
                && held(&ctx)
             {
-               server_list::set(Button { id, label, ghost: false });
+               server_list::set(Button {
+                  id,
+                  order: 0,
+                  label,
+                  ghost: false,
+               });
             }
             Ok(())
          },
@@ -3235,7 +3236,12 @@ fn add_server_list_button<'js>(
       .borrow_mut()
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
-   server_list::set(Button { id, label, ghost: false });
+   server_list::set(Button {
+      id,
+      order: 0,
+      label,
+      ghost: false,
+   });
    Ok(remove)
 }
 

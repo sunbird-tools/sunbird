@@ -1,0 +1,1914 @@
+1f600	😀	grinning grinning_face	face cheerful cheery grin happy laugh nice smile smiling teeth	0
+1f603	😃	smiley	grinning face big eyes awesome grin happy mouth open smile smiling teeth yay	0
+1f604	😄	smile	grinning face smiling eyes eye grin happy laugh lol mouth open	0
+1f601	😁	grin	beaming face smiling eyes eye grinning happy nice smile teeth	0
+1f606	😆	laughing satisfied	grinning squinting face closed eyes haha hahaha happy laugh lol mouth open rofl smile smiling	0
+1f605	😅	sweat_smile	grinning face cold dejected excited mouth nervous open smiling stress stressed	0
+1f923	🤣	rofl rolling_on_the_floor_laughing	rolling on floor laughing crying face funny haha happy hehe hilarious joy laugh lmao lol roflmao tear	0
+1f602	😂	joy	face tears crying feels funny haha happy hehe hilarious laugh lmao lol rofl roflmao tear	0
+1f642	🙂	slight_smile slightly_smiling_face	slightly smiling face happy	0
+1f643	🙃	upside_down upside_down_face	face hehe smile upside-down	0
+1fae0	🫠	melting_face	disappear dissolve embarrassed haha heat hot liquid lol melt sarcasm sarcastic	0
+1f609	😉	wink winking_face	winking face flirt heartbreaker sexy slide tease winks	0
+1f60a	😊	blush	smiling face eyes eye glad satisfied smile	0
+1f607	😇	innocent	smiling face halo angel angelic angels blessed fairy fairytale fantasy happy peaceful smile spirit tale	0
+1f970	🥰	smiling_face_with_3_hearts	adore crush heart ily love romance smile you	0
+1f60d	😍	heart_eyes	smiling face 143 bae eye feels heart-eyes hearts ily kisses love romance romantic smile xoxo	0
+1f929	🤩	star_struck	excited eyes face grinning smile starry-eyed wow	0
+1f618	😘	kissing_heart	face blowing a kiss adorbs bae flirt ily love lover miss muah romantic smooch xoxo you	0
+1f617	😗	kissing kissing_face	face 143 date dating flirt ily kiss love smooch smooches xoxo you	0
+263a	☺️	relaxed smiling_face	smiling face happy outlined smile	0
+1f61a	😚	kissing_closed_eyes	face 143 bae blush date dating eye flirt ily kisses smooches xoxo	0
+1f619	😙	kissing_smiling_eyes	face 143 closed date dating eye flirt ily kiss kisses love night smile	0
+1f972	🥲	smiling_face_with_tear	glad grateful happy joy pain proud relieved smile smiley touched	0
+1f60b	😋	yum	face savoring food delicious eat full hungry savor smile smiling tasty um yummy	0
+1f61b	😛	stuck_out_tongue	face awesome cool nice party stuck-out sweet	0
+1f61c	😜	stuck_out_tongue_winking_eye	face crazy epic funny joke loopy nutty party stuck-out wacky weirdo wink yolo	0
+1f92a	🤪	zany_face	crazy eye eyes goofy large small	0
+1f61d	😝	stuck_out_tongue_closed_eyes	squinting face eye gross horrible omg stuck-out taste whatever yolo	0
+1f911	🤑	money_mouth money_mouth_face	face money-mouth paid	0
+1f917	🤗	hugging hugging_face	smiling face open hands hug	0
+1f92d	🤭	face_with_hand_over_mouth	giggle giggling oops realization secret shock sudden surprise whoops	0
+1fae2	🫢	face_with_open_eyes_and_hand_over_mouth	amazement awe disbelief embarrass gasp omg quiet scared shock surprise	0
+1fae3	🫣	face_with_peeking_eye	captivated embarrass hide hiding peek peep scared shy stare	0
+1f92b	🤫	shushing_face	quiet shh shush	0
+1f914	🤔	thinking thinking_face	face chin consider hmm ponder pondering wondering	0
+1fae1	🫡	saluting_face	ok good luck ma’am respect salute sir troops yes	0
+1f910	🤐	zipper_mouth zipper_mouth_face	face keep quiet secret shut zip zipper-mouth	0
+1f928	🤨	face_with_raised_eyebrow	disapproval disbelief distrust emoji hmm mild skeptic skeptical skepticism surprise what	0
+1f610	😐	neutral_face	awkward blank deadpan expressionless fine jealous meh oh shade straight unamused unhappy unimpressed whatever	0
+1f611	😑	expressionless	face awkward dead fine inexpressive jealous meh not oh omg straight uh unhappy unimpressed whatever	0
+1f636	😶	no_mouth	face without awkward blank expressionless mouthless mute quiet secret silence silent speechless	0
+1fae5	🫥	dotted_line_face	depressed disappear hidden hide introvert invisible meh whatever wtv	0
+1f636-200d-1f32b-fe0f	😶‍🌫️	face_in_clouds	absentminded fog head	0
+1f60f	😏	smirk smirking_face	smirking face boss dapper flirt homie kidding leer shade slick sly smug snicker suave suspicious swag	0
+1f612	😒	unamused unamused_face	face ... bored fine jealous jel jelly pissed smh ugh uhh unhappy weird whatever	0
+1f644	🙄	rolling_eyes face_with_rolling_eyes	face eyeroll shade ugh whatever	0
+1f62c	😬	grimacing	face awk awkward dentist grimace grinning smile smiling	0
+1f62e-200d-1f4a8	😮‍💨	face_exhaling	blow blowing exhale exhausted gasp groan relief sigh smiley smoke whisper whistle	0
+1f925	🤥	lying_face liar	liar lie pinocchio	0
+1fae8	🫨	shaking_face	crazy daze earthquake omg panic shock surprise vibrate whoa wow	0
+1f642-200d-2194-fe0f	🙂‍↔️	head_shaking_horizontally	no shake	0
+1f642-200d-2195-fe0f	🙂‍↕️	head_shaking_vertically	nod yes	0
+1f60c	😌	relieved relieved_face	face calm peace relief zen	0
+1f614	😔	pensive pensive_face	face awful bored dejected died disappointed losing lost sad sucks	0
+1f62a	😪	sleepy sleepy_face	face crying good night sad sleep sleeping tired	0
+1f924	🤤	drooling_face drool		0
+1f634	😴	sleeping sleeping_face	face bed bedtime good goodnight nap night sleep tired whatever yawn zzz	0
+1fae9	🫩	face_with_bags_under_eyes	bored exhausted fatigued late sleepy tired weary	0
+1f637	😷	mask	face medical cold dentist dermatologist doctor dr germs medicine sick	0
+1f912	🤒	thermometer_face face_with_thermometer	ill sick	0
+1f915	🤕	head_bandage face_with_head_bandage	face head-bandage hurt injury ouch	0
+1f922	🤢	nauseated_face sick	gross nasty sick vomit	0
+1f92e	🤮	face_vomiting	barf ew gross puke sick spew throw up vomit	0
+1f927	🤧	sneezing_face sneeze	fever flu gesundheit sick sneeze	0
+1f975	🥵	hot_face	dying feverish heat panting red-faced stroke sweating tongue	0
+1f976	🥶	cold_face	blue blue-faced freezing frostbite icicles subzero teeth	0
+1f974	🥴	woozy_face	dizzy drunk eyes intoxicated mouth tipsy uneven wavy	0
+1f635	😵	dizzy_face	crossed out eyes crossed-out dead feels knocked sick tired	0
+1f635-200d-1f4ab	😵‍💫	face_with_spiral_eyes	confused dizzy hypnotized omg smiley trouble whoa woah woozy	0
+1f92f	🤯	exploding_head	blown explode mind mindblown no shocked way	0
+1f920	🤠	cowboy face_with_cowboy_hat	hat face cowgirl	0
+1f973	🥳	partying_face	bday birthday celebrate celebration excited happy hat hooray horn party	0
+1f978	🥸	disguised_face	disguise eyebrow glasses incognito moustache mustache nose person spy tache tash	0
+1f60e	😎	sunglasses	smiling face awesome beach bright bro chilling cool rad relaxed shades slay smile style swag win	0
+1f913	🤓	nerd nerd_face	face brainy clever expert geek gifted glasses intelligent smart	0
+1f9d0	🧐	face_with_monocle	classy fancy rich stuffy wealthy	0
+1f615	😕	confused confused_face	face befuddled confusing dunno frown hm meh not sad sorry sure	0
+1fae4	🫤	face_with_diagonal_mouth	confused confusion disappointed doubt doubtful frustrated frustration meh skeptical unsure whatever wtv	0
+1f61f	😟	worried worried_face	face anxious butterflies nerves nervous sad stress stressed surprised worry	0
+1f641	🙁	slight_frown slightly_frowning_face	slightly frowning face sad	0
+2639	☹️	frowning2 white_frowning_face frowning_face	frowning face frown sad	0
+1f62e	😮	open_mouth	face believe forgot omg shocked surprised sympathy unbelievable unreal whoa wow you	0
+1f62f	😯	hushed hushed_face	face epic omg stunned surprised whoa woah	0
+1f632	😲	astonished	face cost no omg shocked totally way	0
+1f633	😳	flushed flushed_face	face amazed awkward crazy dazed dead disbelief embarrassed geez heat hot impressed jeez what wow	0
+1faea	🫪	distorted_face	anxiety bloated panic shocked surprised vulnerable	0
+1f97a	🥺	pleading_face	begging big eyes mercy not please pretty puppy sad why	0
+1f979	🥹	face_holding_back_tears	admiration aww cry embarrassed feelings grateful gratitude joy please proud resist sad	0
+1f626	😦	frowning	face open mouth caught frown guard scared scary surprise what wow	0
+1f627	😧	anguished	face forgot scared scary stressed surprise unhappy what wow	0
+1f628	😨	fearful fearful_face	face afraid anxious blame fear scared worried	0
+1f630	😰	cold_sweat	anxious face blue eek mouth nervous open rushed scared yikes	0
+1f625	😥	disappointed_relieved	sad but face anxious call close complicated not sweat time whew	0
+1f622	😢	cry crying_face	crying face awful feels miss sad tear triste unhappy	0
+1f62d	😭	sob	loudly crying face bawling cry sad tear tears unhappy	0
+1f631	😱	scream	face screaming in fear epic fearful munch scared screamer shocked surprised woah	0
+1f616	😖	confounded	face annoyed confused cringe distraught feels frustrated mad sad	0
+1f623	😣	persevere	persevering face concentrate concentration focus headache	0
+1f61e	😞	disappointed	face awful blame dejected fail losing sad unhappy	0
+1f613	😓	sweat	downcast face close cold feels headache nervous sad scared yikes	0
+1f629	😩	weary weary_face	face crying fail feels hungry mad nooo sad sleepy tired unhappy	0
+1f62b	😫	tired_face	cost feels nap sad sneeze	0
+1f971	🥱	yawning_face	bedtime bored goodnight nap night sleep sleepy tired whatever yawn zzz	0
+1f624	😤	triumph	face steam from nose anger angry feels fume fuming furious fury mad unhappy won	0
+1f621	😡	rage pouting_face	enraged face anger angry feels mad maddening pouting red shade unhappy upset	0
+1f620	😠	angry angry_face	face anger blame feels frustrated mad maddening rage shade unhappy upset	0
+1f92c	🤬	face_with_symbols_over_mouth	on censor cursing cussing mad pissed swearing	0
+1f608	😈	smiling_imp	face horns demon devil evil fairy fairytale fantasy purple shade smile tale	0
+1f47f	👿	imp	angry face horns demon devil evil fairy fairytale fantasy mischievous purple shade tale	0
+1f480	💀	skull skeleton	body dead death face fairy fairytale i’m lmao monster tale yolo	0
+2620	☠️	skull_crossbones skull_and_crossbones	bone dead death face monster	0
+1f4a9	💩	poop shit hankey poo pile_of_poo	pile poo bs comic doo dung face fml monster smelly smh stink stinks stinky turd	0
+1f921	🤡	clown clown_face	face	0
+1f479	👹	japanese_ogre ogre	creature devil face fairy fairytale fantasy mask monster scary tale	0
+1f47a	👺	japanese_goblin goblin	angry creature face fairy fairytale fantasy mask mean monster tale	0
+1f47b	👻	ghost	boo creature excited face fairy fairytale fantasy halloween haunting monster scary silly tale	0
+1f47d	👽	alien	creature extraterrestrial face fairy fairytale fantasy monster space tale ufo	0
+1f47e	👾	space_invader alien_monster	alien monster creature extraterrestrial face fairy fairytale fantasy game gamer games pixelated tale ufo	0
+1f916	🤖	robot robot_face	face monster	0
+1f63a	😺	smiley_cat grinning_cat	grinning animal face mouth open smile smiling	0
+1f638	😸	smile_cat	grinning smiling eyes animal eye face grin	0
+1f639	😹	joy_cat	tears animal face laugh laughing lol tear	0
+1f63b	😻	heart_eyes_cat	smiling animal eye face heart-eyes love smile	0
+1f63c	😼	smirk_cat	wry smile animal face ironic	0
+1f63d	😽	kissing_cat	animal closed eye eyes face kiss	0
+1f640	🙀	scream_cat weary_cat	weary animal face oh surprised	0
+1f63f	😿	crying_cat_face crying_cat	animal cry sad tear	0
+1f63e	😾	pouting_cat	animal face	0
+1f648	🙈	see_no_evil	monkey embarrassed face forbidden forgot gesture hide omg prohibited scared secret smh watch	0
+1f649	🙉	hear_no_evil	monkey animal ears face forbidden gesture listen not prohibited secret shh tmi	0
+1f64a	🙊	speak_no_evil	monkey animal face forbidden gesture not oops prohibited quiet secret stealth	0
+1f48c	💌	love_letter	heart mail romance valentine	0
+1f498	💘	cupid	heart arrow 143 adorbs date emotion ily love romance valentine	0
+1f49d	💝	gift_heart	ribbon 143 anniversary emotion ily kisses valentine xoxo	0
+1f496	💖	sparkling_heart	143 emotion excited good ily kisses morning night sparkle xoxo	0
+1f497	💗	heartpulse growing_heart	growing heart 143 emotion excited ily kisses muah nervous pulse xoxo	0
+1f493	💓	heartbeat beating_heart	beating heart 143 cardio emotion ily love pulsating pulse	0
+1f49e	💞	revolving_hearts	143 adorbs anniversary emotion heart	0
+1f495	💕	two_hearts	143 anniversary date dating emotion heart ily kisses love loving xoxo	0
+1f49f	💟	heart_decoration	143 emotion hearth purple white	0
+2763	❣️	heart_exclamation heavy_heart_exclamation_mark_ornament	bang heavy mark punctuation	0
+1f494	💔	broken_heart	break crushed emotion heartbroken lonely sad	0
+2764-fe0f-200d-1f525	❤️‍🔥	heart_on_fire	burn love lust sacred	0
+2764-fe0f-200d-1fa79	❤️‍🩹	mending_heart	healthier improving recovering recuperating well	0
+2764	❤️	heart red_heart	red emotion love	0
+1fa77	🩷	pink_heart	143 adorable cute emotion ily like love special sweet	0
+1f9e1	🧡	orange_heart	143	0
+1f49b	💛	yellow_heart	143 cardiac emotion ily love	0
+1f49a	💚	green_heart	143 emotion ily love romantic	0
+1f499	💙	blue_heart	143 emotion ily love romance	0
+1fa75	🩵	light_blue_heart	143 cute cyan emotion ily like love sky special teal	0
+1f49c	💜	purple_heart	143 bestest emotion ily love	0
+1f90e	🤎	brown_heart	143	0
+1f5a4	🖤	black_heart	evil wicked	0
+1fa76	🩶	grey_heart	143 emotion gray ily love silver slate special	0
+1f90d	🤍	white_heart	143	0
+1f48b	💋	kiss kiss_mark	mark dating emotion heart kissing lips romance sexy	0
+1f4af	💯	100	hundred points true a+ agree clearly definitely faithful fleek full keep perfect point score truth yup	0
+1f4a2	💢	anger	symbol angry comic mad upset	0
+1faef	🫯	fight_cloud	argument brawl debate disagreement ruckus wrestle	0
+1f4a5	💥	boom collision	collision bomb collide comic explode	0
+1f4ab	💫	dizzy	comic shining shooting star stars	0
+1f4a6	💦	sweat_drops	droplets comic drip droplet splashing squirt water wet work workout	0
+1f4a8	💨	dash dashing_away	dashing away cloud comic fart fast go gone gotta running smoke	0
+1f573	🕳️	hole		0
+1f4ac	💬	speech_balloon	bubble comic dialog message sms talk text typing	0
+1f441-200d-1f5e8	👁️‍🗨️	eye_in_speech_bubble	balloon witness	0
+1f5e8	🗨️	speech_left left_speech_bubble	bubble balloon dialog	0
+1f5ef	🗯️	anger_right right_anger_bubble	bubble angry balloon mad	0
+1f4ad	💭	thought_balloon	bubble cartoon cloud comic daydream decisions dream idea invent invention realize think thoughts wonder	0
+1f4a4	💤	zzz	comic good goodnight night sleep sleeping sleepy tired	0
+1f44b	👋	wave waving_hand	waving hand bye cya g2g greetings gtg hello hey hi later outtie ttfn ttyl yo you	1
+1f91a	🤚	raised_back_of_hand back_of_hand	backhand	1
+1f590	🖐️	hand_splayed raised_hand_with_fingers_splayed	fingers finger raised stop	1
+270b	✋	raised_hand	5 five high stop	1
+1f596	🖖	vulcan raised_hand_with_part_between_middle_and_ring_fingers vulcan_salute	salute finger hand hands	1
+1faf1	🫱	rightwards_hand	handshake hold reach right rightward shake	1
+1faf2	🫲	leftwards_hand	handshake hold left leftward reach shake	1
+1faf3	🫳	palm_down_hand	dismiss drop dropped pick shoo up	1
+1faf4	🫴	palm_up_hand	beckon catch come hold know lift me offer tell	1
+1faf7	🫷	leftwards_pushing_hand	block five halt high hold leftward pause push refuse slap stop wait	1
+1faf8	🫸	rightwards_pushing_hand	block five halt high hold pause push refuse rightward slap stop wait	1
+1f44c	👌	ok_hand	awesome bet dope fleek fosho got gotcha legit okay pinch rad sure sweet three	1
+1f90c	🤌	pinched_fingers	gesture hand hold huh interrogation patience relax sarcastic ugh what zip	1
+1f90f	🤏	pinching_hand	amount bit fingers little small sort	1
+270c	✌️	v victory_hand	victory hand peace	1
+1f91e	🤞	fingers_crossed hand_with_index_and_middle_finger_crossed	cross finger hand luck	1
+1faf0	🫰	hand_with_index_finger_and_thumb_crossed	<3 expensive heart love money snap	1
+1f91f	🤟	love_you_gesture	ily fingers hand love-you three	1
+1f918	🤘	metal sign_of_the_horns	sign horns finger hand rock-on	1
+1f919	🤙	call_me call_me_hand	hand shaka hang loose	1
+1f448	👈	point_left	backhand index pointing finger hand	1
+1f449	👉	point_right	backhand index pointing finger hand	1
+1f446	👆	point_up_2	backhand index pointing finger hand	1
+1f595	🖕	middle_finger reversed_hand_with_middle_finger_extended	hand	1
+1f447	👇	point_down	backhand index pointing finger hand	1
+261d	☝️	point_up	index pointing finger hand this	1
+1faf5	🫵	index_pointing_at_the_viewer	finger hand poke you	1
+1f44d	👍	thumbsup +1 thumbup thumbs_up	thumbs up +1 good hand like thumb yes	1
+1f44e	👎	thumbsdown -1 thumbdown thumbs_down	thumbs down -1 bad dislike good hand no nope thumb	1
+270a	✊	fist raised_fist	raised clenched hand punch solidarity	1
+1f44a	👊	punch oncoming_fist	oncoming fist absolutely agree boom bro bruh bump clenched correct hand knuckle pound rock ttyl	1
+1f91b	🤛	left_facing_fist left_fist	left-facing leftwards	1
+1f91c	🤜	right_facing_fist right_fist	right-facing rightwards	1
+1f44f	👏	clap	clapping hands applause approval awesome congrats congratulations excited good great hand homie job nice prayed well yay	1
+1f64c	🙌	raised_hands raising_hands	raising celebration gesture hand hooray praise	1
+1faf6	🫶	heart_hands	<3 love you	1
+1f450	👐	open_hands	hand hug jazz swerve	1
+1f932	🤲	palms_up_together	cupped dua hands pray prayer wish	1
+1f91d	🤝	handshake shaking_hands	agreement deal hand meeting shake	1
+1f64f	🙏	pray folded_hands	folded hands appreciate ask beg blessed bow cmon five gesture hand high please thanks thx	1
+270d	✍️	writing_hand	write	1
+1f485	💅	nail_care nail_polish	polish bored cosmetics done makeup manicure whatever	1
+1f933	🤳	selfie	camera phone	1
+1f4aa	💪	muscle flexed_biceps	flexed biceps arm beast bench bodybuilder bro curls flex gains gym jacked press ripped strong weightlift	1
+1f9be	🦾	mechanical_arm	accessibility prosthetic	1
+1f9bf	🦿	mechanical_leg	accessibility prosthetic	1
+1f9b5	🦵	leg	bent foot kick knee limb	1
+1f9b6	🦶	foot	ankle feet kick stomp	1
+1f442	👂	ear	body ears hear hearing listen listening sound	1
+1f9bb	🦻	ear_with_hearing_aid	accessibility hard	1
+1f443	👃	nose	body noses nosey odor smell smells	1
+1f9e0	🧠	brain	intelligent smart	1
+1fac0	🫀	anatomical_heart	beat cardiology heartbeat organ pulse real red	1
+1fac1	🫁	lungs	breath breathe exhalation inhalation lung organ respiration	1
+1f9b7	🦷	tooth	dentist pearly teeth white	1
+1f9b4	🦴	bone	bones dog skeleton wishbone	1
+1f440	👀	eyes	body eye face googly look looking omg peep see seeing	1
+1f441	👁️	eye	1 body one	1
+1f445	👅	tongue	body lick slurp	1
+1f444	👄	lips mouth	mouth beauty body kiss kissing lipstick	1
+1fae6	🫦	biting_lip	anxious bite fear flirt flirting kiss lipstick nervous sexy uncomfortable worried worry	1
+1f476	👶	baby	babies children goo infant newborn pregnant young	1
+1f9d2	🧒	child	bright-eyed grandchild kid young younger	1
+1f466	👦	boy	bright-eyed child grandson kid son young younger	1
+1f467	👧	girl	virgo bright-eyed child daughter granddaughter kid young younger zodiac	1
+1f9d1	🧑	adult person	person	1
+1f471	👱	blond_haired_person person_with_blond_hair	hair blond-haired human	1
+1f468	👨	man	adult bro	1
+1f9d4	🧔	bearded_person person_beard	beard whiskers	1
+1f9d4-200d-2642-fe0f	🧔‍♂️	man_beard	bearded whiskers	1
+1f9d4-200d-2640-fe0f	🧔‍♀️	woman_beard	bearded whiskers	1
+1f468-200d-1f9b0	👨‍🦰	man_red_haired man_red_hair	hair adult bro red hair	1
+1f468-200d-1f9b1	👨‍🦱	man_curly_haired	hair adult bro curly hair	1
+1f468-200d-1f9b3	👨‍🦳	man_white_haired	hair adult bro white hair	1
+1f468-200d-1f9b2	👨‍🦲	man_bald	adult bro	1
+1f469	👩	woman	adult lady	1
+1f469-200d-1f9b0	👩‍🦰	woman_red_haired	hair adult lady red hair	1
+1f9d1-200d-1f9b0	🧑‍🦰	person_red_hair	adult red hair	1
+1f469-200d-1f9b1	👩‍🦱	woman_curly_haired	hair adult curly hair lady	1
+1f9d1-200d-1f9b1	🧑‍🦱	person_curly_hair	adult curly hair	1
+1f469-200d-1f9b3	👩‍🦳	woman_white_haired	hair adult lady white hair	1
+1f9d1-200d-1f9b3	🧑‍🦳	person_white_hair	adult white hair	1
+1f469-200d-1f9b2	👩‍🦲	woman_bald	adult lady	1
+1f9d1-200d-1f9b2	🧑‍🦲	person_bald	adult	1
+1f471-200d-2640-fe0f	👱‍♀️	blond-haired_woman	blond hair blonde	1
+1f471-200d-2642-fe0f	👱‍♂️	blond-haired_man	blond hair	1
+1f9d3	🧓	older_adult older_person	person elderly grandparent old wise	1
+1f474	👴	older_man old_man	old adult bald elderly gramps grandfather grandpa wise	1
+1f475	👵	older_woman grandma old_woman	old adult elderly grandma grandmother granny lady wise	1
+1f64d	🙍	person_frowning	annoyed disappointed disgruntled disturbed frown frustrated gesture irritated upset	1
+1f64d-200d-2642-fe0f	🙍‍♂️	man_frowning	annoyed disappointed disgruntled disturbed frown frustrated gesture irritated upset	1
+1f64d-200d-2640-fe0f	🙍‍♀️	woman_frowning	annoyed disappointed disgruntled disturbed frown frustrated gesture irritated upset	1
+1f64e	🙎	person_pouting person_with_pouting_face	disappointed downtrodden frown grimace scowl sulk upset whine	1
+1f64e-200d-2642-fe0f	🙎‍♂️	man_pouting	disappointed downtrodden frown grimace scowl sulk upset whine	1
+1f64e-200d-2640-fe0f	🙎‍♀️	woman_pouting	disappointed downtrodden frown grimace scowl sulk upset whine	1
+1f645	🙅	person_gesturing_no no_good	forbidden gesture hand not prohibit	1
+1f645-200d-2642-fe0f	🙅‍♂️	man_gesturing_no	forbidden gesture hand not prohibit	1
+1f645-200d-2640-fe0f	🙅‍♀️	woman_gesturing_no	forbidden gesture hand not prohibit	1
+1f646	🙆	person_gesturing_ok ok_woman	exercise gesture hand omg	1
+1f646-200d-2642-fe0f	🙆‍♂️	man_gesturing_ok	exercise gesture hand omg	1
+1f646-200d-2640-fe0f	🙆‍♀️	woman_gesturing_ok	exercise gesture hand omg	1
+1f481	💁	person_tipping_hand information_desk_person	fetch flick flip gossip sarcasm sarcastic sassy seriously whatever	1
+1f481-200d-2642-fe0f	💁‍♂️	man_tipping_hand	fetch flick flip gossip sarcasm sarcastic sassy seriously whatever	1
+1f481-200d-2640-fe0f	💁‍♀️	woman_tipping_hand	fetch flick flip gossip sarcasm sarcastic sassy seriously whatever	1
+1f64b	🙋	person_raising_hand raising_hand	gesture here know me pick question raise	1
+1f64b-200d-2642-fe0f	🙋‍♂️	man_raising_hand	gesture here know me pick question raise	1
+1f64b-200d-2640-fe0f	🙋‍♀️	woman_raising_hand	gesture here know me pick question raise	1
+1f9cf	🧏	deaf_person	accessibility ear gesture hear	1
+1f9cf-200d-2642-fe0f	🧏‍♂️	deaf_man	accessibility ear gesture hear	1
+1f9cf-200d-2640-fe0f	🧏‍♀️	deaf_woman	accessibility ear gesture hear	1
+1f647	🙇	person_bowing bow	apology ask beg bow favor forgive gesture meditate meditation pity regret sorry	1
+1f647-200d-2642-fe0f	🙇‍♂️	man_bowing	apology ask beg bow favor forgive gesture meditate meditation pity regret sorry	1
+1f647-200d-2640-fe0f	🙇‍♀️	woman_bowing	apology ask beg bow favor forgive gesture meditate meditation pity regret sorry	1
+1f926	🤦	person_facepalming face_palm facepalm	again bewilder disbelief exasperation facepalm no not oh omg shock smh	1
+1f926-200d-2642-fe0f	🤦‍♂️	man_facepalming	again bewilder disbelief exasperation facepalm no not oh omg shock smh	1
+1f926-200d-2640-fe0f	🤦‍♀️	woman_facepalming	again bewilder disbelief exasperation facepalm no not oh omg shock smh	1
+1f937	🤷	person_shrugging shrug	doubt dunno guess idk ignorance indifference knows maybe shrug whatever who	1
+1f937-200d-2642-fe0f	🤷‍♂️	man_shrugging	doubt dunno guess idk ignorance indifference knows maybe shrug whatever who	1
+1f937-200d-2640-fe0f	🤷‍♀️	woman_shrugging	doubt dunno guess idk ignorance indifference knows maybe shrug whatever who	1
+1f9d1-200d-2695-fe0f	🧑‍⚕️	health_worker	doctor healthcare nurse therapist	1
+1f468-200d-2695-fe0f	👨‍⚕️	man_health_worker	doctor healthcare nurse therapist	1
+1f469-200d-2695-fe0f	👩‍⚕️	woman_health_worker	doctor healthcare nurse therapist	1
+1f9d1-200d-1f393	🧑‍🎓	student	graduate	1
+1f468-200d-1f393	👨‍🎓	man_student	graduate	1
+1f469-200d-1f393	👩‍🎓	woman_student	graduate	1
+1f9d1-200d-1f3eb	🧑‍🏫	teacher	instructor lecturer professor	1
+1f468-200d-1f3eb	👨‍🏫	man_teacher	instructor lecturer professor	1
+1f469-200d-1f3eb	👩‍🏫	woman_teacher	instructor lecturer professor	1
+1f9d1-200d-2696-fe0f	🧑‍⚖️	judge	justice law scales	1
+1f468-200d-2696-fe0f	👨‍⚖️	man_judge	justice law scales	1
+1f469-200d-2696-fe0f	👩‍⚖️	woman_judge	justice law scales	1
+1f9d1-200d-1f33e	🧑‍🌾	farmer	gardener rancher	1
+1f468-200d-1f33e	👨‍🌾	man_farmer	gardener rancher	1
+1f469-200d-1f33e	👩‍🌾	woman_farmer	gardener rancher	1
+1f9d1-200d-1f373	🧑‍🍳	cook	chef	1
+1f468-200d-1f373	👨‍🍳	man_cook	chef	1
+1f469-200d-1f373	👩‍🍳	woman_cook	chef	1
+1f9d1-200d-1f527	🧑‍🔧	mechanic	electrician plumber tradesperson	1
+1f468-200d-1f527	👨‍🔧	man_mechanic	electrician plumber tradesperson	1
+1f469-200d-1f527	👩‍🔧	woman_mechanic	electrician plumber tradesperson	1
+1f9d1-200d-1f3ed	🧑‍🏭	factory_worker	assembly industrial	1
+1f468-200d-1f3ed	👨‍🏭	man_factory_worker	assembly industrial	1
+1f469-200d-1f3ed	👩‍🏭	woman_factory_worker	assembly industrial	1
+1f9d1-200d-1f4bc	🧑‍💼	office_worker	architect business manager white-collar	1
+1f468-200d-1f4bc	👨‍💼	man_office_worker	architect business manager white-collar	1
+1f469-200d-1f4bc	👩‍💼	woman_office_worker	architect business manager white-collar	1
+1f9d1-200d-1f52c	🧑‍🔬	scientist	biologist chemist engineer mathematician physicist	1
+1f468-200d-1f52c	👨‍🔬	man_scientist	biologist chemist engineer mathematician physicist	1
+1f469-200d-1f52c	👩‍🔬	woman_scientist	biologist chemist engineer mathematician physicist	1
+1f9d1-200d-1f4bb	🧑‍💻	technologist	coder computer developer inventor software	1
+1f468-200d-1f4bb	👨‍💻	man_technologist	coder computer developer inventor software	1
+1f469-200d-1f4bb	👩‍💻	woman_technologist	coder computer developer inventor software	1
+1f9d1-200d-1f3a4	🧑‍🎤	singer	actor entertainer rock rockstar star	1
+1f468-200d-1f3a4	👨‍🎤	man_singer	actor entertainer rock rockstar star	1
+1f469-200d-1f3a4	👩‍🎤	woman_singer	actor entertainer rock rockstar star	1
+1f9d1-200d-1f3a8	🧑‍🎨	artist	palette	1
+1f468-200d-1f3a8	👨‍🎨	man_artist	palette	1
+1f469-200d-1f3a8	👩‍🎨	woman_artist	palette	1
+1f9d1-200d-2708-fe0f	🧑‍✈️	pilot	plane	1
+1f468-200d-2708-fe0f	👨‍✈️	man_pilot	plane	1
+1f469-200d-2708-fe0f	👩‍✈️	woman_pilot	plane	1
+1f9d1-200d-1f680	🧑‍🚀	astronaut	rocket space	1
+1f468-200d-1f680	👨‍🚀	man_astronaut	rocket space	1
+1f469-200d-1f680	👩‍🚀	woman_astronaut	rocket space	1
+1f9d1-200d-1f692	🧑‍🚒	firefighter	fire firetruck	1
+1f468-200d-1f692	👨‍🚒	man_firefighter	fire firetruck	1
+1f469-200d-1f692	👩‍🚒	woman_firefighter	fire firetruck	1
+1f46e	👮	police_officer cop	apprehend arrest citation cop law over pulled undercover	1
+1f46e-200d-2642-fe0f	👮‍♂️	man_police_officer	apprehend arrest citation cop law over pulled undercover	1
+1f46e-200d-2640-fe0f	👮‍♀️	woman_police_officer	apprehend arrest citation cop law over pulled undercover	1
+1f575	🕵️	detective spy sleuth_or_spy	sleuth spy	1
+1f575-fe0f-200d-2642-fe0f	🕵️‍♂️	man_detective	sleuth spy	1
+1f575-fe0f-200d-2640-fe0f	🕵️‍♀️	woman_detective	sleuth spy	1
+1f482	💂	guard guardsman	buckingham helmet london palace	1
+1f482-200d-2642-fe0f	💂‍♂️	man_guard	buckingham helmet london palace	1
+1f482-200d-2640-fe0f	💂‍♀️	woman_guard	buckingham helmet london palace	1
+1f977	🥷	ninja	assassin fight fighter hidden person secret skills sly soldier stealth war	1
+1f477	👷	construction_worker	build fix hardhat hat man person rebuild remodel repair work	1
+1f477-200d-2642-fe0f	👷‍♂️	man_construction_worker	build fix hardhat hat rebuild remodel repair work	1
+1f477-200d-2640-fe0f	👷‍♀️	woman_construction_worker	build fix hardhat hat man rebuild remodel repair work	1
+1fac5	🫅	person_with_crown	monarch noble regal royal royalty	1
+1f934	🤴	prince	crown fairy fairytale fantasy king royal royalty tale	1
+1f478	👸	princess	crown fairy fairytale fantasy queen royal royalty tale	1
+1f473	👳	person_wearing_turban man_with_turban		1
+1f473-200d-2642-fe0f	👳‍♂️	man_wearing_turban		1
+1f473-200d-2640-fe0f	👳‍♀️	woman_wearing_turban		1
+1f472	👲	man_with_chinese_cap man_with_gua_pi_mao	person skullcap gua guapi hat mao pi	1
+1f9d5	🧕	woman_with_headscarf	bandana head hijab kerchief mantilla tichel	1
+1f935	🤵	person_in_tuxedo	formal wedding	1
+1f935-200d-2642-fe0f	🤵‍♂️	man_in_tuxedo	formal groom wedding	1
+1f935-200d-2640-fe0f	🤵‍♀️	woman_in_tuxedo	formal wedding	1
+1f470	👰	person_with_veil	wedding	1
+1f470-200d-2642-fe0f	👰‍♂️	man_with_veil	wedding	1
+1f470-200d-2640-fe0f	👰‍♀️	woman_with_veil	bride wedding	1
+1f930	🤰	pregnant_woman expecting_woman		1
+1fac3	🫃	pregnant_man	belly bloated full overeat	1
+1fac4	🫄	pregnant_person	belly bloated full overeat stuffed	1
+1f931	🤱	breast_feeding	baby mom mother nursing woman	1
+1f469-200d-1f37c	👩‍🍼	woman_feeding_baby	feed mom mother nanny newborn nursing	1
+1f468-200d-1f37c	👨‍🍼	man_feeding_baby	dad father feed nanny newborn nursing	1
+1f9d1-200d-1f37c	🧑‍🍼	person_feeding_baby	feed nanny newborn nursing parent	1
+1f47c	👼	angel baby_angel	baby church face fairy fairytale fantasy tale	1
+1f385	🎅	santa santa_claus	claus christmas celebration fairy fantasy father holiday merry tale xmas	1
+1f936	🤶	mrs_claus mother_christmas	mrs. christmas celebration fairy fantasy holiday merry mother santa tale xmas	1
+1f9d1-200d-1f384	🧑‍🎄	mx_claus	christmas celebration fairy fantasy holiday merry santa tale xmas	1
+1f9b8	🦸	superhero	good hero superpower	1
+1f9b8-200d-2642-fe0f	🦸‍♂️	man_superhero	good hero superpower	1
+1f9b8-200d-2640-fe0f	🦸‍♀️	woman_superhero	good hero heroine superpower	1
+1f9b9	🦹	supervillain	bad criminal evil superpower villain	1
+1f9b9-200d-2642-fe0f	🦹‍♂️	man_supervillain	bad criminal evil superpower villain	1
+1f9b9-200d-2640-fe0f	🦹‍♀️	woman_supervillain	bad criminal evil superpower villain	1
+1f9d9	🧙	mage	fantasy magic play sorcerer sorceress sorcery spell summon witch wizard	1
+1f9d9-200d-2642-fe0f	🧙‍♂️	man_mage	fantasy magic play sorcerer sorceress sorcery spell summon witch wizard	1
+1f9d9-200d-2640-fe0f	🧙‍♀️	woman_mage	fantasy magic play sorcerer sorceress sorcery spell summon witch wizard	1
+1f9da	🧚	fairy	fairytale fantasy myth person pixie tale wings	1
+1f9da-200d-2642-fe0f	🧚‍♂️	man_fairy	oberon puck fairytale fantasy myth person pixie tale wings	1
+1f9da-200d-2640-fe0f	🧚‍♀️	woman_fairy	titania fairytale fantasy myth person pixie tale wings	1
+1f9db	🧛	vampire	dracula blood fangs halloween scary supernatural teeth undead	1
+1f9db-200d-2642-fe0f	🧛‍♂️	man_vampire	blood fangs halloween scary supernatural teeth undead	1
+1f9db-200d-2640-fe0f	🧛‍♀️	woman_vampire	blood fangs halloween scary supernatural teeth undead	1
+1f9dc	🧜	merperson	creature fairytale folklore ocean sea siren trident	1
+1f9dc-200d-2642-fe0f	🧜‍♂️	merman	neptune poseidon triton creature fairytale folklore ocean sea siren trident	1
+1f9dc-200d-2640-fe0f	🧜‍♀️	mermaid	creature fairytale folklore merwoman ocean sea siren trident	1
+1f9dd	🧝	elf	elves enchantment fantasy folklore magic magical myth	1
+1f9dd-200d-2642-fe0f	🧝‍♂️	man_elf	elves enchantment fantasy folklore magic magical myth	1
+1f9dd-200d-2640-fe0f	🧝‍♀️	woman_elf	elves enchantment fantasy folklore magic magical myth	1
+1f9de	🧞	genie	djinn fantasy jinn lamp myth rub wishes	1
+1f9de-200d-2642-fe0f	🧞‍♂️	man_genie	djinn fantasy jinn lamp myth rub wishes	1
+1f9de-200d-2640-fe0f	🧞‍♀️	woman_genie	djinn fantasy jinn lamp myth rub wishes	1
+1f9df	🧟	zombie	apocalypse dead halloween horror scary undead walking	1
+1f9df-200d-2642-fe0f	🧟‍♂️	man_zombie	apocalypse dead halloween horror scary undead walking	1
+1f9df-200d-2640-fe0f	🧟‍♀️	woman_zombie	apocalypse dead halloween horror scary undead walking	1
+1f9cc	🧌	troll	fairy fantasy monster tale trolling	1
+1fac8	🫈	hairy_creature	bigfoot cryptid forest giant sasquatch woodwose yeti	1
+1f486	💆	person_getting_massage massage	face headache relax relaxing salon soothe spa tension therapy treatment	1
+1f486-200d-2642-fe0f	💆‍♂️	man_getting_face_massage	headache relax relaxing salon soothe spa tension therapy treatment	1
+1f486-200d-2640-fe0f	💆‍♀️	woman_getting_face_massage	headache relax relaxing salon soothe spa tension therapy treatment	1
+1f487	💇	person_getting_haircut haircut	barber beauty chop cosmetology cut groom hair parlor shears style	1
+1f487-200d-2642-fe0f	💇‍♂️	man_getting_haircut	barber beauty chop cosmetology cut groom hair parlor person shears style	1
+1f487-200d-2640-fe0f	💇‍♀️	woman_getting_haircut	barber beauty chop cosmetology cut groom hair parlor person shears style	1
+1f6b6	🚶	person_walking walking	amble gait hike man pace pedestrian stride stroll walk	1
+1f6b6-200d-2642-fe0f	🚶‍♂️	man_walking	amble gait hike pace pedestrian stride stroll walk	1
+1f6b6-200d-2640-fe0f	🚶‍♀️	woman_walking	amble gait hike man pace pedestrian stride stroll walk	1
+1f6b6-200d-27a1-fe0f	🚶‍➡️	person_walking_facing_right	amble gait hike man pace pedestrian stride stroll walk	1
+1f6b6-200d-2640-fe0f-200d-27a1-fe0f	🚶‍♀️‍➡️	woman_walking_facing_right	amble gait hike man pace pedestrian stride stroll walk	1
+1f6b6-200d-2642-fe0f-200d-27a1-fe0f	🚶‍♂️‍➡️	man_walking_facing_right	amble gait hike pace pedestrian stride stroll walk	1
+1f9cd	🧍	person_standing	stand	1
+1f9cd-200d-2642-fe0f	🧍‍♂️	man_standing	stand	1
+1f9cd-200d-2640-fe0f	🧍‍♀️	woman_standing	stand	1
+1f9ce	🧎	person_kneeling	kneel knees	1
+1f9ce-200d-2642-fe0f	🧎‍♂️	man_kneeling	kneel knees	1
+1f9ce-200d-2640-fe0f	🧎‍♀️	woman_kneeling	kneel knees	1
+1f9ce-200d-27a1-fe0f	🧎‍➡️	person_kneeling_facing_right	kneel knees	1
+1f9ce-200d-2640-fe0f-200d-27a1-fe0f	🧎‍♀️‍➡️	woman_kneeling_facing_right	kneel knees	1
+1f9ce-200d-2642-fe0f-200d-27a1-fe0f	🧎‍♂️‍➡️	man_kneeling_facing_right	kneel knees	1
+1f9d1-200d-1f9af	🧑‍🦯	person_with_probing_cane	white accessibility blind	1
+1f9d1-200d-1f9af-200d-27a1-fe0f	🧑‍🦯‍➡️	person_with_white_cane_facing_right	accessibility blind probing	1
+1f468-200d-1f9af	👨‍🦯	man_with_probing_cane	white accessibility blind	1
+1f468-200d-1f9af-200d-27a1-fe0f	👨‍🦯‍➡️	man_with_white_cane_facing_right	accessibility blind probing	1
+1f469-200d-1f9af	👩‍🦯	woman_with_probing_cane	white accessibility blind	1
+1f469-200d-1f9af-200d-27a1-fe0f	👩‍🦯‍➡️	woman_with_white_cane_facing_right	accessibility blind probing	1
+1f9d1-200d-1f9bc	🧑‍🦼	person_in_motorized_wheelchair	accessibility	1
+1f9d1-200d-1f9bc-200d-27a1-fe0f	🧑‍🦼‍➡️	person_in_motorized_wheelchair_facing_right	accessibility	1
+1f468-200d-1f9bc	👨‍🦼	man_in_motorized_wheelchair	accessibility	1
+1f468-200d-1f9bc-200d-27a1-fe0f	👨‍🦼‍➡️	man_in_motorized_wheelchair_facing_right	accessibility	1
+1f469-200d-1f9bc	👩‍🦼	woman_in_motorized_wheelchair	accessibility	1
+1f469-200d-1f9bc-200d-27a1-fe0f	👩‍🦼‍➡️	woman_in_motorized_wheelchair_facing_right	accessibility	1
+1f9d1-200d-1f9bd	🧑‍🦽	person_in_manual_wheelchair	accessibility	1
+1f9d1-200d-1f9bd-200d-27a1-fe0f	🧑‍🦽‍➡️	person_in_manual_wheelchair_facing_right	accessibility	1
+1f468-200d-1f9bd	👨‍🦽	man_in_manual_wheelchair	accessibility	1
+1f468-200d-1f9bd-200d-27a1-fe0f	👨‍🦽‍➡️	man_in_manual_wheelchair_facing_right	accessibility	1
+1f469-200d-1f9bd	👩‍🦽	woman_in_manual_wheelchair	accessibility	1
+1f469-200d-1f9bd-200d-27a1-fe0f	👩‍🦽‍➡️	woman_in_manual_wheelchair_facing_right	accessibility	1
+1f3c3	🏃	person_running runner	fast hurry marathon move quick race racing run rush speed	1
+1f3c3-200d-2642-fe0f	🏃‍♂️	man_running	fast hurry marathon move quick race racing run rush speed	1
+1f3c3-200d-2640-fe0f	🏃‍♀️	woman_running	fast hurry marathon move quick race racing run rush speed	1
+1f3c3-200d-27a1-fe0f	🏃‍➡️	person_running_facing_right	fast hurry marathon move quick race racing run rush speed	1
+1f3c3-200d-2640-fe0f-200d-27a1-fe0f	🏃‍♀️‍➡️	woman_running_facing_right	fast hurry marathon move quick race racing run rush speed	1
+1f3c3-200d-2642-fe0f-200d-27a1-fe0f	🏃‍♂️‍➡️	man_running_facing_right	fast hurry marathon move quick race racing run rush speed	1
+1f9d1-200d-1fa70	🧑‍🩰	ballet_dancer		1
+1f483	💃	dancer woman_dancing	woman dancing dance elegant festive flair flamenco groove let’s salsa tango	1
+1f57a	🕺	man_dancing male_dancer	dance dancer elegant festive flair flamenco groove let’s salsa tango	1
+1f574	🕴️	levitate man_in_business_suit_levitating	person in suit levitating business	1
+1f46f	👯	people_with_bunny_ears_partying dancers	bestie bff counterpart dancer double ear identical pair party soulmate twin twinsies	1
+1f46f-200d-2642-fe0f	👯‍♂️	men_with_bunny_ears_partying	bestie bff counterpart dancer double ear identical pair party people soulmate twin twinsies	1
+1f46f-200d-2640-fe0f	👯‍♀️	women_with_bunny_ears_partying	bestie bff counterpart dancer double ear identical pair party people soulmate twin twinsies	1
+1f9d6	🧖	person_in_steamy_room	day luxurious pamper relax sauna spa steam steambath unwind	1
+1f9d6-200d-2642-fe0f	🧖‍♂️	man_in_steamy_room	day luxurious pamper relax sauna spa steam steambath unwind	1
+1f9d6-200d-2640-fe0f	🧖‍♀️	woman_in_steamy_room	day luxurious pamper relax sauna spa steam steambath unwind	1
+1f9d7	🧗	person_climbing	climb climber mountain rock scale up	1
+1f9d7-200d-2642-fe0f	🧗‍♂️	man_climbing	climb climber mountain rock scale up	1
+1f9d7-200d-2640-fe0f	🧗‍♀️	woman_climbing	climb climber mountain rock scale up	1
+1f93a	🤺	person_fencing fencer fencing	fencer sword	1
+1f3c7	🏇	horse_racing	jockey racehorse riding sport	1
+26f7	⛷️	skier	ski snow	1
+1f3c2	🏂	snowboarder	ski snow snowboard sport	1
+1f3cc	🏌️	person_golfing golfer	ball birdie caddy driving golf green pga putt range tee	1
+1f3cc-fe0f-200d-2642-fe0f	🏌️‍♂️	man_golfing	ball birdie caddy driving golf green pga putt range tee	1
+1f3cc-fe0f-200d-2640-fe0f	🏌️‍♀️	woman_golfing	ball birdie caddy driving golf green pga putt range tee	1
+1f3c4	🏄	person_surfing surfer	beach ocean sport surf surfer swell waves	1
+1f3c4-200d-2642-fe0f	🏄‍♂️	man_surfing	beach ocean sport surf surfer swell waves	1
+1f3c4-200d-2640-fe0f	🏄‍♀️	woman_surfing	beach ocean person sport surf surfer swell waves	1
+1f6a3	🚣	person_rowing_boat rowboat	canoe cruise fishing lake oar paddle raft river row rowboat	1
+1f6a3-200d-2642-fe0f	🚣‍♂️	man_rowing_boat	canoe cruise fishing lake oar paddle raft river row rowboat	1
+1f6a3-200d-2640-fe0f	🚣‍♀️	woman_rowing_boat	canoe cruise fishing lake oar paddle raft river row rowboat	1
+1f3ca	🏊	person_swimming swimmer	freestyle sport swim swimmer triathlon	1
+1f3ca-200d-2642-fe0f	🏊‍♂️	man_swimming	freestyle sport swim swimmer triathlon	1
+1f3ca-200d-2640-fe0f	🏊‍♀️	woman_swimming	freestyle man sport swim swimmer triathlon	1
+26f9	⛹️	person_bouncing_ball basketball_player person_with_ball	athletic basketball championship dribble net player throw	1
+26f9-fe0f-200d-2642-fe0f	⛹️‍♂️	man_bouncing_ball	athletic basketball championship dribble net player throw	1
+26f9-fe0f-200d-2640-fe0f	⛹️‍♀️	woman_bouncing_ball	athletic basketball championship dribble net player throw	1
+1f3cb	🏋️	person_lifting_weights lifter weight_lifter	barbell bodybuilder deadlift lifter powerlifting weight weightlifter workout	1
+1f3cb-fe0f-200d-2642-fe0f	🏋️‍♂️	man_lifting_weights	barbell bodybuilder deadlift lifter powerlifting weight weightlifter workout	1
+1f3cb-fe0f-200d-2640-fe0f	🏋️‍♀️	woman_lifting_weights	barbell bodybuilder deadlift lifter powerlifting weight weightlifter workout	1
+1f6b4	🚴	person_biking bicyclist	bicycle bicyclist bike cycle cyclist riding sport	1
+1f6b4-200d-2642-fe0f	🚴‍♂️	man_biking	bicycle bicyclist bike cycle cyclist riding sport	1
+1f6b4-200d-2640-fe0f	🚴‍♀️	woman_biking	bicycle bicyclist bike cycle cyclist riding sport	1
+1f6b5	🚵	person_mountain_biking mountain_bicyclist	bicycle bicyclist bike cycle cyclist riding sport	1
+1f6b5-200d-2642-fe0f	🚵‍♂️	man_mountain_biking	bicycle bicyclist bike cycle cyclist riding sport	1
+1f6b5-200d-2640-fe0f	🚵‍♀️	woman_mountain_biking	bicycle bicyclist bike cycle cyclist riding sport	1
+1f938	🤸	person_doing_cartwheel cartwheel	cartwheeling active excited flip gymnastics happy somersault	1
+1f938-200d-2642-fe0f	🤸‍♂️	man_cartwheeling	active cartwheel excited flip gymnastics happy somersault	1
+1f938-200d-2640-fe0f	🤸‍♀️	woman_cartwheeling	active cartwheel excited flip gymnastics happy somersault	1
+1f93c	🤼	people_wrestling wrestlers wrestling	combat duel grapple ring tournament wrestle	1
+1f93c-200d-2642-fe0f	🤼‍♂️	men_wrestling	combat duel grapple ring tournament wrestle	1
+1f93c-200d-2640-fe0f	🤼‍♀️	women_wrestling	combat duel grapple ring tournament wrestle	1
+1f93d	🤽	person_playing_water_polo water_polo	sport swimming waterpolo	1
+1f93d-200d-2642-fe0f	🤽‍♂️	man_playing_water_polo	sport swimming waterpolo	1
+1f93d-200d-2640-fe0f	🤽‍♀️	woman_playing_water_polo	sport swimming waterpolo	1
+1f93e	🤾	person_playing_handball handball	athletics ball catch chuck hurl lob pitch sport throw toss	1
+1f93e-200d-2642-fe0f	🤾‍♂️	man_playing_handball	athletics ball catch chuck hurl lob pitch sport throw toss	1
+1f93e-200d-2640-fe0f	🤾‍♀️	woman_playing_handball	athletics ball catch chuck hurl lob pitch sport throw toss	1
+1f939	🤹	person_juggling juggling juggler	act balance balancing handle juggle manage multitask skill	1
+1f939-200d-2642-fe0f	🤹‍♂️	man_juggling	act balance balancing handle juggle manage multitask skill	1
+1f939-200d-2640-fe0f	🤹‍♀️	woman_juggling	act balance balancing handle juggle manage multitask skill	1
+1f9d8	🧘	person_in_lotus_position	cross legged legs meditation peace relax serenity yoga yogi zen	1
+1f9d8-200d-2642-fe0f	🧘‍♂️	man_in_lotus_position	cross legged legs meditation peace relax serenity yoga yogi zen	1
+1f9d8-200d-2640-fe0f	🧘‍♀️	woman_in_lotus_position	cross legged legs meditation peace relax serenity yoga yogi zen	1
+1f6c0	🛀	bath	person taking bathtub tub	1
+1f6cc	🛌	sleeping_accommodation person_in_bed	person in bed bedtime good goodnight hotel nap night sleep tired zzz	1
+1f9d1-200d-1f91d-200d-1f9d1	🧑‍🤝‍🧑	people_holding_hands	bae bestie bff couple dating flirt friends hand hold twins	1
+1f46d	👭	two_women_holding_hands	bae bestie bff couple dating flirt friends girls hand hold sisters twins	1
+1f46b	👫	couple	woman man holding hands bae bestie bff dating flirt friends hand hold twins	1
+1f46c	👬	two_men_holding_hands	bae bestie bff boys brothers couple dating flirt friends hand hold twins	1
+1f48f	💏	couplekiss	kiss anniversary babe bae couple date dating heart love mwah person romance together xoxo	1
+1f469-200d-2764-fe0f-200d-1f48b-200d-1f468	👩‍❤️‍💋‍👨	kiss_woman_man	woman, anniversary babe bae couple date dating heart love mwah person romance together xoxo	1
+1f468-200d-2764-fe0f-200d-1f48b-200d-1f468	👨‍❤️‍💋‍👨	kiss_mm couplekiss_mm kiss_man_man	man, man anniversary babe bae couple date dating heart love mwah person romance together xoxo	1
+1f469-200d-2764-fe0f-200d-1f48b-200d-1f469	👩‍❤️‍💋‍👩	kiss_ww couplekiss_ww	woman, woman anniversary babe bae couple date dating heart love mwah person romance together xoxo	1
+1f491	💑	couple_with_heart	anniversary babe bae dating kiss love person relationship romance together you	1
+1f469-200d-2764-fe0f-200d-1f468	👩‍❤️‍👨	couple_with_heart_woman_man	woman, anniversary babe bae dating kiss love person relationship romance together you	1
+1f468-200d-2764-fe0f-200d-1f468	👨‍❤️‍👨	couple_mm couple_with_heart_mm	heart man, man anniversary babe bae dating kiss love person relationship romance together you	1
+1f469-200d-2764-fe0f-200d-1f469	👩‍❤️‍👩	couple_ww couple_with_heart_ww	heart woman, woman anniversary babe bae dating kiss love person relationship romance together you	1
+1f468-200d-1f469-200d-1f466	👨‍👩‍👦	family_man_woman_boy	man, woman, child	1
+1f468-200d-1f469-200d-1f467	👨‍👩‍👧	family_mwg	man, woman, girl child man woman	1
+1f468-200d-1f469-200d-1f467-200d-1f466	👨‍👩‍👧‍👦	family_mwgb	man, woman, girl, boy child girl man woman	1
+1f468-200d-1f469-200d-1f466-200d-1f466	👨‍👩‍👦‍👦	family_mwbb	man, woman, boy, boy child man woman	1
+1f468-200d-1f469-200d-1f467-200d-1f467	👨‍👩‍👧‍👧	family_mwgg	man, woman, girl, girl child man woman	1
+1f468-200d-1f468-200d-1f466	👨‍👨‍👦	family_mmb	man, boy child man	1
+1f468-200d-1f468-200d-1f467	👨‍👨‍👧	family_mmg	man, girl child man	1
+1f468-200d-1f468-200d-1f467-200d-1f466	👨‍👨‍👧‍👦	family_mmgb	man, girl, boy child girl man	1
+1f468-200d-1f468-200d-1f466-200d-1f466	👨‍👨‍👦‍👦	family_mmbb	man, boy, boy child man	1
+1f468-200d-1f468-200d-1f467-200d-1f467	👨‍👨‍👧‍👧	family_mmgg	man, girl, girl child man	1
+1f469-200d-1f469-200d-1f466	👩‍👩‍👦	family_wwb	woman, boy child woman	1
+1f469-200d-1f469-200d-1f467	👩‍👩‍👧	family_wwg	woman, girl child woman	1
+1f469-200d-1f469-200d-1f467-200d-1f466	👩‍👩‍👧‍👦	family_wwgb	woman, girl, boy child girl woman	1
+1f469-200d-1f469-200d-1f466-200d-1f466	👩‍👩‍👦‍👦	family_wwbb	woman, boy, boy child woman	1
+1f469-200d-1f469-200d-1f467-200d-1f467	👩‍👩‍👧‍👧	family_wwgg	woman, girl, girl child woman	1
+1f468-200d-1f466	👨‍👦	family_man_boy	man, child	1
+1f468-200d-1f466-200d-1f466	👨‍👦‍👦	family_man_boy_boy	man, boy, child	1
+1f468-200d-1f467	👨‍👧	family_man_girl	man, child	1
+1f468-200d-1f467-200d-1f466	👨‍👧‍👦	family_man_girl_boy	man, girl, child	1
+1f468-200d-1f467-200d-1f467	👨‍👧‍👧	family_man_girl_girl	man, girl, child	1
+1f469-200d-1f466	👩‍👦	family_woman_boy	woman, child	1
+1f469-200d-1f466-200d-1f466	👩‍👦‍👦	family_woman_boy_boy	woman, boy, child	1
+1f469-200d-1f467	👩‍👧	family_woman_girl	woman, child	1
+1f469-200d-1f467-200d-1f466	👩‍👧‍👦	family_woman_girl_boy	woman, girl, child	1
+1f469-200d-1f467-200d-1f467	👩‍👧‍👧	family_woman_girl_girl	woman, girl, child	1
+1f5e3	🗣️	speaking_head speaking_head_in_silhouette	face silhouette speak	1
+1f464	👤	bust_in_silhouette	mysterious shadow	1
+1f465	👥	busts_in_silhouette	bff bust everyone friend friends people	1
+1fac2	🫂	people_hugging	comfort embrace farewell friendship goodbye hello hug love thanks	1
+1f46a	👪	family	child	1
+1f9d1-200d-1f9d1-200d-1f9d2	🧑‍🧑‍🧒	family_adult_adult_child	adult,	1
+1f9d1-200d-1f9d1-200d-1f9d2-200d-1f9d2	🧑‍🧑‍🧒‍🧒	family_adult_adult_child_child	adult, child,	1
+1f9d1-200d-1f9d2	🧑‍🧒	family_adult_child	adult,	1
+1f9d1-200d-1f9d2-200d-1f9d2	🧑‍🧒‍🧒	family_adult_child_child	adult, child,	1
+1f463	👣	footprints	barefoot clothing footprint omw print walk	1
+1fac6	🫆	fingerprint	clue crime detective forensics identity mystery print safety trace	1
+1f435	🐵	monkey_face	animal banana	3
+1f412	🐒	monkey	animal banana	3
+1f98d	🦍	gorilla	animal	3
+1f9a7	🦧	orangutan	animal ape monkey	3
+1f436	🐶	dog dog_face	face adorbs animal pet puppies puppy	3
+1f415	🐕	dog2	dog animal animals dogs pet	3
+1f9ae	🦮	guide_dog	accessibility animal blind	3
+1f415-200d-1f9ba	🐕‍🦺	service_dog	accessibility animal assistance	3
+1f429	🐩	poodle	animal dog fluffy	3
+1f43a	🐺	wolf	animal face	3
+1f98a	🦊	fox fox_face	animal face	3
+1f99d	🦝	raccoon	animal curious sly	3
+1f431	🐱	cat cat_face	face animal kitten kitty pet	3
+1f408	🐈	cat2	cat animal animals cats kitten pet	3
+1f408-200d-2b1b	🐈‍⬛	black_cat	animal feline halloween meow unlucky	3
+1f981	🦁	lion_face lion	leo alpha animal mane order rawr roar safari strong zodiac	3
+1f42f	🐯	tiger tiger_face	face animal big cat predator	3
+1f405	🐅	tiger2	tiger animal big cat predator zoo	3
+1f406	🐆	leopard	animal big cat predator zoo	3
+1f434	🐴	horse horse_face	face animal dressage equine farm horses	3
+1face	🫎	moose	alces animal antlers elk mammal	3
+1facf	🫏	donkey	animal ass burro hinny mammal mule stubborn	3
+1f40e	🐎	racehorse	horse animal equestrian farm racing	3
+1f984	🦄	unicorn unicorn_face	face	3
+1f993	🦓	zebra	animal stripe	3
+1f98c	🦌	deer	animal	3
+1f9ac	🦬	bison	animal buffalo herd wisent	3
+1f42e	🐮	cow cow_face	face animal farm milk moo	3
+1f402	🐂	ox	taurus animal animals bull farm zodiac	3
+1f403	🐃	water_buffalo	animal zoo	3
+1f404	🐄	cow2	cow animal animals farm milk moo	3
+1f437	🐷	pig pig_face	face animal bacon farm pork	3
+1f416	🐖	pig2	pig animal bacon farm pork sow	3
+1f417	🐗	boar	animal pig	3
+1f43d	🐽	pig_nose	animal face farm smell snout	3
+1f40f	🐏	ram	aries animal horns male sheep zodiac zoo	3
+1f411	🐑	sheep ewe	ewe animal baa farm female fluffy lamb wool	3
+1f410	🐐	goat	capricorn animal farm milk zodiac	3
+1f42a	🐪	dromedary_camel	animal desert hump one	3
+1f42b	🐫	camel	two hump animal bactrian desert two-hump	3
+1f999	🦙	llama	alpaca animal guanaco vicuña wool	3
+1f992	🦒	giraffe	animal spots	3
+1f418	🐘	elephant	animal	3
+1f9a3	🦣	mammoth	animal extinction large tusk wooly	3
+1f98f	🦏	rhino rhinoceros	rhinoceros animal	3
+1f99b	🦛	hippopotamus	animal hippo	3
+1f42d	🐭	mouse mouse_face	face animal	3
+1f401	🐁	mouse2	mouse animal animals	3
+1f400	🐀	rat	animal	3
+1f439	🐹	hamster	animal face pet	3
+1f430	🐰	rabbit rabbit_face	face animal bunny pet	3
+1f407	🐇	rabbit2	rabbit animal bunny pet	3
+1f43f	🐿️	chipmunk	animal squirrel	3
+1f9ab	🦫	beaver	animal dam teeth	3
+1f994	🦔	hedgehog	animal spiny	3
+1f987	🦇	bat	animal vampire	3
+1f43b	🐻	bear	animal face grizzly growl honey	3
+1f43b-200d-2744-fe0f	🐻‍❄️	polar_bear	animal arctic white	3
+1f428	🐨	koala	animal australia bear down face marsupial under	3
+1f43c	🐼	panda_face panda	animal bamboo	3
+1f9a5	🦥	sloth	lazy slow	3
+1f9a6	🦦	otter	animal fishing playful	3
+1f9a8	🦨	skunk	animal stink	3
+1f998	🦘	kangaroo	animal joey jump marsupial	3
+1f9a1	🦡	badger	animal honey pester	3
+1f43e	🐾	feet paw_prints	paw prints paws print	3
+1f983	🦃	turkey	bird gobble thanksgiving	3
+1f414	🐔	chicken	animal bird ornithology	3
+1f413	🐓	rooster	animal bird ornithology	3
+1f423	🐣	hatching_chick	animal baby bird egg	3
+1f424	🐤	baby_chick	animal bird ornithology	3
+1f425	🐥	hatched_chick	front facing baby animal bird front-facing newborn ornithology	3
+1f426	🐦	bird	animal ornithology	3
+1f427	🐧	penguin	animal antarctica bird ornithology	3
+1f54a	🕊️	dove dove_of_peace	bird fly ornithology peace	3
+1f985	🦅	eagle	animal bird ornithology	3
+1f986	🦆	duck	animal bird ornithology	3
+1f9a2	🦢	swan	animal bird cygnet duckling ornithology ugly	3
+1f989	🦉	owl	animal bird ornithology wise	3
+1f9a4	🦤	dodo	animal bird extinction large ornithology	3
+1fab6	🪶	feather	bird flight light plumage	3
+1f9a9	🦩	flamingo	animal bird flamboyant ornithology tropical	3
+1f99a	🦚	peacock	animal bird colorful ornithology ostentatious peahen pretty proud	3
+1f99c	🦜	parrot	animal bird ornithology pirate talk	3
+1fabd	🪽	wing	angelic ascend aviation bird fly flying heavenly mythology soar	3
+1f426-200d-2b1b	🐦‍⬛	black_bird	animal beak caw corvid crow ornithology raven rook	3
+1fabf	🪿	goose	animal bird duck flock fowl gaggle gander geese honk ornithology silly	3
+1f426-200d-1f525	🐦‍🔥	phoenix	ascend ascension emerge fantasy firebird glory immortal rebirth reincarnation reinvent renewal revival revive rise transform	3
+1f438	🐸	frog	animal face	3
+1f40a	🐊	crocodile	animal zoo	3
+1f422	🐢	turtle	animal terrapin tortoise	3
+1f98e	🦎	lizard	animal reptile	3
+1f40d	🐍	snake	ophiuchus animal bearer serpent zodiac	3
+1f432	🐲	dragon_face	animal fairy fairytale tale	3
+1f409	🐉	dragon	animal fairy fairytale knights tale	3
+1f995	🦕	sauropod	brachiosaurus brontosaurus dinosaur diplodocus	3
+1f996	🦖	t_rex	tyrannosaurus dinosaur	3
+1f433	🐳	whale	spouting animal beach face ocean	3
+1f40b	🐋	whale2	whale animal beach ocean	3
+1f42c	🐬	dolphin	animal beach flipper ocean	3
+1facd	🫍	orca	marine ocean whale	3
+1f9ad	🦭	seal	animal lion ocean sea	3
+1f41f	🐟	fish	pisces animal dinner fishes fishing zodiac	3
+1f420	🐠	tropical_fish	animal fishes	3
+1f421	🐡	blowfish	animal fish	3
+1f988	🦈	shark	animal fish	3
+1f419	🐙	octopus	animal creature ocean	3
+1f41a	🐚	shell spiral_shell	spiral animal beach conch sea	3
+1fab8	🪸	coral	change climate ocean reef sea	3
+1fabc	🪼	jellyfish	animal aquarium burn invertebrate jelly life marine ocean ouch plankton sea sting stinger tentacles	3
+1f980	🦀	crab	cancer zodiac	3
+1f99e	🦞	lobster	animal bisque claws seafood	3
+1f990	🦐	shrimp	food shellfish small	3
+1f991	🦑	squid	animal food mollusk	3
+1f9aa	🦪	oyster	diving pearl	3
+1f40c	🐌	snail	animal escargot garden nature slug	3
+1f98b	🦋	butterfly	insect pretty	3
+1f41b	🐛	bug	animal garden insect	3
+1f41c	🐜	ant	animal garden insect	3
+1f41d	🐝	bee honeybee	honeybee animal bumblebee honey insect nature spring	3
+1fab2	🪲	beetle	animal bug insect	3
+1f41e	🐞	lady_beetle	animal garden insect ladybird ladybug nature	3
+1f997	🦗	cricket	orthoptera animal bug grasshopper insect	3
+1fab3	🪳	cockroach	animal insect pest roach	3
+1f577	🕷️	spider	animal insect	3
+1f578	🕸️	spider_web		3
+1f982	🦂	scorpion	scorpio scorpius zodiac	3
+1f99f	🦟	mosquito	bite disease fever insect malaria pest virus	3
+1fab0	🪰	fly	animal disease insect maggot pest rotting	3
+1fab1	🪱	worm	animal annelid earthworm parasite	3
+1f9a0	🦠	microbe	amoeba bacteria science virus	3
+1f490	💐	bouquet	anniversary birthday date flower love plant romance	3
+1f338	🌸	cherry_blossom	flower plant spring springtime	3
+1f4ae	💮	white_flower		3
+1fab7	🪷	lotus	buddhism hinduism beauty calm flower peace purity serenity	3
+1f3f5	🏵️	rosette	plant	3
+1f339	🌹	rose	beauty elegant flower love plant red valentine	3
+1f940	🥀	wilted_rose wilted_flower	flower dying	3
+1f33a	🌺	hibiscus	flower plant	3
+1f33b	🌻	sunflower	flower outdoors plant sun	3
+1f33c	🌼	blossom	buttercup dandelion flower plant	3
+1f337	🌷	tulip	blossom flower growth plant	3
+1fabb	🪻	hyacinth	bloom bluebonnet flower indigo lavender lilac lupine plant purple shrub snapdragon spring violet	3
+1f331	🌱	seedling	plant sapling sprout young	3
+1fab4	🪴	potted_plant	decor grow house nurturing pot	3
+1f332	🌲	evergreen_tree	christmas forest pine	3
+1f333	🌳	deciduous_tree	forest green habitat shedding	3
+1f334	🌴	palm_tree	beach plant tropical	3
+1f335	🌵	cactus	desert drought nature plant	3
+1f33e	🌾	ear_of_rice sheaf_of_rice	sheaf grain grains plant	3
+1f33f	🌿	herb	leaf plant	3
+2618	☘️	shamrock	irish plant	3
+1f340	🍀	four_leaf_clover	4 four-leaf irish lucky plant	3
+1f341	🍁	maple_leaf	falling	3
+1f342	🍂	fallen_leaf	autumn fall falling	3
+1f343	🍃	leaves	leaf fluttering in wind blow flutter	3
+1fab9	🪹	empty_nest	branch home nesting	3
+1faba	🪺	nest_with_eggs	bird branch egg nesting	3
+1f344	🍄	mushroom	fungus toadstool	3
+1fabe	🪾	leafless_tree	bare barren branches dead drought trunk winter wood	3
+1f347	🍇	grapes	dionysus fruit grape	4
+1f348	🍈	melon	cantaloupe fruit	4
+1f349	🍉	watermelon	fruit	4
+1f34a	🍊	tangerine	c citrus fruit nectarine orange vitamin	4
+1f34b	🍋	lemon	citrus fruit sour	4
+1f34b-200d-1f7e9	🍋‍🟩	lime	acidity citrus cocktail fruit garnish key margarita mojito refreshing salsa sour tangy tequila tropical zest	4
+1f34c	🍌	banana	fruit potassium	4
+1f34d	🍍	pineapple	colada fruit pina tropical	4
+1f96d	🥭	mango	food fruit tropical	4
+1f34e	🍎	apple red_apple	red diet food fruit health ripe	4
+1f34f	🍏	green_apple	fruit	4
+1f350	🍐	pear	fruit	4
+1f351	🍑	peach	fruit	4
+1f352	🍒	cherries	berries cherry fruit red	4
+1f353	🍓	strawberry	berry fruit	4
+1fad0	🫐	blueberries	berries berry bilberry blue blueberry food fruit	4
+1f95d	🥝	kiwi kiwifruit kiwi_fruit	fruit food	4
+1f345	🍅	tomato	food fruit vegetable	4
+1fad2	🫒	olive	food	4
+1f965	🥥	coconut	colada palm piña	4
+1f951	🥑	avocado	food fruit	4
+1f346	🍆	eggplant	aubergine vegetable	4
+1f954	🥔	potato	food vegetable	4
+1f955	🥕	carrot	food vegetable	4
+1f33d	🌽	corn ear_of_corn	ear crops farm maize maze	4
+1f336	🌶️	hot_pepper		4
+1fad1	🫑	bell_pepper	capsicum food vegetable	4
+1f952	🥒	cucumber	food pickle vegetable	4
+1f96c	🥬	leafy_green	bok burgers cabbage choy kale lettuce salad	4
+1f966	🥦	broccoli	cabbage wild	4
+1f9c4	🧄	garlic	flavoring	4
+1f9c5	🧅	onion	flavoring	4
+1f95c	🥜	peanuts shelled_peanut	food nut peanut vegetable	4
+1fad8	🫘	beans	food kidney legume small	4
+1f330	🌰	chestnut	almond plant	4
+1fada	🫚	ginger_root	beer health herb natural spice	4
+1fadb	🫛	pea_pod	beans beanstalk edamame legume soybean vegetable veggie	4
+1f344-200d-1f7eb	🍄‍🟫	brown_mushroom	food fungi fungus nature pizza portobello shiitake shroom spore sprout toppings truffle vegetable vegetarian veggie	4
+1fadc	🫜	root_vegetable	beet food garden radish salad turnip vegetarian	4
+1f35e	🍞	bread	carbs food grain loaf restaurant toast wheat	4
+1f950	🥐	croissant	bread breakfast crescent food french roll	4
+1f956	🥖	french_bread baguette_bread	baguette food	4
+1fad3	🫓	flatbread	arepa bread food gordita lavash naan pita	4
+1f968	🥨	pretzel	convoluted twisted	4
+1f96f	🥯	bagel	bakery bread breakfast schmear	4
+1f95e	🥞	pancakes	breakfast crêpe food hotcake pancake	4
+1f9c7	🧇	waffle	breakfast indecisive iron	4
+1f9c0	🧀	cheese cheese_wedge	wedge	4
+1f356	🍖	meat_on_bone		4
+1f357	🍗	poultry_leg	bone chicken drumstick hungry turkey	4
+1f969	🥩	cut_of_meat	chop lambchop porkchop red steak	4
+1f953	🥓	bacon	breakfast food meat	4
+1f354	🍔	hamburger	burger eat fast food hungry	4
+1f35f	🍟	fries french_fries	french fast food	4
+1f355	🍕	pizza	cheese food hungry pepperoni slice	4
+1f32d	🌭	hotdog hot_dog	hot dog frankfurter sausage	4
+1f96a	🥪	sandwich	bread	4
+1f32e	🌮	taco	mexican	4
+1f32f	🌯	burrito	mexican wrap	4
+1fad4	🫔	tamale	food mexican pamonha wrapped	4
+1f959	🥙	stuffed_flatbread stuffed_pita	falafel food gyro kebab	4
+1f9c6	🧆	falafel	chickpea meatball	4
+1f95a	🥚	egg	breakfast food	4
+1f373	🍳	cooking	breakfast easy egg fry frying over pan restaurant side sunny up	4
+1f958	🥘	shallow_pan_of_food paella	casserole paella	4
+1f372	🍲	stew pot_of_food	pot food soup	4
+1fad5	🫕	fondue	cheese chocolate food melted pot ski	4
+1f963	🥣	bowl_with_spoon	breakfast cereal congee oatmeal porridge	4
+1f957	🥗	salad green_salad	green food	4
+1f37f	🍿	popcorn	corn movie pop	4
+1f9c8	🧈	butter	dairy	4
+1f9c2	🧂	salt	condiment flavor mad salty shaker taste upset	4
+1f96b	🥫	canned_food	can	4
+1f371	🍱	bento bento_box	box food	4
+1f358	🍘	rice_cracker	food	4
+1f359	🍙	rice_ball	japanese food	4
+1f35a	🍚	rice cooked_rice	cooked food	4
+1f35b	🍛	curry curry_rice	rice food	4
+1f35c	🍜	ramen steaming_bowl	steaming bowl chopsticks food noodle pho soup	4
+1f35d	🍝	spaghetti	food meatballs pasta restaurant	4
+1f360	🍠	sweet_potato	roasted food	4
+1f362	🍢	oden	food kebab restaurant seafood skewer stick	4
+1f363	🍣	sushi	food	4
+1f364	🍤	fried_shrimp	prawn tempura	4
+1f365	🍥	fish_cake	swirl food pastry restaurant	4
+1f96e	🥮	moon_cake	autumn festival yuèbǐng	4
+1f361	🍡	dango	japanese dessert skewer stick sweet	4
+1f95f	🥟	dumpling	empanada gyōza jiaozi pierogi potsticker	4
+1f960	🥠	fortune_cookie	prophecy	4
+1f961	🥡	takeout_box	chopsticks delivery food oyster pail	4
+1f366	🍦	icecream	soft ice cream dessert food restaurant serve sweet	4
+1f367	🍧	shaved_ice	dessert restaurant sweet	4
+1f368	🍨	ice_cream	dessert food restaurant sweet	4
+1f369	🍩	doughnut	breakfast dessert donut food sweet	4
+1f36a	🍪	cookie	chip chocolate dessert sweet	4
+1f382	🎂	birthday birthday_cake	cake bday celebration dessert happy pastry sweet	4
+1f370	🍰	cake shortcake	shortcake dessert pastry slice sweet	4
+1f9c1	🧁	cupcake	bakery dessert sprinkles sugar sweet treat	4
+1f967	🥧	pie	apple filling fruit meat pastry pumpkin slice	4
+1f36b	🍫	chocolate_bar	candy dessert halloween sweet tooth	4
+1f36c	🍬	candy	cavities dessert halloween restaurant sweet tooth wrapper	4
+1f36d	🍭	lollipop	candy dessert food restaurant sweet	4
+1f36e	🍮	custard pudding flan	dessert pudding sweet	4
+1f36f	🍯	honey_pot	barrel bear food honeypot jar sweet	4
+1f37c	🍼	baby_bottle	babies birth born drink infant milk newborn	4
+1f95b	🥛	milk glass_of_milk	glass drink	4
+2615	☕	coffee hot_beverage	hot beverage cafe caffeine chai drink morning steaming tea	4
+1fad6	🫖	teapot	brew drink food pot tea	4
+1f375	🍵	tea	teacup without handle beverage cup drink oolong	4
+1f376	🍶	sake	bar beverage bottle cup drink restaurant	4
+1f37e	🍾	champagne bottle_with_popping_cork	bottle popping cork bar drink	4
+1f377	🍷	wine_glass	alcohol bar beverage booze club drink drinking drinks restaurant	4
+1f378	🍸	cocktail	glass alcohol bar booze club drink drinking drinks mad martini men	4
+1f379	🍹	tropical_drink	alcohol bar booze club cocktail drinking drinks drunk mai party tai tropics	4
+1f37a	🍺	beer beer_mug	mug alcohol ale bar booze drink drinking drinks octoberfest oktoberfest pint stein summer	4
+1f37b	🍻	beers	clinking beer mugs alcohol bar booze bottoms cheers clink drinking drinks	4
+1f942	🥂	champagne_glass clinking_glass	clinking glasses celebrate clink drink	4
+1f943	🥃	tumbler_glass whisky	liquor scotch shot whiskey whisky	4
+1fad7	🫗	pouring_liquid	accident drink empty glass oops pour spill water	4
+1f964	🥤	cup_with_straw	drink juice malt soda soft water	4
+1f9cb	🧋	bubble_tea	boba food milk pearl	4
+1f9c3	🧃	beverage_box	juice straw sweet	4
+1f9c9	🧉	mate	drink	4
+1f9ca	🧊	ice_cube	cold iceberg	4
+1f962	🥢	chopsticks	hashi jeotgarak kuaizi	4
+1f37d	🍽️	fork_knife_plate fork_and_knife_with_plate	cooking dinner eat	4
+1f374	🍴	fork_and_knife	breakfast breaky cooking cutlery delicious dinner eat feed food hungry lunch restaurant yum yummy	4
+1f944	🥄	spoon	eat tableware	4
+1f52a	🔪	knife kitchen_knife	kitchen chef cooking hocho tool weapon	4
+1fad9	🫙	jar	condiment container empty nothing sauce store	4
+1f3fa	🏺	amphora	aquarius cooking drink jug tool weapon zodiac	4
+1f30d	🌍	earth_africa	globe showing europe europe-africa world	5
+1f30e	🌎	earth_americas	globe showing world	5
+1f30f	🌏	earth_asia	globe showing australia asia-australia world	5
+1f310	🌐	globe_with_meridians	earth internet web world worldwide	5
+1f5fa	🗺️	map world_map	world	5
+1f5fe	🗾	japan map_of_japan	map	5
+1f9ed	🧭	compass	direction magnetic navigation orienteering	5
+1f3d4	🏔️	mountain_snow snow_capped_mountain	capped cold snow-capped	5
+26f0	⛰️	mountain		5
+1f6d8	🛘	landslide	avalanche danger disaster earthquake mountain mudslide rocks	5
+1f30b	🌋	volcano	eruption mountain nature	5
+1f5fb	🗻	mount_fuji	mountain nature	5
+1f3d5	🏕️	camping		5
+1f3d6	🏖️	beach beach_with_umbrella	umbrella	5
+1f3dc	🏜️	desert		5
+1f3dd	🏝️	island desert_island	desert	5
+1f3de	🏞️	park national_park	national	5
+1f3df	🏟️	stadium		5
+1f3db	🏛️	classical_building		5
+1f3d7	🏗️	construction_site building_construction	building crane	5
+1f9f1	🧱	bricks brick	brick clay mortar wall	5
+1faa8	🪨	rock	boulder heavy solid stone tough	5
+1fab5	🪵	wood	log lumber timber	5
+1f6d6	🛖	hut	home house roundhouse shelter yurt	5
+1f3d8	🏘️	homes house_buildings houses	houses house	5
+1f3da	🏚️	house_abandoned derelict_house_building	derelict home	5
+1f3e0	🏠	house	building country heart home ranch settle simple suburban suburbia where	5
+1f3e1	🏡	house_with_garden	building country heart home ranch settle simple suburban suburbia where	5
+1f3e2	🏢	office	building city cubical job	5
+1f3e3	🏣	post_office	japanese building	5
+1f3e4	🏤	european_post_office	building	5
+1f3e5	🏥	hospital	building doctor medicine	5
+1f3e6	🏦	bank	building	5
+1f3e8	🏨	hotel	building	5
+1f3e9	🏩	love_hotel	building	5
+1f3ea	🏪	convenience_store	24 building hours	5
+1f3eb	🏫	school	building	5
+1f3ec	🏬	department_store	building	5
+1f3ed	🏭	factory	building	5
+1f3ef	🏯	japanese_castle	building	5
+1f3f0	🏰	european_castle castle	building	5
+1f492	💒	wedding	chapel hitched nuptials romance	5
+1f5fc	🗼	tokyo_tower		5
+1f5fd	🗽	statue_of_liberty	new ny nyc york	5
+26ea	⛪	church	christian bless chapel cross religion	5
+1f54c	🕌	mosque	muslim islam masjid religion	5
+1f6d5	🛕	hindu_temple		5
+1f54d	🕍	synagogue	jew jewish judaism religion temple	5
+26e9	⛩️	shinto_shrine	religion	5
+1f54b	🕋	kaaba	muslim hajj islam religion umrah	5
+26f2	⛲	fountain		5
+26fa	⛺	tent	camping	5
+1f301	🌁	foggy	fog	5
+1f303	🌃	night_with_stars	star	5
+1f3d9	🏙️	cityscape	city	5
+1f304	🌄	sunrise_over_mountains	morning sun	5
+1f305	🌅	sunrise	morning nature sun	5
+1f306	🌆	city_dusk	cityscape at building evening landscape sun sunset	5
+1f307	🌇	city_sunset city_sunrise sunset	building dusk sun	5
+1f309	🌉	bridge_at_night		5
+2668	♨️	hotsprings hot_springs	hot springs steaming	5
+1f3a0	🎠	carousel_horse	entertainment	5
+1f6dd	🛝	playground_slide	amusement park play playing sliding theme	5
+1f3a1	🎡	ferris_wheel	amusement park theme	5
+1f3a2	🎢	roller_coaster	amusement park theme	5
+1f488	💈	barber barber_pole	pole cut fresh haircut shave	5
+1f3aa	🎪	circus_tent		5
+1f682	🚂	steam_locomotive locomotive	caboose engine railway train trains travel	5
+1f683	🚃	railway_car	electric train tram travel trolleybus	5
+1f684	🚄	bullettrain_side	high speed train high-speed railway shinkansen	5
+1f685	🚅	bullettrain_front bullet_train	bullet train high-speed nose railway shinkansen speed travel	5
+1f686	🚆	train2	train arrived choo railway	5
+1f687	🚇	metro	subway travel	5
+1f688	🚈	light_rail	arrived monorail railway	5
+1f689	🚉	station	railway train	5
+1f68a	🚊	tram	trolleybus	5
+1f69d	🚝	monorail	vehicle	5
+1f69e	🚞	mountain_railway	car trip	5
+1f68b	🚋	train tram_car	tram car bus trolley trolleybus	5
+1f68c	🚌	bus	school vehicle	5
+1f68d	🚍	oncoming_bus	cars	5
+1f68e	🚎	trolleybus	bus tram trolley	5
+1f690	🚐	minibus	bus drive van vehicle	5
+1f691	🚑	ambulance	emergency vehicle	5
+1f692	🚒	fire_engine	truck	5
+1f693	🚓	police_car	5–0 cops patrol	5
+1f694	🚔	oncoming_police_car		5
+1f695	🚕	taxi	cab cabbie car drive vehicle yellow	5
+1f696	🚖	oncoming_taxi	cab cabbie cars drove hail yellow	5
+1f697	🚗	red_car automobile	automobile driving vehicle	5
+1f698	🚘	oncoming_automobile	car cars drove vehicle	5
+1f699	🚙	blue_car	sport utility vehicle drive recreational sportutility	5
+1f6fb	🛻	pickup_truck	automobile car flatbed pick-up transportation	5
+1f69a	🚚	truck	delivery car drive vehicle	5
+1f69b	🚛	articulated_lorry	car drive move semi truck vehicle	5
+1f69c	🚜	tractor	vehicle	5
+1f3ce	🏎️	race_car racing_car	racing zoom	5
+1f3cd	🏍️	motorcycle racing_motorcycle	racing	5
+1f6f5	🛵	motor_scooter motorbike		5
+1f9bd	🦽	manual_wheelchair	accessibility	5
+1f9bc	🦼	motorized_wheelchair	accessibility	5
+1f6fa	🛺	auto_rickshaw	tuk	5
+1f6b2	🚲	bike bicycle	bicycle class cycle cycling cyclist gang ride spin spinning	5
+1f6f4	🛴	scooter kick_scooter	kick	5
+1f6f9	🛹	skateboard	board skate skater wheels	5
+1f6fc	🛼	roller_skate	blades skates sport	5
+1f68f	🚏	busstop bus_stop	bus stop	5
+1f6e3	🛣️	motorway	highway road	5
+1f6e4	🛤️	railway_track railroad_track	train	5
+1f6e2	🛢️	oil oil_drum	drum	5
+26fd	⛽	fuelpump fuel_pump	fuel pump diesel gas gasoline station	5
+1f6de	🛞	wheel	car circle tire turn vehicle	5
+1f6a8	🚨	rotating_light	police car alarm alert beacon emergency revolving siren	5
+1f6a5	🚥	traffic_light	horizontal intersection signal stop stoplight	5
+1f6a6	🚦	vertical_traffic_light	drove intersection signal stop stoplight	5
+1f6d1	🛑	octagonal_sign stop_sign	stop	5
+1f6a7	🚧	construction	barrier	5
+2693	⚓	anchor	ship tool	5
+1f6df	🛟	ring_buoy	float life lifesaver preserver rescue safety save saver swim	5
+26f5	⛵	sailboat	boat resort sailing sea yacht	5
+1f6f6	🛶	canoe kayak	boat	5
+1f6a4	🚤	speedboat	billionaire boat lake luxury millionaire summer travel	5
+1f6f3	🛳️	cruise_ship passenger_ship	passenger	5
+26f4	⛴️	ferry	boat passenger	5
+1f6e5	🛥️	motorboat motor_boat	motor boat	5
+1f6a2	🚢	ship	boat passenger travel	5
+2708	✈️	airplane	aeroplane fly flying jet plane travel	5
+1f6e9	🛩️	airplane_small small_airplane	aeroplane plane	5
+1f6eb	🛫	airplane_departure	aeroplane check-in departures plane	5
+1f6ec	🛬	airplane_arriving	arrival aeroplane arrivals landing plane	5
+1fa82	🪂	parachute	hang-glide parasail skydive	5
+1f4ba	💺	seat	chair	5
+1f681	🚁	helicopter	copter roflcopter travel vehicle	5
+1f69f	🚟	suspension_railway		5
+1f6a0	🚠	mountain_cableway	cable gondola lift ski	5
+1f6a1	🚡	aerial_tramway	cable car gondola ropeway	5
+1f6f0	🛰️	satellite_orbital	space	5
+1f680	🚀	rocket	launch rockets space travel	5
+1f6f8	🛸	flying_saucer	ufo aliens extra terrestrial	5
+1f6ce	🛎️	bellhop bellhop_bell	bell hotel	5
+1f9f3	🧳	luggage	bag packing roller suitcase travel	5
+231b	⌛	hourglass	done sand time timer	5
+23f3	⏳	hourglass_flowing_sand	not done hours timer waiting yolo	5
+231a	⌚	watch	clock time	5
+23f0	⏰	alarm_clock	hours hrs late time waiting	5
+23f1	⏱️	stopwatch	clock time	5
+23f2	⏲️	timer timer_clock	clock	5
+1f570	🕰️	clock mantlepiece_clock	mantelpiece time	5
+1f55b	🕛	clock12 twelve_oclock	twelve o’clock 12 12:00 clock time	5
+1f567	🕧	clock1230 twelve_thirty	twelve thirty 12 12:30 30 clock time	5
+1f550	🕐	clock1 one_oclock	one o’clock 1 1:00 clock time	5
+1f55c	🕜	clock130 one_thirty	one thirty 1 1:30 30 clock time	5
+1f551	🕑	clock2 two_oclock	two o’clock 2 2:00 clock time	5
+1f55d	🕝	clock230 two_thirty	two thirty 2 2:30 30 clock time	5
+1f552	🕒	clock3 three_oclock	three o’clock 3 3:00 clock time	5
+1f55e	🕞	clock330 three_thirty	three thirty 3 30 3:30 clock time	5
+1f553	🕓	clock4 four_oclock	four o’clock 4 4:00 clock time	5
+1f55f	🕟	clock430 four_thirty	four thirty 30 4 4:30 clock time	5
+1f554	🕔	clock5 five_oclock	five o’clock 5 5:00 clock time	5
+1f560	🕠	clock530 five_thirty	five thirty 30 5 5:30 clock time	5
+1f555	🕕	clock6 six_oclock	six o’clock 6 6:00 clock time	5
+1f561	🕡	clock630 six_thirty	six thirty 30 6 6:30 clock	5
+1f556	🕖	clock7 seven_oclock	seven o’clock 0 7 7:00 clock	5
+1f562	🕢	clock730 seven_thirty	seven thirty 30 7 7:30 clock	5
+1f557	🕗	clock8 eight_oclock	eight o’clock 8 8:00 clock time	5
+1f563	🕣	clock830 eight_thirty	eight thirty 30 8 8:30 clock time	5
+1f558	🕘	clock9 nine_oclock	nine o’clock 9 9:00 clock time	5
+1f564	🕤	clock930 nine_thirty	nine thirty 30 9 9:30 clock time	5
+1f559	🕙	clock10 ten_oclock	ten o’clock 0 10 10:00 clock	5
+1f565	🕥	clock1030 ten_thirty	ten thirty 10 10:30 30 clock time	5
+1f55a	🕚	clock11 eleven_oclock	eleven o’clock 11 11:00 clock time	5
+1f566	🕦	clock1130 eleven_thirty	eleven thirty 11 11:30 30 clock time	5
+1f311	🌑	new_moon	dark space	5
+1f312	🌒	waxing_crescent_moon	dreams space	5
+1f313	🌓	first_quarter_moon	space	5
+1f314	🌔	waxing_gibbous_moon	space	5
+1f315	🌕	full_moon	space	5
+1f316	🌖	waning_gibbous_moon	space	5
+1f317	🌗	last_quarter_moon	space	5
+1f318	🌘	waning_crescent_moon	space	5
+1f319	🌙	crescent_moon	ramadan space	5
+1f31a	🌚	new_moon_with_face new_moon_face	space	5
+1f31b	🌛	first_quarter_moon_with_face	space	5
+1f31c	🌜	last_quarter_moon_with_face	dreams	5
+1f321	🌡️	thermometer	weather	5
+2600	☀️	sunny sun	sun bright rays space weather	5
+1f31d	🌝	full_moon_with_face	bright	5
+1f31e	🌞	sun_with_face	beach bright day heat shine sunny sunshine weather	5
+1fa90	🪐	ringed_planet	saturn saturnine	5
+2b50	⭐	star	astronomy medium stars white	5
+1f31f	🌟	star2 glowing_star	glowing star glittery glow night shining sparkle win	5
+1f320	🌠	stars shooting_star	shooting star falling night space	5
+1f30c	🌌	milky_way	space	5
+2601	☁️	cloud	weather	5
+26c5	⛅	partly_sunny	sun behind cloud cloudy weather	5
+26c8	⛈️	thunder_cloud_rain thunder_cloud_and_rain	lightning thunderstorm	5
+1f324	🌤️	white_sun_small_cloud white_sun_with_small_cloud	behind weather	5
+1f325	🌥️	white_sun_cloud white_sun_behind_cloud	behind large weather	5
+1f326	🌦️	white_sun_rain_cloud white_sun_behind_cloud_with_rain	behind weather	5
+1f327	🌧️	cloud_rain cloud_with_rain	weather	5
+1f328	🌨️	cloud_snow cloud_with_snow	cold weather	5
+1f329	🌩️	cloud_lightning cloud_with_lightning	weather	5
+1f32a	🌪️	cloud_tornado cloud_with_tornado tornado	weather whirlwind	5
+1f32b	🌫️	fog	cloud weather	5
+1f32c	🌬️	wind_blowing_face wind_face	blow cloud	5
+1f300	🌀	cyclone	dizzy hurricane twister typhoon weather	5
+1f308	🌈	rainbow	gay genderqueer glbt glbtq lesbian lgbt lgbtq lgbtqia nature pride queer rain trans transgender weather	5
+1f302	🌂	closed_umbrella	clothing rain	5
+2602	☂️	umbrella2	umbrella clothing rain	5
+2614	☔	umbrella	rain drops clothing drop weather	5
+26f1	⛱️	beach_umbrella umbrella_on_ground	on ground rain sun	5
+26a1	⚡	zap high_voltage	high voltage danger electric electricity lightning nature thunder thunderbolt	5
+2744	❄️	snowflake	cold snow weather	5
+2603	☃️	snowman2	snowman cold man snow	5
+26c4	⛄	snowman	without snow cold man	5
+2604	☄️	comet	space	5
+1f525	🔥	fire flame	af burn flame hot lit litaf tool	5
+1f4a7	💧	droplet	cold comic drop nature sad sweat tear water weather	5
+1f30a	🌊	ocean water_wave	water wave nature surf surfer surfing	5
+1f383	🎃	jack_o_lantern	celebration halloween pumpkin	6
+1f384	🎄	christmas_tree	celebration	6
+1f386	🎆	fireworks	boom celebration entertainment yolo	6
+1f387	🎇	sparkler	boom celebration fireworks sparkle	6
+1f9e8	🧨	firecracker	dynamite explosive fire fireworks light pop popping spark	6
+2728	✨	sparkles	* magic sparkle star	6
+1f388	🎈	balloon	birthday celebrate celebration	6
+1f389	🎉	tada party_popper	party popper awesome birthday celebrate celebration excited hooray woohoo	6
+1f38a	🎊	confetti_ball	celebrate celebration party woohoo	6
+1f38b	🎋	tanabata_tree	japanese banner celebration	6
+1f38d	🎍	bamboo	pine decoration japanese celebration plant	6
+1f38e	🎎	dolls	japanese celebration doll festival	6
+1f38f	🎏	flags carp_streamer	carp streamer celebration	6
+1f390	🎐	wind_chime	bell celebration	6
+1f391	🎑	rice_scene	moon viewing ceremony celebration	6
+1f9e7	🧧	red_envelope	gift good hóngbāo lai luck money see	6
+1f380	🎀	ribbon	celebration	6
+1f381	🎁	gift wrapped_gift	wrapped birthday bow box celebration christmas present surprise	6
+1f397	🎗️	reminder_ribbon	celebration	6
+1f39f	🎟️	tickets admission_tickets	admission ticket	6
+1f3ab	🎫	ticket	admission stub	6
+1f396	🎖️	military_medal	award celebration	6
+1f3c6	🏆	trophy	champion champs prize slay sport victory win winning	6
+1f3c5	🏅	medal sports_medal	sports award gold winner	6
+1f947	🥇	first_place first_place_medal	1st medal gold	6
+1f948	🥈	second_place second_place_medal	2nd medal silver	6
+1f949	🥉	third_place third_place_medal	3rd medal bronze	6
+26bd	⚽	soccer soccer_ball	ball football futbol sport	6
+26be	⚾	baseball	ball sport	6
+1f94e	🥎	softball	ball glove sports underarm	6
+1f3c0	🏀	basketball	ball hoop sport	6
+1f3d0	🏐	volleyball	ball game	6
+1f3c8	🏈	football	american ball bowl sport super	6
+1f3c9	🏉	rugby_football	ball sport	6
+1f3be	🎾	tennis	ball racquet sport	6
+1f94f	🥏	flying_disc	ultimate	6
+1f3b3	🎳	bowling	ball game sport strike	6
+1f3cf	🏏	cricket_game cricket_bat_ball	ball bat	6
+1f3d1	🏑	field_hockey	ball game stick	6
+1f3d2	🏒	hockey ice_hockey	ice game puck stick	6
+1f94d	🥍	lacrosse	ball goal sports stick	6
+1f3d3	🏓	ping_pong table_tennis	ball bat game paddle pingpong table tennis	6
+1f3f8	🏸	badminton	birdie game racquet shuttlecock	6
+1f94a	🥊	boxing_glove boxing_gloves		6
+1f94b	🥋	martial_arts_uniform karate_uniform	judo karate taekwondo	6
+1f945	🥅	goal goal_net	net	6
+26f3	⛳	golf flag_in_hole	flag in hole sport	6
+26f8	⛸️	ice_skate	skating	6
+1f3a3	🎣	fishing_pole_and_fish fishing_pole	entertainment sport	6
+1f93f	🤿	diving_mask	scuba snorkeling	6
+1f3bd	🎽	running_shirt_with_sash running_shirt	athletics	6
+1f3bf	🎿	ski skis	skis snow sport	6
+1f6f7	🛷	sled	luge sledge sleigh snow toboggan	6
+1f94c	🥌	curling_stone	game rock	6
+1f3af	🎯	dart direct_hit	bullseye bull direct entertainment game hit target	6
+1fa80	🪀	yo_yo	fluctuate toy	6
+1fa81	🪁	kite	fly soar	6
+1f52b	🔫	gun pistol	water pistol handgun revolver tool weapon	6
+1f3b1	🎱	8ball	pool 8 ball billiard eight game	6
+1f52e	🔮	crystal_ball	fairy fairytale fantasy fortune future magic tale tool	6
+1fa84	🪄	magic_wand	magician witch wizard	6
+1f3ae	🎮	video_game	controller entertainment	6
+1f579	🕹️	joystick	game video videogame	6
+1f3b0	🎰	slot_machine	casino gamble gambling game slots	6
+1f3b2	🎲	game_die	dice entertainment	6
+1f9e9	🧩	jigsaw puzzle_piece	puzzle piece clue interlocking	6
+1f9f8	🧸	teddy_bear	plaything plush stuffed toy	6
+1fa85	🪅	pinata	piñata candy celebrate celebration cinco de festive mayo party pinada	6
+1faa9	🪩	mirror_ball	dance disco glitter party	6
+1fa86	🪆	nesting_dolls	babooshka baboushka babushka doll matryoshka russia	6
+2660	♠️	spades spade_suit	spade suit card game	6
+2665	♥️	hearts heart_suit	heart suit card emotion game	6
+2666	♦️	diamonds diamond_suit	diamond suit card game	6
+2663	♣️	clubs club_suit	club suit card game	6
+265f	♟️	chess_pawn	dupe expendable	6
+1f0cf	🃏	black_joker joker	card game wildcard	6
+1f004	🀄	mahjong	red dragon game	6
+1f3b4	🎴	flower_playing_cards	japanese card game	6
+1f3ad	🎭	performing_arts	actor actress art entertainment mask theater theatre thespian	6
+1f5bc	🖼️	frame_photo frame_with_picture	framed picture art museum painting	6
+1f3a8	🎨	art	artist palette artsy arty colorful creative entertainment museum painter painting	6
+1f9f5	🧵	thread	needle sewing spool string	6
+1faa1	🪡	sewing_needle	embroidery sew stitches sutures tailoring thread	6
+1f9f6	🧶	yarn	ball crochet knit	6
+1faa2	🪢	knot	cord rope tangled tie twine twist	6
+1f453	👓	eyeglasses glasses	glasses clothing eye eyewear	7
+1f576	🕶️	dark_sunglasses	eye eyewear glasses	7
+1f97d	🥽	goggles	dive eye protection scuba swimming welding	7
+1f97c	🥼	lab_coat	clothes doctor dr experiment jacket scientist white	7
+1f9ba	🦺	safety_vest	emergency	7
+1f454	👔	necktie	clothing employed serious shirt tie	7
+1f455	👕	shirt t_shirt	t blue casual clothes clothing collar dressed shopping tshirt weekend	7
+1f456	👖	jeans	blue casual clothes clothing denim dressed pants shopping trousers weekend	7
+1f9e3	🧣	scarf	bundle cold neck up	7
+1f9e4	🧤	gloves	hand	7
+1f9e5	🧥	coat	brr bundle cold jacket up	7
+1f9e6	🧦	socks	stocking	7
+1f457	👗	dress	clothes clothing dressed fancy shopping	7
+1f458	👘	kimono	clothing comfortable	7
+1f97b	🥻	sari	clothing dress	7
+1fa71	🩱	one_piece_swimsuit	bathing one-piece suit	7
+1fa72	🩲	briefs	bathing one-piece suit swimsuit underwear	7
+1fa73	🩳	shorts	bathing pants suit swimsuit underwear	7
+1f459	👙	bikini	bathing beach clothing pool suit swim	7
+1f45a	👚	womans_clothes	woman’s blouse clothing collar dress dressed lady shirt shopping woman	7
+1faad	🪭	folding_hand_fan	clack clap cool cooling dance flirt flutter hot shy	7
+1f45b	👛	purse	clothes clothing coin dress fancy handbag shopping	7
+1f45c	👜	handbag	bag clothes clothing dress lady purse shopping	7
+1f45d	👝	pouch clutch_bag	clutch bag clothes clothing dress handbag purse	7
+1f6cd	🛍️	shopping_bags	bag hotel	7
+1f392	🎒	school_satchel backpack	backpack backpacking bag bookbag education rucksack	7
+1fa74	🩴	thong_sandal	beach flip flop sandals shoe thongs zōri	7
+1f45e	👞	mans_shoe	man’s brown clothes clothing feet foot kick man shoes shopping	7
+1f45f	👟	athletic_shoe running_shoe	running clothes clothing fast kick shoes shopping sneaker tennis	7
+1f97e	🥾	hiking_boot	backpacking brown camping outdoors shoe	7
+1f97f	🥿	womans_flat_shoe flat_shoe	ballet comfy flats slip-on slipper	7
+1f460	👠	high_heel	heeled shoe clothes clothing dress fashion heels high-heeled shoes shopping stiletto woman	7
+1f461	👡	sandal womans_sandal	woman’s clothing shoe woman	7
+1fa70	🩰	ballet_shoes	dance	7
+1f462	👢	boot womans_boot	woman’s clothes clothing dress shoe shoes shopping woman	7
+1faae	🪮	hair_pick	afro comb groom	7
+1f451	👑	crown	clothing family king medieval queen royal royalty win	7
+1f452	👒	womans_hat	woman’s clothes clothing garden hats party woman	7
+1f3a9	🎩	tophat top_hat	top hat clothes clothing fancy formal magic	7
+1f393	🎓	mortar_board	graduation cap celebration clothing education hat scholar	7
+1f9e2	🧢	billed_cap	baseball bent dad hat	7
+1fa96	🪖	military_helmet	army soldier war warrior	7
+26d1	⛑️	helmet_with_cross helmet_with_white_cross	rescue worker’s aid face hat	7
+1f4ff	📿	prayer_beads	clothing necklace religion	7
+1f484	💄	lipstick	cosmetics date makeup	7
+1f48d	💍	ring	diamond engaged engagement married romance shiny sparkling wedding	7
+1f48e	💎	gem gem_stone	stone diamond engagement jewel money romance wedding	7
+1f507	🔇	mute muted_speaker	muted speaker quiet silent sound	7
+1f508	🔈	speaker	low volume soft sound	7
+1f509	🔉	sound	speaker medium volume	7
+1f50a	🔊	loud_sound	speaker high volume music	7
+1f4e2	📢	loudspeaker	address communication loud public sound	7
+1f4e3	📣	mega megaphone	megaphone cheering sound	7
+1f4ef	📯	postal_horn	post	7
+1f514	🔔	bell	break church sound	7
+1f515	🔕	no_bell	slash forbidden mute not prohibited quiet silent sound	7
+1f3bc	🎼	musical_score	music note	7
+1f3b5	🎵	musical_note	music sound	7
+1f3b6	🎶	notes musical_notes	musical music note sound	7
+1f399	🎙️	microphone2 studio_microphone	studio microphone mic music	7
+1f39a	🎚️	level_slider	music	7
+1f39b	🎛️	control_knobs	music	7
+1f3a4	🎤	microphone	karaoke mic music sing sound	7
+1f3a7	🎧	headphones headphone	headphone earbud sound	7
+1f4fb	📻	radio	entertainment tbt video	7
+1f3b7	🎷	saxophone	instrument music sax	7
+1f3ba	🎺	trumpet	instrument music	7
+1fa8a	🪊	trombone	brass instrument jazz music sad slide	7
+1fa97	🪗	accordion	box concertina instrument music squeeze squeezebox	7
+1f3b8	🎸	guitar	instrument music strat	7
+1f3b9	🎹	musical_keyboard	instrument music piano	7
+1f3bb	🎻	violin	instrument music	7
+1fa95	🪕	banjo	music stringed	7
+1f941	🥁	drum drum_with_drumsticks	drumsticks music	7
+1fa98	🪘	long_drum	beat conga instrument rhythm	7
+1fa87	🪇	maracas	cha dance instrument music party percussion rattle shake shaker	7
+1fa88	🪈	flute	band fife flautist instrument marching music orchestra piccolo pipe recorder woodwind	7
+1fa89	🪉	harp	cupid instrument love music orchestra	7
+1f4f1	📱	mobile_phone	cell communication telephone	7
+1f4f2	📲	calling	mobile phone arrow build call cell communication receive telephone	7
+260e	☎️	telephone	phone	7
+1f4de	📞	telephone_receiver	communication phone voip	7
+1f4df	📟	pager	communication	7
+1f4e0	📠	fax fax_machine	machine communication	7
+1f50b	🔋	battery		7
+1faab	🪫	low_battery	drained electronic energy power	7
+1f50c	🔌	electric_plug	electricity	7
+1f4bb	💻	computer	laptop office pc personal	7
+1f5a5	🖥️	desktop desktop_computer	computer monitor	7
+1f5a8	🖨️	printer	computer	7
+2328	⌨️	keyboard	computer	7
+1f5b1	🖱️	mouse_three_button three_button_mouse	computer	7
+1f5b2	🖲️	trackball	computer	7
+1f4bd	💽	minidisc computer_disk	computer disk minidisk optical	7
+1f4be	💾	floppy_disk	computer	7
+1f4bf	💿	cd optical_disk	optical disk blu-ray computer dvd	7
+1f4c0	📀	dvd	blu-ray cd computer disk optical	7
+1f9ee	🧮	abacus	calculation calculator	7
+1f3a5	🎥	movie_camera	bollywood cinema film hollywood record	7
+1f39e	🎞️	film_frames	cinema movie	7
+1f4fd	📽️	projector film_projector	film cinema movie video	7
+1f3ac	🎬	clapper clapper_board	board action movie	7
+1f4fa	📺	tv television	television video	7
+1f4f7	📷	camera	photo selfie snap tbt trip video	7
+1f4f8	📸	camera_with_flash	video	7
+1f4f9	📹	video_camera	camcorder tbt	7
+1f4fc	📼	vhs videocassette	videocassette old school tape vcr video	7
+1f50d	🔍	mag	magnifying glass tilted left lab left-pointing science search tool	7
+1f50e	🔎	mag_right	magnifying glass tilted contact lab right-pointing science search tool	7
+1f56f	🕯️	candle	light	7
+1f4a1	💡	bulb light_bulb	light comic electric idea	7
+1f526	🔦	flashlight	electric light tool torch	7
+1f3ee	🏮	izakaya_lantern	red paper bar light restaurant	7
+1fa94	🪔	diya_lamp	light oil	7
+1f4d4	📔	notebook_with_decorative_cover	book decorated education school writing	7
+1f4d5	📕	closed_book	education	7
+1f4d6	📖	book open_book	open education fantasy knowledge library novels reading	7
+1f4d7	📗	green_book	education fantasy library reading	7
+1f4d8	📘	blue_book	education fantasy library reading	7
+1f4d9	📙	orange_book	education fantasy library reading	7
+1f4da	📚	books	book education fantasy knowledge library novels reading school study	7
+1f4d3	📓	notebook		7
+1f4d2	📒	ledger	notebook	7
+1f4c3	📃	page_with_curl	document paper	7
+1f4dc	📜	scroll	paper	7
+1f4c4	📄	page_facing_up	document paper	7
+1f4f0	📰	newspaper	communication news paper	7
+1f5de	🗞️	newspaper2 rolled_up_newspaper	rolled up newspaper news paper rolled-up	7
+1f4d1	📑	bookmark_tabs	mark marker	7
+1f516	🔖	bookmark	mark	7
+1f3f7	🏷️	label	tag	7
+1fa99	🪙	coin	dollar euro gold metal money rich silver treasure	7
+1f4b0	💰	moneybag money_bag	money bag bank bet billion cash cost dollar gold million paid paying pot rich win	7
+1fa8e	🪎	treasure_chest	gem gold jewels loot money prize silver valuables wealth	7
+1f4b4	💴	yen yen_banknote	banknote bank bill currency money note	7
+1f4b5	💵	dollar	banknote bank bill currency money note	7
+1f4b6	💶	euro euro_banknote	banknote 100 bank bill currency money note rich	7
+1f4b7	💷	pound	banknote bank bill billion cash currency money note pounds	7
+1f4b8	💸	money_with_wings	bank banknote bill billion cash dollar fly million note pay	7
+1f4b3	💳	credit_card	bank cash charge money pay	7
+1f9fe	🧾	receipt	accounting bookkeeping evidence invoice proof	7
+1f4b9	💹	chart	increasing yen bank currency graph growth market money rise trend upward	7
+2709	✉️	envelope	e-mail email letter	7
+1f4e7	📧	e-mail email e_mail	e mail email letter	7
+1f4e8	📨	incoming_envelope	delivering e-mail email letter mail receive sent	7
+1f4e9	📩	envelope_with_arrow	communication down e-mail email letter mail outgoing send sent	7
+1f4e4	📤	outbox_tray	box email letter mail sent	7
+1f4e5	📥	inbox_tray	box email letter mail receive zero	7
+1f4e6	📦	package	box communication delivery parcel shipping	7
+1f4eb	📫	mailbox	closed raised flag communication mail postbox	7
+1f4ea	📪	mailbox_closed	lowered flag mail postbox	7
+1f4ec	📬	mailbox_with_mail	open raised flag postbox	7
+1f4ed	📭	mailbox_with_no_mail	open lowered flag postbox	7
+1f4ee	📮	postbox	mail mailbox	7
+1f5f3	🗳️	ballot_box ballot_box_with_ballot		7
+270f	✏️	pencil2	pencil	7
+2712	✒️	black_nib	pen	7
+1f58b	🖋️	pen_fountain lower_left_fountain_pen fountain_pen		7
+1f58a	🖊️	pen_ballpoint lower_left_ballpoint_pen pen		7
+1f58c	🖌️	paintbrush lower_left_paintbrush	painting	7
+1f58d	🖍️	crayon lower_left_crayon		7
+1f4dd	📝	pencil memo	memo communication media notes	7
+1f4bc	💼	briefcase	office	7
+1f4c1	📁	file_folder		7
+1f4c2	📂	open_file_folder		7
+1f5c2	🗂️	dividers card_index_dividers	card index	7
+1f4c5	📅	date	calendar	7
+1f4c6	📆	calendar	tear off tear-off	7
+1f5d2	🗒️	notepad_spiral spiral_note_pad	note pad	7
+1f5d3	🗓️	calendar_spiral spiral_calendar_pad	pad	7
+1f4c7	📇	card_index	old rolodex school	7
+1f4c8	📈	chart_with_upwards_trend	increasing data graph growth right up upward	7
+1f4c9	📉	chart_with_downwards_trend	decreasing data down downward graph negative	7
+1f4ca	📊	bar_chart	data graph	7
+1f4cb	📋	clipboard	do list notes	7
+1f4cc	📌	pushpin	collage pin	7
+1f4cd	📍	round_pushpin	location map pin	7
+1f4ce	📎	paperclip		7
+1f587	🖇️	paperclips linked_paperclips	linked link paperclip	7
+1f4cf	📏	straight_ruler	angle edge math straightedge	7
+1f4d0	📐	triangular_ruler	angle math rule set slide triangle	7
+2702	✂️	scissors	cut cutting paper tool	7
+1f5c3	🗃️	card_box card_file_box	file	7
+1f5c4	🗄️	file_cabinet	filing paper	7
+1f5d1	🗑️	wastebasket	can garbage trash waste	7
+1f512	🔒	lock locked	locked closed private	7
+1f513	🔓	unlock unlocked	unlocked cracked lock open	7
+1f50f	🔏	lock_with_ink_pen	locked nib privacy	7
+1f510	🔐	closed_lock_with_key	locked bike secure	7
+1f511	🔑	key	keys lock major password unlock	7
+1f5dd	🗝️	key2 old_key	old key clue lock	7
+1f528	🔨	hammer	home improvement repairs tool	7
+1fa93	🪓	axe	ax chop hatchet split wood	7
+26cf	⛏️	pick	hammer mining tool	7
+2692	⚒️	hammer_pick hammer_and_pick	tool	7
+1f6e0	🛠️	tools hammer_and_wrench	hammer wrench spanner tool	7
+1f5e1	🗡️	dagger dagger_knife	knife weapon	7
+2694	⚔️	crossed_swords	weapon	7
+1f4a3	💣	bomb	boom comic dangerous explosion hot	7
+1fa83	🪃	boomerang	rebound repercussion weapon	7
+1f3f9	🏹	bow_and_arrow archery	sagittarius archer archery tool weapon zodiac	7
+1f6e1	🛡️	shield	weapon	7
+1fa9a	🪚	carpentry_saw	carpenter cut lumber tool trim	7
+1f527	🔧	wrench	home improvement spanner tool	7
+1fa9b	🪛	screwdriver	flathead handy screw tool	7
+1f529	🔩	nut_and_bolt	home improvement tool	7
+2699	⚙️	gear	cog cogwheel tool	7
+1f5dc	🗜️	compression clamp	clamp compress tool vice	7
+2696	⚖️	scales balance_scale	balance scale libra justice tool weight zodiac	7
+1f9af	🦯	probing_cane	white accessibility blind	7
+1f517	🔗	link	links	7
+26d3-fe0f-200d-1f4a5	⛓️‍💥	broken_chain	break breaking cuffs freedom	7
+26d3	⛓️	chains	chain	7
+1fa9d	🪝	hook	catch crook curve ensnare point selling	7
+1f9f0	🧰	toolbox	box chest mechanic red tool	7
+1f9f2	🧲	magnet	attraction horseshoe magnetic negative positive shape u	7
+1fa9c	🪜	ladder	climb rung step	7
+1fa8f	🪏	shovel	bury dig garden hole plant scoop snow spade	7
+2697	⚗️	alembic	chemistry tool	7
+1f9ea	🧪	test_tube	chemist chemistry experiment lab science	7
+1f9eb	🧫	petri_dish	bacteria biologist biology culture lab	7
+1f9ec	🧬	dna	biologist evolution gene genetics life	7
+1f52c	🔬	microscope	experiment lab science tool	7
+1f52d	🔭	telescope	contact extraterrestrial science tool	7
+1f4e1	📡	satellite	antenna aliens contact dish science	7
+1f489	💉	syringe	doctor flu medicine needle shot sick tool vaccination	7
+1fa78	🩸	drop_of_blood	bleed donation injury medicine menstruation	7
+1f48a	💊	pill	doctor drugs medicated medicine pills sick vitamin	7
+1fa79	🩹	adhesive_bandage		7
+1fa7c	🩼	crutch	aid cane disability help hurt injured mobility stick	7
+1fa7a	🩺	stethoscope	doctor heart medicine	7
+1fa7b	🩻	x_ray	bones doctor medical skeleton skull xray	7
+1f6aa	🚪	door	back closet front	7
+1f6d7	🛗	elevator	accessibility hoist lift	7
+1fa9e	🪞	mirror	makeup reflection reflector speculum	7
+1fa9f	🪟	window	air frame fresh opening transparent view	7
+1f6cf	🛏️	bed	hotel sleep	7
+1f6cb	🛋️	couch couch_and_lamp	lamp hotel	7
+1fa91	🪑	chair	seat sit	7
+1f6bd	🚽	toilet	bathroom	7
+1faa0	🪠	plunger	cup force plumber poop suction toilet	7
+1f6bf	🚿	shower	water	7
+1f6c1	🛁	bathtub	bath	7
+1faa4	🪤	mouse_trap	bait cheese lure mousetrap snare	7
+1fa92	🪒	razor	sharp shave	7
+1f9f4	🧴	squeeze_bottle lotion_bottle	lotion moisturizer shampoo sunscreen	7
+1f9f7	🧷	safety_pin	diaper punk rock	7
+1f9f9	🧹	broom	cleaning sweeping witch	7
+1f9fa	🧺	basket	farming laundry picnic	7
+1f9fb	🧻	roll_of_paper	toilet towels	7
+1faa3	🪣	bucket	cask pail vat	7
+1f9fc	🧼	soap	bar bathing clean cleaning lather soapdish	7
+1fae7	🫧	bubbles	bubble burp clean floating pearl soap underwater	7
+1faa5	🪥	toothbrush	bathroom brush clean dental hygiene teeth toiletry	7
+1f9fd	🧽	sponge	absorbing cleaning porous soak	7
+1f9ef	🧯	fire_extinguisher	extinguish quench	7
+1f6d2	🛒	shopping_cart shopping_trolley	trolley	7
+1f6ac	🚬	smoking cigarette	cigarette	7
+26b0	⚰️	coffin	dead death vampire	7
+1faa6	🪦	headstone	cemetery dead grave graveyard memorial rip tomb tombstone	7
+26b1	⚱️	urn funeral_urn	funeral ashes death	7
+1f9ff	🧿	nazar_amulet	bead blue charm evil-eye talisman	7
+1faac	🪬	hamsa	fatima mary miriam amulet fortune guide hand palm protect protection	7
+1f5ff	🗿	moyai moai	moai face statue stoneface travel	7
+1faa7	🪧	placard	card demonstration notice picket plaque protest sign	7
+1faaa	🪪	identification_card	id credentials document license security	7
+1f3e7	🏧	atm	sign automated bank cash money teller	8
+1f6ae	🚮	put_litter_in_its_place	bin sign litterbin	8
+1f6b0	🚰	potable_water	drinking	8
+267f	♿	wheelchair	symbol access handicap	8
+1f6b9	🚹	mens mens_room	men’s room wc bathroom lavatory man restroom toilet	8
+1f6ba	🚺	womens womens_room	women’s room wc bathroom lavatory restroom toilet woman	8
+1f6bb	🚻	restroom	wc bathroom lavatory toilet	8
+1f6bc	🚼	baby_symbol	changing	8
+1f6be	🚾	wc water_closet	water closet bathroom lavatory restroom toilet	8
+1f6c2	🛂	passport_control		8
+1f6c3	🛃	customs	packing	8
+1f6c4	🛄	baggage_claim	arrived bags case checked journey packing plane ready travel trip	8
+1f6c5	🛅	left_luggage	baggage case locker	8
+26a0	⚠️	warning	caution	8
+1f6b8	🚸	children_crossing	child pedestrian traffic	8
+26d4	⛔	no_entry	do fail forbidden not pass prohibited traffic	8
+1f6ab	🚫	no_entry_sign prohibited	prohibited forbidden not smoke	8
+1f6b3	🚳	no_bicycles	bicycle bike forbidden not prohibited	8
+1f6ad	🚭	no_smoking	forbidden not prohibited smoke	8
+1f6af	🚯	do_not_litter no_littering	no littering forbidden prohibited	8
+1f6b1	🚱	non-potable_water	non potable dry non-drinking prohibited	8
+1f6b7	🚷	no_pedestrians	forbidden not pedestrian prohibited	8
+1f4f5	📵	no_mobile_phones	cell forbidden not phone prohibited telephone	8
+1f51e	🔞	underage	no one under eighteen 18 age forbidden not prohibited restriction	8
+2622	☢️	radioactive radioactive_sign	sign	8
+2623	☣️	biohazard biohazard_sign	sign	8
+2b06	⬆️	arrow_up up_arrow	cardinal direction north	8
+2197	↗️	arrow_upper_right	up direction intercardinal northeast up-right	8
+27a1	➡️	arrow_right right_arrow	cardinal direction east	8
+2198	↘️	arrow_lower_right	down direction down-right intercardinal southeast	8
+2b07	⬇️	arrow_down down_arrow	cardinal direction south	8
+2199	↙️	arrow_lower_left	down direction down-left intercardinal southwest	8
+2b05	⬅️	arrow_left left_arrow	cardinal direction west	8
+2196	↖️	arrow_upper_left up_left_arrow	up direction intercardinal northwest up-left	8
+2195	↕️	arrow_up_down up_down_arrow	up-down	8
+2194	↔️	left_right_arrow	left-right	8
+21a9	↩️	leftwards_arrow_with_hook	right curving left	8
+21aa	↪️	arrow_right_hook	left curving	8
+2934	⤴️	arrow_heading_up	right curving	8
+2935	⤵️	arrow_heading_down	right curving	8
+1f503	🔃	arrows_clockwise	vertical arrow refresh reload	8
+1f504	🔄	arrows_counterclockwise	button again anticlockwise arrow deja refresh rewindershins vu	8
+1f519	🔙	back back_arrow	arrow	8
+1f51a	🔚	end end_arrow	arrow	8
+1f51b	🔛	on on_arrow	on! arrow mark	8
+1f51c	🔜	soon soon_arrow	arrow brb omw	8
+1f51d	🔝	top top_arrow	arrow homie up	8
+1f6d0	🛐	place_of_worship worship_symbol	pray religion	8
+269b	⚛️	atom atom_symbol	symbol atheist	8
+1f549	🕉️	om_symbol	hindu religion	8
+2721	✡️	star_of_david	jew jewish judaism religion	8
+2638	☸️	wheel_of_dharma	buddhist religion	8
+262f	☯️	yin_yang	difficult lives religion tao taoist total yinyang	8
+271d	✝️	cross latin_cross	latin christian christ religion	8
+2626	☦️	orthodox_cross	christian religion	8
+262a	☪️	star_and_crescent	muslim islam ramadan religion	8
+262e	☮️	peace peace_symbol	symbol healing peaceful	8
+1f54e	🕎	menorah	candelabrum candlestick hanukkah jewish judaism religion	8
+1f52f	🔯	six_pointed_star	dotted fortune jewish judaism six-pointed	8
+1faaf	🪯	khanda	deg fateh khalsa sikh sikhism tegh religion	8
+2648	♈	aries	horoscope ram zodiac	8
+2649	♉	taurus	bull horoscope ox zodiac	8
+264a	♊	gemini	horoscope twins zodiac	8
+264b	♋	cancer	crab horoscope zodiac	8
+264c	♌	leo	horoscope lion zodiac	8
+264d	♍	virgo	horoscope zodiac	8
+264e	♎	libra	balance horoscope justice scales zodiac	8
+264f	♏	scorpius scorpio	scorpio horoscope scorpion zodiac	8
+2650	♐	sagittarius	archer horoscope zodiac	8
+2651	♑	capricorn	goat horoscope zodiac	8
+2652	♒	aquarius	bearer horoscope water zodiac	8
+2653	♓	pisces	fish horoscope zodiac	8
+26ce	⛎	ophiuchus	bearer serpent snake zodiac	8
+1f500	🔀	twisted_rightwards_arrows	shuffle tracks button arrow crossed	8
+1f501	🔁	repeat	button arrow clockwise	8
+1f502	🔂	repeat_one	single button arrow clockwise once	8
+25b6	▶️	arrow_forward	play button right triangle	8
+23e9	⏩	fast_forward	button arrow double fast-forward	8
+23ed	⏭️	track_next next_track	button arrow scene triangle	8
+23ef	⏯️	play_pause	or button arrow right triangle	8
+25c0	◀️	arrow_backward	reverse button left triangle	8
+23ea	⏪	rewind	fast reverse button arrow double	8
+23ee	⏮️	track_previous previous_track	last button arrow scene triangle	8
+1f53c	🔼	arrow_up_small	upwards button red	8
+23eb	⏫	arrow_double_up	fast button	8
+1f53d	🔽	arrow_down_small	downwards button red	8
+23ec	⏬	arrow_double_down	fast button	8
+23f8	⏸️	pause_button double_vertical_bar	bar double vertical	8
+23f9	⏹️	stop_button	square	8
+23fa	⏺️	record_button	circle	8
+23cf	⏏️	eject eject_symbol	button	8
+1f3a6	🎦	cinema	camera film movie	8
+1f505	🔅	low_brightness	dim button	8
+1f506	🔆	high_brightness	bright button light	8
+1f4f6	📶	signal_strength antenna_bars	antenna bars bar cell communication mobile phone telephone	8
+1f6dc	🛜	wireless	broadband computer connectivity hotspot internet network router smartphone wi-fi wifi wlan	8
+1f4f3	📳	vibration_mode	cell communication mobile phone telephone	8
+1f4f4	📴	mobile_phone_off	cell telephone	8
+2640	♀️	female_sign	woman	8
+2642	♂️	male_sign	man	8
+26a7	⚧️	transgender_symbol		8
+2716	✖️	heavy_multiplication_x	multiply cancel sign ×	8
+2795	➕	heavy_plus_sign	+	8
+2796	➖	heavy_minus_sign	- math −	8
+2797	➗	heavy_division_sign	divide math ÷	8
+1f7f0	🟰	heavy_equals_sign	answer equal equality math	8
+267e	♾️	infinity	forever unbounded universal	8
+203c	‼️	bangbang	double exclamation mark ! !! punctuation	8
+2049	⁉️	interrobang	exclamation question mark ! !? ? punctuation	8
+2753	❓	question question_mark	red mark ? punctuation	8
+2754	❔	grey_question	white mark ? outlined punctuation	8
+2755	❕	grey_exclamation	white mark ! bang outlined punctuation	8
+2757	❗	exclamation	red mark ! bang punctuation	8
+3030	〰️	wavy_dash	punctuation	8
+1f4b1	💱	currency_exchange	bank money	8
+1f4b2	💲	heavy_dollar_sign	billion cash charge currency million money pay	8
+2695	⚕️	medical_symbol	aesculapius medicine staff	8
+267b	♻️	recycle	recycling symbol	8
+269c	⚜️	fleur-de-lis fleur_de_lis	fleur de lis knights	8
+1f531	🔱	trident	emblem anchor poseidon ship tool	8
+1f4db	📛	name_badge		8
+1f530	🔰	beginner	japanese symbol for chevron green leaf tool yellow	8
+2b55	⭕	o	hollow red circle heavy large	8
+2705	✅	white_check_mark	button checked checkmark complete completed done fixed tick ✓	8
+2611	☑️	ballot_box_with_check	checked done off tick ✓	8
+2714	✔️	heavy_check_mark check_mark	checked checkmark done tick ✓	8
+274c	❌	x cross_mark	cross mark cancel multiplication multiply ×	8
+274e	❎	negative_squared_cross_mark	button multiplication multiply square x ×	8
+27b0	➰	curly_loop	curl	8
+27bf	➿	loop	double curly curl	8
+303d	〽️	part_alternation_mark		8
+2733	✳️	eight_spoked_asterisk	* eight-spoked	8
+2734	✴️	eight_pointed_black_star	* eight-pointed	8
+2747	❇️	sparkle	*	8
+a9	©️	copyright	c	8
+ae	®️	registered	r	8
+2122	™️	tm trade_mark	trade mark trademark	8
+1fadf	🫟	splatter	drip holi ink liquid mess paint spill stain	8
+23-20e3	#️⃣	hash	keycap #	8
+2a-20e3	*️⃣	asterisk keycap_asterisk	keycap *	8
+30-20e3	0️⃣	zero	keycap 0	8
+31-20e3	1️⃣	one	keycap 1	8
+32-20e3	2️⃣	two	keycap 2	8
+33-20e3	3️⃣	three	keycap 3	8
+34-20e3	4️⃣	four	keycap 4	8
+35-20e3	5️⃣	five	keycap 5	8
+36-20e3	6️⃣	six	keycap 6	8
+37-20e3	7️⃣	seven	keycap 7	8
+38-20e3	8️⃣	eight	keycap 8	8
+39-20e3	9️⃣	nine	keycap 9	8
+1f51f	🔟	keycap_ten	10	8
+1f520	🔠	capital_abcd	input latin uppercase letters	8
+1f521	🔡	abcd	input latin lowercase letters	8
+1f522	🔢	1234 input_numbers	input numbers	8
+1f523	🔣	symbols input_symbols	input % & ♪ 〒	8
+1f524	🔤	abc	input latin letters alphabet	8
+1f170	🅰️	a	button (blood type) blood type	8
+1f18e	🆎	ab	button (blood type) blood type	8
+1f171	🅱️	b	button (blood type) blood type	8
+1f191	🆑	cl	button	8
+1f192	🆒	cool	button	8
+1f193	🆓	free	button	8
+2139	ℹ️	information_source information	i	8
+1f194	🆔	id	button identity	8
+24c2	Ⓜ️	m circled_m	circled circle	8
+1f195	🆕	new	button	8
+1f196	🆖	ng	button	8
+1f17e	🅾️	o2	o button (blood type) blood type	8
+1f197	🆗	ok	button okay	8
+1f17f	🅿️	parking	p button	8
+1f198	🆘	sos	button help	8
+1f199	🆙	up	up! button mark	8
+1f19a	🆚	vs	button versus	8
+1f201	🈁	koko	japanese “here” button here katakana	8
+1f202	🈂️	sa	japanese “service charge” button charge katakana service	8
+1f237	🈷️	u6708	japanese “monthly amount” button amount ideograph monthly	8
+1f236	🈶	u6709	japanese “not free charge” button charge ideograph not	8
+1f22f	🈯	u6307	japanese “reserved” button ideograph reserved	8
+1f250	🉐	ideograph_advantage	japanese “bargain” button bargain	8
+1f239	🈹	u5272	japanese “discount” button discount ideograph	8
+1f21a	🈚	u7121	japanese “free charge” button charge free ideograph	8
+1f232	🈲	u7981	japanese “prohibited” button ideograph prohibited	8
+1f251	🉑	accept	japanese “acceptable” button acceptable ideograph	8
+1f238	🈸	u7533	japanese “application” button application ideograph	8
+1f234	🈴	u5408	japanese “passing grade” button grade ideograph passing	8
+1f233	🈳	u7a7a	japanese “vacancy” button ideograph vacancy	8
+3297	㊗️	congratulations	japanese “congratulations” button ideograph	8
+3299	㊙️	secret	japanese “secret” button ideograph	8
+1f23a	🈺	u55b6	japanese “open for business” button business ideograph open	8
+1f235	🈵	u6e80	japanese “no vacancy” button ideograph no vacancy	8
+1f534	🔴	red_circle	geometric	8
+1f7e0	🟠	orange_circle		8
+1f7e1	🟡	yellow_circle		8
+1f7e2	🟢	green_circle		8
+1f535	🔵	blue_circle	geometric	8
+1f7e3	🟣	purple_circle		8
+1f7e4	🟤	brown_circle		8
+26ab	⚫	black_circle	geometric	8
+26aa	⚪	white_circle	geometric	8
+1f7e5	🟥	red_square	card penalty	8
+1f7e7	🟧	orange_square		8
+1f7e8	🟨	yellow_square	card penalty	8
+1f7e9	🟩	green_square		8
+1f7e6	🟦	blue_square		8
+1f7ea	🟪	purple_square		8
+1f7eb	🟫	brown_square		8
+2b1b	⬛	black_large_square	geometric	8
+2b1c	⬜	white_large_square	geometric	8
+25fc	◼️	black_medium_square	geometric	8
+25fb	◻️	white_medium_square	geometric	8
+25fe	◾	black_medium_small_square	geometric medium-small	8
+25fd	◽	white_medium_small_square	geometric medium-small	8
+25aa	▪️	black_small_square	geometric	8
+25ab	▫️	white_small_square	geometric	8
+1f536	🔶	large_orange_diamond	geometric	8
+1f537	🔷	large_blue_diamond	geometric	8
+1f538	🔸	small_orange_diamond	geometric	8
+1f539	🔹	small_blue_diamond	geometric	8
+1f53a	🔺	small_red_triangle	pointed up geometric	8
+1f53b	🔻	small_red_triangle_down	pointed geometric	8
+1f4a0	💠	diamond_shape_with_a_dot_inside	comic geometric	8
+1f518	🔘	radio_button	geometric	8
+1f533	🔳	white_square_button	geometric outlined	8
+1f532	🔲	black_square_button	geometric	8
+1f3c1	🏁	checkered_flag	chequered finish flags game race racing sport win	9
+1f6a9	🚩	triangular_flag_on_post	construction golf	9
+1f38c	🎌	crossed_flags	japanese celebration cross	9
+1f3f4	🏴	flag_black waving_black_flag black_flag	waving	9
+1f3f3	🏳️	flag_white waving_white_flag white_flag	waving	9
+1f3f3-fe0f-200d-1f308	🏳️‍🌈	rainbow_flag gay_pride_flag	bisexual gay genderqueer glbt glbtq lesbian lgbt lgbtq lgbtqia pride queer trans transgender	9
+1f3f3-fe0f-200d-26a7-fe0f	🏳️‍⚧️	transgender_flag	blue light pink white	9
+1f3f4-200d-2620-fe0f	🏴‍☠️	pirate_flag	jolly roger plunder treasure	9
+1f1e6-1f1e8	🇦🇨	flag_ac ac	ascension island	9
+1f1e6-1f1e9	🇦🇩	flag_ad ad	andorra	9
+1f1e6-1f1ea	🇦🇪	flag_ae ae	united arab emirates	9
+1f1e6-1f1eb	🇦🇫	flag_af af	afghanistan	9
+1f1e6-1f1ec	🇦🇬	flag_ag ag	antigua & barbuda	9
+1f1e6-1f1ee	🇦🇮	flag_ai ai	anguilla	9
+1f1e6-1f1f1	🇦🇱	flag_al al	albania	9
+1f1e6-1f1f2	🇦🇲	flag_am am	armenia	9
+1f1e6-1f1f4	🇦🇴	flag_ao ao	angola	9
+1f1e6-1f1f6	🇦🇶	flag_aq aq	antarctica	9
+1f1e6-1f1f7	🇦🇷	flag_ar ar	argentina	9
+1f1e6-1f1f8	🇦🇸	flag_as as	american samoa	9
+1f1e6-1f1f9	🇦🇹	flag_at at	austria	9
+1f1e6-1f1fa	🇦🇺	flag_au au	australia	9
+1f1e6-1f1fc	🇦🇼	flag_aw aw	aruba	9
+1f1e6-1f1fd	🇦🇽	flag_ax ax	åland islands	9
+1f1e6-1f1ff	🇦🇿	flag_az az	azerbaijan	9
+1f1e7-1f1e6	🇧🇦	flag_ba ba	bosnia & herzegovina	9
+1f1e7-1f1e7	🇧🇧	flag_bb bb	barbados	9
+1f1e7-1f1e9	🇧🇩	flag_bd bd	bangladesh	9
+1f1e7-1f1ea	🇧🇪	flag_be be	belgium	9
+1f1e7-1f1eb	🇧🇫	flag_bf bf	burkina faso	9
+1f1e7-1f1ec	🇧🇬	flag_bg bg	bulgaria	9
+1f1e7-1f1ed	🇧🇭	flag_bh bh	bahrain	9
+1f1e7-1f1ee	🇧🇮	flag_bi bi	burundi	9
+1f1e7-1f1ef	🇧🇯	flag_bj bj	benin	9
+1f1e7-1f1f1	🇧🇱	flag_bl bl	st. barthélemy	9
+1f1e7-1f1f2	🇧🇲	flag_bm bm	bermuda	9
+1f1e7-1f1f3	🇧🇳	flag_bn bn	brunei	9
+1f1e7-1f1f4	🇧🇴	flag_bo bo	bolivia	9
+1f1e7-1f1f6	🇧🇶	flag_bq bq	caribbean netherlands	9
+1f1e7-1f1f7	🇧🇷	flag_br br	brazil	9
+1f1e7-1f1f8	🇧🇸	flag_bs bs	bahamas	9
+1f1e7-1f1f9	🇧🇹	flag_bt bt	bhutan	9
+1f1e7-1f1fb	🇧🇻	flag_bv bv	bouvet island	9
+1f1e7-1f1fc	🇧🇼	flag_bw bw	botswana	9
+1f1e7-1f1fe	🇧🇾	flag_by by	belarus	9
+1f1e7-1f1ff	🇧🇿	flag_bz bz	belize	9
+1f1e8-1f1e6	🇨🇦	flag_ca ca	canada	9
+1f1e8-1f1e8	🇨🇨	flag_cc cc	cocos (keeling) islands	9
+1f1e8-1f1e9	🇨🇩	flag_cd congo	congo kinshasa	9
+1f1e8-1f1eb	🇨🇫	flag_cf cf	central african republic	9
+1f1e8-1f1ec	🇨🇬	flag_cg cg	congo brazzaville	9
+1f1e8-1f1ed	🇨🇭	flag_ch ch	switzerland	9
+1f1e8-1f1ee	🇨🇮	flag_ci ci	côte d’ivoire	9
+1f1e8-1f1f0	🇨🇰	flag_ck ck	cook islands	9
+1f1e8-1f1f1	🇨🇱	flag_cl chile	chile	9
+1f1e8-1f1f2	🇨🇲	flag_cm cm	cameroon	9
+1f1e8-1f1f3	🇨🇳	flag_cn cn	china	9
+1f1e8-1f1f4	🇨🇴	flag_co co	colombia	9
+1f1e8-1f1f5	🇨🇵	flag_cp cp	clipperton island	9
+1f1e8-1f1f6	🇨🇶	flag_cq flag_sark	sark	9
+1f1e8-1f1f7	🇨🇷	flag_cr cr	costa rica	9
+1f1e8-1f1fa	🇨🇺	flag_cu cu	cuba	9
+1f1e8-1f1fb	🇨🇻	flag_cv cv	cape verde	9
+1f1e8-1f1fc	🇨🇼	flag_cw cw	curaçao	9
+1f1e8-1f1fd	🇨🇽	flag_cx cx	christmas island	9
+1f1e8-1f1fe	🇨🇾	flag_cy cy	cyprus	9
+1f1e8-1f1ff	🇨🇿	flag_cz cz	czechia	9
+1f1e9-1f1ea	🇩🇪	flag_de de	germany	9
+1f1e9-1f1ec	🇩🇬	flag_dg dg	diego garcia	9
+1f1e9-1f1ef	🇩🇯	flag_dj dj	djibouti	9
+1f1e9-1f1f0	🇩🇰	flag_dk dk	denmark	9
+1f1e9-1f1f2	🇩🇲	flag_dm dm	dominica	9
+1f1e9-1f1f4	🇩🇴	flag_do do	dominican republic	9
+1f1e9-1f1ff	🇩🇿	flag_dz dz	algeria	9
+1f1ea-1f1e6	🇪🇦	flag_ea ea	ceuta & melilla	9
+1f1ea-1f1e8	🇪🇨	flag_ec ec	ecuador	9
+1f1ea-1f1ea	🇪🇪	flag_ee ee	estonia	9
+1f1ea-1f1ec	🇪🇬	flag_eg eg	egypt	9
+1f1ea-1f1ed	🇪🇭	flag_eh eh	western sahara	9
+1f1ea-1f1f7	🇪🇷	flag_er er	eritrea	9
+1f1ea-1f1f8	🇪🇸	flag_es es	spain	9
+1f1ea-1f1f9	🇪🇹	flag_et et	ethiopia	9
+1f1ea-1f1fa	🇪🇺	flag_eu eu	european union	9
+1f1eb-1f1ee	🇫🇮	flag_fi fi	finland	9
+1f1eb-1f1ef	🇫🇯	flag_fj fj	fiji	9
+1f1eb-1f1f0	🇫🇰	flag_fk fk	falkland islands	9
+1f1eb-1f1f2	🇫🇲	flag_fm fm	micronesia	9
+1f1eb-1f1f4	🇫🇴	flag_fo fo	faroe islands	9
+1f1eb-1f1f7	🇫🇷	flag_fr fr	france	9
+1f1ec-1f1e6	🇬🇦	flag_ga ga	gabon	9
+1f1ec-1f1e7	🇬🇧	flag_gb gb	united kingdom	9
+1f1ec-1f1e9	🇬🇩	flag_gd gd	grenada	9
+1f1ec-1f1ea	🇬🇪	flag_ge ge	georgia	9
+1f1ec-1f1eb	🇬🇫	flag_gf gf	french guiana	9
+1f1ec-1f1ec	🇬🇬	flag_gg gg	guernsey	9
+1f1ec-1f1ed	🇬🇭	flag_gh gh	ghana	9
+1f1ec-1f1ee	🇬🇮	flag_gi gi	gibraltar	9
+1f1ec-1f1f1	🇬🇱	flag_gl gl	greenland	9
+1f1ec-1f1f2	🇬🇲	flag_gm gm	gambia	9
+1f1ec-1f1f3	🇬🇳	flag_gn gn	guinea	9
+1f1ec-1f1f5	🇬🇵	flag_gp gp	guadeloupe	9
+1f1ec-1f1f6	🇬🇶	flag_gq gq	equatorial guinea	9
+1f1ec-1f1f7	🇬🇷	flag_gr gr	greece	9
+1f1ec-1f1f8	🇬🇸	flag_gs gs	south georgia & sandwich islands	9
+1f1ec-1f1f9	🇬🇹	flag_gt gt	guatemala	9
+1f1ec-1f1fa	🇬🇺	flag_gu gu	guam	9
+1f1ec-1f1fc	🇬🇼	flag_gw gw	guinea bissau	9
+1f1ec-1f1fe	🇬🇾	flag_gy gy	guyana	9
+1f1ed-1f1f0	🇭🇰	flag_hk hk	hong kong sar china	9
+1f1ed-1f1f2	🇭🇲	flag_hm hm	heard island & mcdonald islands	9
+1f1ed-1f1f3	🇭🇳	flag_hn hn	honduras	9
+1f1ed-1f1f7	🇭🇷	flag_hr hr	croatia	9
+1f1ed-1f1f9	🇭🇹	flag_ht ht	haiti	9
+1f1ed-1f1fa	🇭🇺	flag_hu hu	hungary	9
+1f1ee-1f1e8	🇮🇨	flag_ic ic	canary islands	9
+1f1ee-1f1e9	🇮🇩	flag_id indonesia	indonesia	9
+1f1ee-1f1ea	🇮🇪	flag_ie ie	ireland	9
+1f1ee-1f1f1	🇮🇱	flag_il il	israel	9
+1f1ee-1f1f2	🇮🇲	flag_im im	isle man	9
+1f1ee-1f1f3	🇮🇳	flag_in in	india	9
+1f1ee-1f1f4	🇮🇴	flag_io io	british indian ocean territory	9
+1f1ee-1f1f6	🇮🇶	flag_iq iq	iraq	9
+1f1ee-1f1f7	🇮🇷	flag_ir ir	iran	9
+1f1ee-1f1f8	🇮🇸	flag_is is	iceland	9
+1f1ee-1f1f9	🇮🇹	flag_it it	italy	9
+1f1ef-1f1ea	🇯🇪	flag_je je	jersey	9
+1f1ef-1f1f2	🇯🇲	flag_jm jm	jamaica	9
+1f1ef-1f1f4	🇯🇴	flag_jo jo	jordan	9
+1f1ef-1f1f5	🇯🇵	flag_jp jp	japan	9
+1f1f0-1f1ea	🇰🇪	flag_ke ke	kenya	9
+1f1f0-1f1ec	🇰🇬	flag_kg kg	kyrgyzstan	9
+1f1f0-1f1ed	🇰🇭	flag_kh kh	cambodia	9
+1f1f0-1f1ee	🇰🇮	flag_ki ki	kiribati	9
+1f1f0-1f1f2	🇰🇲	flag_km km	comoros	9
+1f1f0-1f1f3	🇰🇳	flag_kn kn	st. kitts & nevis	9
+1f1f0-1f1f5	🇰🇵	flag_kp kp	north korea	9
+1f1f0-1f1f7	🇰🇷	flag_kr kr	south korea	9
+1f1f0-1f1fc	🇰🇼	flag_kw kw	kuwait	9
+1f1f0-1f1fe	🇰🇾	flag_ky ky	cayman islands	9
+1f1f0-1f1ff	🇰🇿	flag_kz kz	kazakhstan	9
+1f1f1-1f1e6	🇱🇦	flag_la la	laos	9
+1f1f1-1f1e7	🇱🇧	flag_lb lb	lebanon	9
+1f1f1-1f1e8	🇱🇨	flag_lc lc	st. lucia	9
+1f1f1-1f1ee	🇱🇮	flag_li li	liechtenstein	9
+1f1f1-1f1f0	🇱🇰	flag_lk lk	sri lanka	9
+1f1f1-1f1f7	🇱🇷	flag_lr lr	liberia	9
+1f1f1-1f1f8	🇱🇸	flag_ls ls	lesotho	9
+1f1f1-1f1f9	🇱🇹	flag_lt lt	lithuania	9
+1f1f1-1f1fa	🇱🇺	flag_lu lu	luxembourg	9
+1f1f1-1f1fb	🇱🇻	flag_lv lv	latvia	9
+1f1f1-1f1fe	🇱🇾	flag_ly ly	libya	9
+1f1f2-1f1e6	🇲🇦	flag_ma ma	morocco	9
+1f1f2-1f1e8	🇲🇨	flag_mc mc	monaco	9
+1f1f2-1f1e9	🇲🇩	flag_md md	moldova	9
+1f1f2-1f1ea	🇲🇪	flag_me me	montenegro	9
+1f1f2-1f1eb	🇲🇫	flag_mf mf	st. martin	9
+1f1f2-1f1ec	🇲🇬	flag_mg mg	madagascar	9
+1f1f2-1f1ed	🇲🇭	flag_mh mh	marshall islands	9
+1f1f2-1f1f0	🇲🇰	flag_mk mk	north macedonia	9
+1f1f2-1f1f1	🇲🇱	flag_ml ml	mali	9
+1f1f2-1f1f2	🇲🇲	flag_mm mm	myanmar (burma)	9
+1f1f2-1f1f3	🇲🇳	flag_mn mn	mongolia	9
+1f1f2-1f1f4	🇲🇴	flag_mo mo	macao sar china	9
+1f1f2-1f1f5	🇲🇵	flag_mp mp	northern mariana islands	9
+1f1f2-1f1f6	🇲🇶	flag_mq mq	martinique	9
+1f1f2-1f1f7	🇲🇷	flag_mr mr	mauritania	9
+1f1f2-1f1f8	🇲🇸	flag_ms ms	montserrat	9
+1f1f2-1f1f9	🇲🇹	flag_mt mt	malta	9
+1f1f2-1f1fa	🇲🇺	flag_mu mu	mauritius	9
+1f1f2-1f1fb	🇲🇻	flag_mv mv	maldives	9
+1f1f2-1f1fc	🇲🇼	flag_mw mw	malawi	9
+1f1f2-1f1fd	🇲🇽	flag_mx mx	mexico	9
+1f1f2-1f1fe	🇲🇾	flag_my my	malaysia	9
+1f1f2-1f1ff	🇲🇿	flag_mz mz	mozambique	9
+1f1f3-1f1e6	🇳🇦	flag_na na	namibia	9
+1f1f3-1f1e8	🇳🇨	flag_nc nc	new caledonia	9
+1f1f3-1f1ea	🇳🇪	flag_ne ne	niger	9
+1f1f3-1f1eb	🇳🇫	flag_nf nf	norfolk island	9
+1f1f3-1f1ec	🇳🇬	flag_ng nigeria	nigeria	9
+1f1f3-1f1ee	🇳🇮	flag_ni ni	nicaragua	9
+1f1f3-1f1f1	🇳🇱	flag_nl nl	netherlands	9
+1f1f3-1f1f4	🇳🇴	flag_no no	norway	9
+1f1f3-1f1f5	🇳🇵	flag_np np	nepal	9
+1f1f3-1f1f7	🇳🇷	flag_nr nr	nauru	9
+1f1f3-1f1fa	🇳🇺	flag_nu nu	niue	9
+1f1f3-1f1ff	🇳🇿	flag_nz nz	new zealand	9
+1f1f4-1f1f2	🇴🇲	flag_om om	oman	9
+1f1f5-1f1e6	🇵🇦	flag_pa pa	panama	9
+1f1f5-1f1ea	🇵🇪	flag_pe pe	peru	9
+1f1f5-1f1eb	🇵🇫	flag_pf pf	french polynesia	9
+1f1f5-1f1ec	🇵🇬	flag_pg pg	papua new guinea	9
+1f1f5-1f1ed	🇵🇭	flag_ph ph	philippines	9
+1f1f5-1f1f0	🇵🇰	flag_pk pk	pakistan	9
+1f1f5-1f1f1	🇵🇱	flag_pl pl	poland	9
+1f1f5-1f1f2	🇵🇲	flag_pm pm	st. pierre & miquelon	9
+1f1f5-1f1f3	🇵🇳	flag_pn pn	pitcairn islands	9
+1f1f5-1f1f7	🇵🇷	flag_pr pr	puerto rico	9
+1f1f5-1f1f8	🇵🇸	flag_ps ps	palestinian territories	9
+1f1f5-1f1f9	🇵🇹	flag_pt pt	portugal	9
+1f1f5-1f1fc	🇵🇼	flag_pw pw	palau	9
+1f1f5-1f1fe	🇵🇾	flag_py py	paraguay	9
+1f1f6-1f1e6	🇶🇦	flag_qa qa	qatar	9
+1f1f7-1f1ea	🇷🇪	flag_re re	réunion	9
+1f1f7-1f1f4	🇷🇴	flag_ro ro	romania	9
+1f1f7-1f1f8	🇷🇸	flag_rs rs	serbia	9
+1f1f7-1f1fa	🇷🇺	flag_ru ru	russia	9
+1f1f7-1f1fc	🇷🇼	flag_rw rw	rwanda	9
+1f1f8-1f1e6	🇸🇦	flag_sa saudiarabia saudi	saudi arabia	9
+1f1f8-1f1e7	🇸🇧	flag_sb sb	solomon islands	9
+1f1f8-1f1e8	🇸🇨	flag_sc sc	seychelles	9
+1f1f8-1f1e9	🇸🇩	flag_sd sd	sudan	9
+1f1f8-1f1ea	🇸🇪	flag_se se	sweden	9
+1f1f8-1f1ec	🇸🇬	flag_sg sg	singapore	9
+1f1f8-1f1ed	🇸🇭	flag_sh sh	st. helena, ascension & tristan da cunha	9
+1f1f8-1f1ee	🇸🇮	flag_si si	slovenia	9
+1f1f8-1f1ef	🇸🇯	flag_sj sj	svalbard & jan mayen	9
+1f1f8-1f1f0	🇸🇰	flag_sk sk	slovakia	9
+1f1f8-1f1f1	🇸🇱	flag_sl sl	sierra leone	9
+1f1f8-1f1f2	🇸🇲	flag_sm sm	san marino	9
+1f1f8-1f1f3	🇸🇳	flag_sn sn	senegal	9
+1f1f8-1f1f4	🇸🇴	flag_so so	somalia	9
+1f1f8-1f1f7	🇸🇷	flag_sr sr	suriname	9
+1f1f8-1f1f8	🇸🇸	flag_ss ss	south sudan	9
+1f1f8-1f1f9	🇸🇹	flag_st st	são tomé & príncipe	9
+1f1f8-1f1fb	🇸🇻	flag_sv sv	el salvador	9
+1f1f8-1f1fd	🇸🇽	flag_sx sx	sint maarten	9
+1f1f8-1f1fe	🇸🇾	flag_sy sy	syria	9
+1f1f8-1f1ff	🇸🇿	flag_sz sz	eswatini	9
+1f1f9-1f1e6	🇹🇦	flag_ta ta	tristan da cunha	9
+1f1f9-1f1e8	🇹🇨	flag_tc tc	turks & caicos islands	9
+1f1f9-1f1e9	🇹🇩	flag_td td	chad	9
+1f1f9-1f1eb	🇹🇫	flag_tf tf	french southern antarctic lands	9
+1f1f9-1f1ec	🇹🇬	flag_tg tg	togo	9
+1f1f9-1f1ed	🇹🇭	flag_th th	thailand	9
+1f1f9-1f1ef	🇹🇯	flag_tj tj	tajikistan	9
+1f1f9-1f1f0	🇹🇰	flag_tk tk	tokelau	9
+1f1f9-1f1f1	🇹🇱	flag_tl tl	timor leste	9
+1f1f9-1f1f2	🇹🇲	flag_tm turkmenistan	turkmenistan	9
+1f1f9-1f1f3	🇹🇳	flag_tn tn	tunisia	9
+1f1f9-1f1f4	🇹🇴	flag_to to	tonga	9
+1f1f9-1f1f7	🇹🇷	flag_tr tr	türkiye	9
+1f1f9-1f1f9	🇹🇹	flag_tt tt	trinidad & tobago	9
+1f1f9-1f1fb	🇹🇻	flag_tv tuvalu	tuvalu	9
+1f1f9-1f1fc	🇹🇼	flag_tw tw	taiwan	9
+1f1f9-1f1ff	🇹🇿	flag_tz tz	tanzania	9
+1f1fa-1f1e6	🇺🇦	flag_ua ua	ukraine	9
+1f1fa-1f1ec	🇺🇬	flag_ug ug	uganda	9
+1f1fa-1f1f2	🇺🇲	flag_um um	u.s. outlying islands	9
+1f1fa-1f1f3	🇺🇳	united_nations	flag un	9
+1f1fa-1f1f8	🇺🇸	flag_us us	united states	9
+1f1fa-1f1fe	🇺🇾	flag_uy uy	uruguay	9
+1f1fa-1f1ff	🇺🇿	flag_uz uz	uzbekistan	9
+1f1fb-1f1e6	🇻🇦	flag_va va	vatican city	9
+1f1fb-1f1e8	🇻🇨	flag_vc vc	st. vincent & grenadines	9
+1f1fb-1f1ea	🇻🇪	flag_ve ve	venezuela	9
+1f1fb-1f1ec	🇻🇬	flag_vg vg	british virgin islands	9
+1f1fb-1f1ee	🇻🇮	flag_vi vi	u.s. virgin islands	9
+1f1fb-1f1f3	🇻🇳	flag_vn vn	vietnam	9
+1f1fb-1f1fa	🇻🇺	flag_vu vu	vanuatu	9
+1f1fc-1f1eb	🇼🇫	flag_wf wf	wallis & futuna	9
+1f1fc-1f1f8	🇼🇸	flag_ws ws	samoa	9
+1f1fd-1f1f0	🇽🇰	flag_xk xk	kosovo	9
+1f1fe-1f1ea	🇾🇪	flag_ye ye	yemen	9
+1f1fe-1f1f9	🇾🇹	flag_yt yt	mayotte	9
+1f1ff-1f1e6	🇿🇦	flag_za za	south africa	9
+1f1ff-1f1f2	🇿🇲	flag_zm zm	zambia	9
+1f1ff-1f1fc	🇿🇼	flag_zw zw	zimbabwe	9
+1f3f4-e0067-e0062-e0065-e006e-e0067-e007f	🏴󠁧󠁢󠁥󠁮󠁧󠁿	england	flag gbeng	9
+1f3f4-e0067-e0062-e0073-e0063-e0074-e007f	🏴󠁧󠁢󠁳󠁣󠁴󠁿	scotland	flag gbsct	9
+1f3f4-e0067-e0062-e0077-e006c-e0073-e007f	🏴󠁧󠁢󠁷󠁬󠁳󠁿	wales	flag gbwls	9

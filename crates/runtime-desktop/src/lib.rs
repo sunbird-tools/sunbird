@@ -108,6 +108,7 @@ mod notices;
 mod observers;
 mod onboarding;
 mod os;
+mod popover;
 #[cfg(x86_desktop)]
 mod profiles;
 mod rail_row;
@@ -218,6 +219,7 @@ use phoenix_runtime::{
    Picker,
    Platform,
    Plugin,
+   PopoverLook,
    SecretError,
    ShortcutSpec,
    SoundSource,
@@ -283,8 +285,15 @@ pub use safe_mode::begin as begin_safe_mode;
 
 struct Desktop;
 
-/// The slot each mounted wasm button is drawn in, by its id.
-static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::default);
+/// A wasm button on screen: the slot it is drawn in, and its plugin.
+#[derive(Clone)]
+struct Mounted {
+   slot:   MountSlot,
+   plugin: String,
+}
+
+/// The mounted wasm buttons, by id.
+static MOUNTED: LazyLock<Mutex<HashMap<u64, Mounted>>> = LazyLock::new(Mutex::default);
 
 /// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
@@ -1171,7 +1180,7 @@ impl Platform for Desktop {
 
    fn mount_button(
       &self,
-      _plugin: &str,
+      plugin: &str,
       slot: MountSlot,
       id: u64,
       button: &ButtonSpec,
@@ -1186,10 +1195,15 @@ impl Platform for Desktop {
       if !drawn {
          return Err(UiRefusal::NotFoundInThisBuild);
       }
+      // Known by the time a press opens a popover beside it.
+      let _ = floating_panels::plugin_window_size();
       MOUNTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .insert(id, slot);
+         .insert(id, Mounted {
+            slot,
+            plugin: plugin.to_owned(),
+         });
       self.update_button(id, button);
       Ok(())
    }
@@ -1201,11 +1215,14 @@ impl Platform for Desktop {
       // holds it).
       const DIMMED: u32 = 0x3800_0000;
 
-      let slot = MOUNTED
+      let (slot, plugin) = MOUNTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .get(&id)
-         .copied();
+         .cloned()
+         .map(|mounted| (mounted.slot, mounted.plugin))
+         .unzip();
+      let plugin = plugin.unwrap_or_default();
       let label = button.label.clone();
       let danger = button.style == ButtonStyle::Danger;
       let tint = if danger {
@@ -1228,6 +1245,8 @@ impl Platform for Desktop {
             buttons::set(place, buttons::Button {
                picker: None,
                id,
+               order: button.order,
+               plugin,
                label,
                tint,
                background,
@@ -1243,27 +1262,32 @@ impl Platform for Desktop {
             // plugin glyph.
             let icon = context_menu::map_icon(name).or_else(|| context_menu::map_icon(None));
             if let Some(icon) = icon {
-               toolbar::set(id, icon, label, 0);
+               toolbar::set(id, icon, label, button.order);
             }
          },
          Some(MountSlot::ServerList) => {
             server_list::set(server_list::Button {
                id,
+               order: button.order,
                label,
                ghost: button.style == ButtonStyle::Ghost,
             });
          },
-         Some(MountSlot::GifPicker) => gif_picker::set_button(
-            buttons::Button {
-               picker: None,
-               id,
-               label,
-               tint,
-               background,
-               icon: button.icon.as_ref().and_then(icons::path),
-            },
-            button.menu.clone(),
-         ),
+         Some(MountSlot::GifPicker) => {
+            gif_picker::set_button(
+               buttons::Button {
+                  picker: None,
+                  id,
+                  order: button.order,
+                  plugin,
+                  label,
+                  tint,
+                  background,
+                  icon: button.icon.as_ref().and_then(icons::path),
+               },
+               button.menu.clone(),
+            );
+         },
          None => {},
       }
    }
@@ -1272,7 +1296,8 @@ impl Platform for Desktop {
       let slot = MOUNTED
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .remove(&id);
+         .remove(&id)
+         .map(|mounted| mounted.slot);
       match slot {
          Some(MountSlot::ComposerActions | MountSlot::AccountActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
@@ -1290,9 +1315,20 @@ impl Platform for Desktop {
       }
    }
 
-   fn add_shortcut(&self, id: u64, mut shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+   fn add_shortcut(
+      &self,
+      plugin: &str,
+      id: u64,
+      mut shortcut: ShortcutSpec,
+   ) -> Result<(), UiRefusal> {
       shortcut.key = shortcuts::key_name(&shortcut.key).ok_or(UiRefusal::NotFoundInThisBuild)?;
-      shortcuts::hold_wasm(id, shortcut);
+      let bare = !shortcut.ctrl && !shortcut.alt;
+      if bare && !cfg!(any(x86_desktop, target_os = "macos")) {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      shortcuts::hold_wasm(id, plugin, shortcut);
+      // As for a button, which a shortcut stands in for.
+      let _ = floating_panels::plugin_window_size();
       Ok(())
    }
 
@@ -1432,6 +1468,14 @@ impl Platform for Desktop {
       Ok(())
    }
 
+   fn open_popover(&self, id: u64, page: &PageSpec, look: &PopoverLook) -> Result<(), UiRefusal> {
+      if !floating_panels::supported() || !modal::listens() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      popover::open(id, page, look);
+      Ok(())
+   }
+
    fn set_floating_panel(&self, id: u64, look: &FloatingPanelLook) -> Result<(), UiRefusal> {
       // One change under one lock: the close cross can take the panel away
       // between separate ones.
@@ -1455,7 +1499,9 @@ impl Platform for Desktop {
          modal::recycle_page_later(None, &[id]);
          phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed);
       });
-      let shown = modal::open_page_closing(page_modal(id, page, true), Some(dismissed));
+      let plugin = phoenix_runtime::wasm_page_plugin(id).unwrap_or_default();
+      let shown =
+         modal::open_page_with(page_modal(id, page, true), Some(dismissed), false, &plugin);
       PAGES
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
@@ -1464,6 +1510,9 @@ impl Platform for Desktop {
    }
 
    fn update_page(&self, id: u64, page: &PageSpec) {
+      if popover::update(id, page) {
+         return;
+      }
       if floating_panels::holds(id) && floating_panels::update(id, page_modal(id, page, false)) {
          // A panel's header is its own tree, replaced beside the body.
          floating_panels::set_header(id, page_header(id, page));
@@ -1484,7 +1533,7 @@ impl Platform for Desktop {
    }
 
    fn close_page(&self, id: u64) {
-      if floating_panels::close(id) {
+      if popover::close(id) || floating_panels::close(id) {
          return;
       }
       let shown = PAGES
@@ -1555,8 +1604,9 @@ impl Platform for Desktop {
          "composer.gift" => Hold::HiddenGift,
          "dm.call" => Hold::HiddenCalls,
          _ => {
-            let row = composer::Row::named(id).ok_or(UiRefusal::NotOnThisPlatform)?;
-            Hold::HiddenRow(row)
+            Hold::hidden_element(id)
+               .or_else(|| composer::Row::named(id).map(Hold::HiddenRow))
+               .ok_or(UiRefusal::NotOnThisPlatform)?
          },
       };
       holds::take(plugin, hold)
@@ -2286,7 +2336,7 @@ impl Platform for Desktop {
          PageControl::ColorPicker => gpui::hosted::has_color_picker() && modal::has_entities(),
          PageControl::ColorSwatches => gpui::hosted::has_color_swatches() && modal::has_entities(),
          PageControl::Markup | PageControl::Panes => true,
-         PageControl::Tabs => modal::listens(),
+         PageControl::Tabs | PageControl::Tile | PageControl::Gallery => modal::listens(),
          PageControl::ContextMenu => modal::listens() && phoenix_ui_desktop::has_pointer(),
          #[cfg(x86_desktop)]
          PageControl::HoverRow => gpui::supports_hover_style(),

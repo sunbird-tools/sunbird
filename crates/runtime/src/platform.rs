@@ -124,6 +124,9 @@ pub struct ButtonSpec {
    pub active:   bool,
    /// Its icon's 0xAARRGGBB while `active`, in place of the accent tint.
    pub color:    Option<u32>,
+   /// Among the buttons of its slot, the lowest first and those alike as they
+   /// came.
+   pub order:    i32,
    pub disabled: bool,
    /// Rows the button opens as a dropdown instead of sending `press`, from the node's `toggle`
    /// children. Only the GIF picker draws them.
@@ -691,6 +694,21 @@ pub struct WasmTab {
    pub priority: i32,
 }
 
+/// How a popover opens, beside the [`PageSpec`] it draws.
+#[derive(Clone, Debug)]
+pub struct PopoverLook {
+   pub plugin: String,
+   /// How wide and tall at Discord's 100 % zoom.
+   pub size:   (f32, f32),
+   /// Between its sides and the page's root.
+   pub pad:    f32,
+   /// The point of the window it opens beside.
+   pub at:     Option<(f32, f32)>,
+   /// The button of the plugin whose press came last, to open beside without
+   /// `at`.
+   pub button: Option<u64>,
+}
+
 /// How a floating panel opens, beside the [`PageSpec`] it draws.
 #[expect(
    clippy::struct_excessive_bools,
@@ -1003,6 +1021,23 @@ pub enum PageKind {
       guild: u64,
       size:  u32,
    },
+   /// A box of this size that takes presses, its children in its middle.
+   Tile {
+      label:  String,
+      width:  u32,
+      height: u32,
+      active: bool,
+      faded:  bool,
+      corner: Option<IconSpec>,
+   },
+   /// Tiles in a scrolling box, which draws only the ones it shows.
+   Gallery {
+      width:  u32,
+      height: u32,
+      gap:    u32,
+      pad:    u32,
+      bar:    bool,
+   },
 }
 
 /// A tick under a [`PageKind::Slider`].
@@ -1031,6 +1066,8 @@ pub enum PageControl {
    ContextMenu,
    ServerIcon,
    Tabs,
+   Tile,
+   Gallery,
 }
 
 /// What the user did on a wasm plugin's page.
@@ -1610,9 +1647,15 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Takes `shortcut` from Discord as wasm shortcut `id`. A press reaches
-   /// [`crate::wasm_button_pressed`].
-   fn add_shortcut(&self, _id: u64, _shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+   /// Takes `shortcut` from Discord as wasm shortcut `id` of `plugin`, one
+   /// without Ctrl and Alt only while a popover of that plugin is open. A press
+   /// reaches [`crate::wasm_button_pressed`].
+   fn add_shortcut(
+      &self,
+      _plugin: &str,
+      _id: u64,
+      _shortcut: ShortcutSpec,
+   ) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
@@ -1674,6 +1717,17 @@ pub trait Platform: Sync {
       _id: u64,
       _page: &PageSpec,
       _look: &FloatingPanelLook,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Draws `page` in a card beside a button. Desktop only, and `close_page`
+   /// and `update_page` take it as any page.
+   fn open_popover(
+      &self,
+      _id: u64,
+      _page: &PageSpec,
+      _look: &PopoverLook,
    ) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }

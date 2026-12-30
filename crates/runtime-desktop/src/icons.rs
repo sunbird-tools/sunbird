@@ -45,6 +45,10 @@ const PREFIX: &str = "sunbird/icons/";
 /// Longest accepted icon value.
 pub const MAX_SVG: usize = 64 * 1024;
 const MAX_ICONS: usize = 1024;
+/// What the names of pictures start with, which no icon's hash does.
+const PICTURE: &str = "picture-";
+const MAX_PICTURE: usize = 256 << 10;
+const MAX_PICTURES: usize = 1024;
 
 static ORIG_LOAD: OnceLock<AssetLoadFn> = OnceLock::new();
 /// SVG source by asset path.
@@ -60,15 +64,26 @@ pub fn ready() -> bool {
 /// Files `svg` under a path named for its contents and returns the path, or
 /// nothing when icons cannot be drawn or the source is unusable.
 pub fn register(svg: &str) -> Option<&'static str> {
-   if !ready() || svg.is_empty() || svg.len() > MAX_SVG || !svg.contains("<svg") {
+   file(svg, "", MAX_SVG, MAX_ICONS)
+}
+
+/// [`register`] for a whole picture, which may be larger than an icon and does
+/// not use up the icons' room.
+pub fn register_picture(svg: &str) -> Option<&'static str> {
+   file(svg, PICTURE, MAX_PICTURE, MAX_PICTURES)
+}
+
+fn file(svg: &str, kind: &str, longest: usize, most: usize) -> Option<&'static str> {
+   if !ready() || svg.is_empty() || svg.len() > longest || !svg.contains("<svg") {
       return None;
    }
-   let path = format!("{PREFIX}{:016x}.svg", fnv1a(svg.as_bytes()));
+   let path = format!("{PREFIX}{kind}{:016x}.svg", fnv1a(svg.as_bytes()));
    let mut icons = ICONS.write().unwrap_or_else(PoisonError::into_inner);
    if let Some((&known, _)) = icons.get_key_value(path.as_str()) {
       return Some(known);
    }
-   if icons.len() >= MAX_ICONS {
+   let of_kind = |path: &&str| path[PREFIX.len()..].starts_with(PICTURE) != kind.is_empty();
+   if icons.keys().filter(|path| of_kind(path)).count() >= most {
       return None;
    }
    let path = gpui::intern_str(&path);

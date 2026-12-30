@@ -130,6 +130,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`custom-idle`](plugins/custom-idle) | Sets how long Discord waits without input before setting you idle, or never (Windows) |
 | [`desktop-themes`](plugins/desktop-themes) | Live `.theme.css` themes on Desktop Phoenix |
 | [`double-click-voice-channel`](plugins/double-click-voice-channel) | Requires double-clicking a voice channel to join it instead of a single click |
+| [`expression-picker`](plugins/expression-picker) | Replaces the GIF, sticker and emoji buttons of the message box with one that searches all three (Desktop) |
 | [`fake-profile-themes`](plugins/fake-profile-themes) | Shows profile theme colors encoded in invisible 3y3 text in a bio |
 | [`game-activity-toggle`](plugins/game-activity-toggle) | Adds a game activity button next to Mute button (Desktop) |
 | [`gif-paste`](plugins/gif-paste) | Puts a GIF chosen in the picker into the message box instead of sending it (Desktop) |

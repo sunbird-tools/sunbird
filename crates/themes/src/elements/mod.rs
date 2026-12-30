@@ -188,6 +188,29 @@ impl Elements {
       }
    }
 
+   /// These rules with those of `last` after them, which win.
+   #[must_use]
+   pub fn followed_by(&self, last: &Self) -> Self {
+      let join = |first: &Sheet, last: &Sheet| {
+         let rules = first
+            .rules
+            .iter()
+            .chain(&last.rules)
+            .cloned()
+            .collect::<Vec<_>>();
+         Sheet {
+            index: Index::new(&rules),
+            rules,
+         }
+      };
+      Self {
+         dark:     join(&self.dark, &last.dark),
+         light:    join(&self.light, &last.light),
+         faces:    self.faces.iter().chain(&last.faces).cloned().collect(),
+         problems: self.problems.clone(),
+      }
+   }
+
    #[must_use]
    pub const fn get(&self, mode: ThemeMode) -> &Sheet {
       match mode {

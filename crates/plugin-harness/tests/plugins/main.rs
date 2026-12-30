@@ -34,6 +34,7 @@ mod double_click_voice_channel;
 mod edit_users;
 mod emoji_spam;
 mod example;
+mod expression_picker;
 mod fake_profile_themes;
 mod favorite_anything;
 mod fix_embeds;

@@ -167,6 +167,35 @@ fn thumb(height: f32, offset: f32, range: f32) -> Option<Thumb> {
    })
 }
 
+/// How far down the box `id` is scrolled and, where it scrolls, how much of its
+/// `content` it shows. None before it was drawn.
+pub fn view(id: &str, content: f32) -> Option<(f32, f32)> {
+   let handle = bars().open.get(id)?.handle;
+   let at = handle.position()?;
+   let height = if at.range[1] > 0.0 {
+      content - at.range[1]
+   } else {
+      f32::MAX
+   };
+   Some((-at.offset[1], height))
+}
+
+/// Scrolls the box `id` by `turned` pixels, down for less than zero, between
+/// frames on the UI thread.
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+pub fn turn(id: &str, turned: f32) {
+   let handle = bars().open.get(id).map(|bar| bar.handle);
+   if let Some(handle) = handle
+      && let Some(at) = handle.position()
+   {
+      handle.scroll_to([
+         at.offset[0],
+         (at.offset[1] + turned).clamp(-at.range[1], 0.0),
+      ]);
+      crate::modal::refresh_overlays();
+   }
+}
+
 /// Hands the handles of the boxes whose ids start with `prefix` to the ones
 /// drawn next.
 pub fn recycle(prefix: &str) {

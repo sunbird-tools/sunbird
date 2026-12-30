@@ -61,6 +61,7 @@ use crate::{
    PanelButtonSpec,
    PanelSpec,
    Picker,
+   PopoverLook,
    ProgressSpec,
    Setting,
    ShortcutSpec,
@@ -2949,7 +2950,7 @@ impl Guest {
             continue;
          }
          let id = next_id();
-         match platform.add_shortcut(id, keys.clone()) {
+         match platform.add_shortcut(&self.plugin.name, id, keys.clone()) {
             Ok(()) => {
                lock(&SETTING_KEYS).insert(id, (self.plugin.name.clone(), key.clone()));
                self.keys.insert(key, KeyHold { id, keys });
@@ -3013,6 +3014,14 @@ pub(crate) fn icon_uri(icon: &Icon) -> Option<&str> {
 }
 
 impl Guest {
+   /// Refuses a tile whose mark is a picture the plugin may not draw.
+   fn marked(&self, tile: &ui::Tile) -> Result<(), ui::UiError> {
+      match tile.corner.as_ref().and_then(icon_uri) {
+         Some(uri) if !self.plugin.permissions.image(uri) => Err(ui::UiError::Refused),
+         _ => Ok(()),
+      }
+   }
+
    fn allowed(&self, component: &ui::Component) -> Result<(), ui::UiError> {
       let uri = match component {
          ui::Component::Image(image) => Some(image.url.as_str()),
@@ -3350,6 +3359,7 @@ fn button_of(node: &NodeData) -> Option<ButtonSpec> {
       style: button.style.into(),
       active: button.active,
       color: node.color,
+      order: node.order,
       disabled: button.disabled,
       menu,
    })
@@ -3511,6 +3521,24 @@ impl ui::HostNode for Guest {
       self.update_made(&node, Made::Tabs(select))
    }
 
+   fn create_tile(&mut self, tag: u32, tile: ui::Tile) -> Result<Resource<Node>, ui::UiError> {
+      self.marked(&tile)?;
+      self.create_control(tag, PageControl::Tile, Made::Tile(tile))
+   }
+
+   fn update_tile(&mut self, node: Resource<Node>, tile: ui::Tile) -> Result<(), ui::UiError> {
+      self.marked(&tile)?;
+      self.update_made(&node, Made::Tile(tile))
+   }
+
+   fn create_gallery(
+      &mut self,
+      tag: u32,
+      gallery: ui::Gallery,
+   ) -> Result<Resource<Node>, ui::UiError> {
+      self.create_control(tag, PageControl::Gallery, Made::Gallery(gallery))
+   }
+
    fn create_radio(
       &mut self,
       tag: u32,
@@ -3665,6 +3693,18 @@ impl ui::HostNode for Guest {
       Ok(())
    }
 
+   fn set_order(&mut self, node: Resource<Node>, order: i32) -> Result<(), ui::UiError> {
+      let tree = self.tree(&node)?;
+      let mut data = lock(&tree);
+      if !matches!(data.component(), Some(ui::Component::Button(_))) {
+         return Err(ui::UiError::WrongKind);
+      }
+      data.order = order;
+      drop(data);
+      update_mounted(&tree);
+      Ok(())
+   }
+
    fn set_code_highlight(&mut self, node: Resource<Node>, enabled: bool) -> Result<(), ui::UiError> {
       let tree = self.tree(&node)?;
       let mut data = lock(&tree);
@@ -3711,10 +3751,7 @@ impl Guest {
       global: bool,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
-      if shortcut.key.is_empty()
-         || (global && shortcut.key.len() > 32)
-         || (!global && !shortcut.ctrl && !shortcut.alt)
-      {
+      if shortcut.key.is_empty() || (global && shortcut.key.len() > 32) {
          return Err(ui::UiError::Invalid);
       }
       let id = next_id();
@@ -3733,7 +3770,9 @@ impl Guest {
          platform.add_global_shortcut(id, spec).map_err(refusal)?;
          Mounted::GlobalShortcut(id)
       } else {
-         platform.add_shortcut(id, spec).map_err(refusal)?;
+         platform
+            .add_shortcut(&self.plugin.name, id, spec)
+            .map_err(refusal)?;
          Mounted::Shortcut(id)
       };
       lock(&MOUNTS).insert(id, Mount {
@@ -3943,6 +3982,13 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::Failed)
    }
 
+   fn hooked_picks(&mut self) -> ui::PickKinds {
+      ui::PickKinds {
+         emojis:   crate::wasm::picks::hooked(Picker::Emoji),
+         stickers: crate::wasm::picks::hooked(Picker::Sticker),
+      }
+   }
+
    fn keys_held(&mut self) -> Option<ui::HeldKeys> {
       let held = crate::platform()?.keys_held()?;
       Some(ui::HeldKeys {
@@ -3972,6 +4018,42 @@ impl ui::Host for Guest {
       let header = header.map(|header| self.free_tree(&header)).transpose()?;
       let how = crate::wasm::pages::How::Floating(panel_look(&panel), header);
       self.show_page(title, &root, how)
+   }
+
+   fn open_popover(
+      &mut self,
+      popover: ui::Popover,
+      root: Resource<Node>,
+      header: Option<Resource<Node>>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let ui::Popover {
+         width,
+         height,
+         pad,
+         at,
+      } = popover;
+      let (x, y) = at.unwrap_or_default();
+      if ![width, height, pad, x, y].iter().all(|px| px.is_finite())
+         || [width, height, pad].iter().any(|&px| px < 0.0)
+      {
+         return Err(ui::UiError::Invalid);
+      }
+      let header = header.map(|header| self.free_tree(&header)).transpose()?;
+      let look = PopoverLook {
+         plugin: self.plugin.name.clone(),
+         size: (width, height),
+         pad,
+         at,
+         button: lock(&LAST_PRESS)
+            .as_ref()
+            .filter(|(session, _)| session.ptr_eq(&self.session))
+            .map(|&(_, id)| id),
+      };
+      self.show_page(
+         String::new(),
+         &root,
+         crate::wasm::pages::How::Popover(look, header),
+      )
    }
 
    fn set_floating_panel(
@@ -4265,6 +4347,9 @@ pub fn menu_toggled(id: u64, tag: u32, on: bool) {
    send_mounted(id, Some(tag), UiEvent::Toggled(on), None);
 }
 
+/// The plugin whose button or shortcut was pressed last, and which.
+static LAST_PRESS: Mutex<Option<(Weak<Session>, u64)>> = Mutex::new(None);
+
 fn send_mounted(id: u64, row: Option<u32>, event: UiEvent, channel: Option<u64>) {
    let Some((session, tag, composer)) = lock(&MOUNTS).get(&id).and_then(|mount| {
       let composer = row.is_none() && matches!(mount.placed, Some((_, MountSlot::ComposerActions)));
@@ -4272,6 +4357,9 @@ fn send_mounted(id: u64, row: Option<u32>, event: UiEvent, channel: Option<u64>)
    }) else {
       return;
    };
+   if row.is_none() && matches!(event, UiEvent::Press) {
+      *lock(&LAST_PRESS) = Some((Arc::downgrade(&session), id));
+   }
    // Capture the input before consulting the selected channel. A replacement
    // while that lookup runs must not become the target of the old press.
    let input = if composer {

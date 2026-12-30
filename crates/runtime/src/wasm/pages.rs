@@ -68,6 +68,8 @@ pub(crate) enum Made {
    ContextMenu,
    ServerIcon(u64, u32),
    Tabs(ui::Select),
+   Tile(ui::Tile),
+   Gallery(ui::Gallery),
 }
 
 impl Made {
@@ -136,6 +138,8 @@ pub struct NodeData {
    pub(crate) highlight: bool,
    /// From `set-active-color`, as 0xAARRGGBB.
    pub(crate) color:     Option<u32>,
+   /// From `set-order`.
+   pub(crate) order:     i32,
 }
 
 impl NodeData {
@@ -153,6 +157,7 @@ impl NodeData {
          typed: None,
          highlight: false,
          color: None,
+         order: 0,
       }))
    }
 
@@ -285,6 +290,8 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
       &Made::Panes { width, height } => PageKind::Panes { width, height },
       Made::ContextMenu => PageKind::ContextMenu,
       &Made::ServerIcon(guild, size) => PageKind::ServerIcon { guild, size },
+      Made::Tile(tile) => tile_kind(tile),
+      &Made::Gallery(gallery) => gallery_kind(gallery),
       Made::Slider(slider) => {
          // The platform keeps the user's drag, so the value is the
          // plugin's: a platform moves the knob only when it changes.
@@ -316,17 +323,7 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
             high:   high.clamp(low, range.max),
          }
       },
-      Made::Progress(progress) => {
-         PageKind::Progress {
-            // `clamp` keeps a NaN, which would reach the bar.
-            value: if progress.value.is_nan() {
-               0.0
-            } else {
-               progress.value.clamp(0.0, 1.0)
-            },
-            label: progress.label.clone(),
-         }
-      },
+      Made::Progress(progress) => progress_kind(progress),
    };
    let children = data.children.clone();
    drop(data);
@@ -334,6 +331,39 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
       key,
       kind,
       children: children.iter().map(|child| draw(child, keys)).collect(),
+   }
+}
+
+fn progress_kind(progress: &ui::Progress) -> PageKind {
+   PageKind::Progress {
+      // `clamp` keeps a NaN, which would reach the bar.
+      value: if progress.value.is_nan() {
+         0.0
+      } else {
+         progress.value.clamp(0.0, 1.0)
+      },
+      label: progress.label.clone(),
+   }
+}
+
+fn tile_kind(tile: &ui::Tile) -> PageKind {
+   PageKind::Tile {
+      label:  tile.label.clone(),
+      width:  tile.width,
+      height: tile.height,
+      active: tile.active,
+      faded:  tile.faded,
+      corner: tile.corner.clone().map(IconSpec::from),
+   }
+}
+
+const fn gallery_kind(gallery: ui::Gallery) -> PageKind {
+   PageKind::Gallery {
+      width:  gallery.width,
+      height: gallery.height,
+      gap:    gallery.gap,
+      pad:    gallery.pad,
+      bar:    gallery.bar,
    }
 }
 
@@ -535,6 +565,9 @@ pub(crate) enum How<'a> {
    /// A floating panel over Discord's own window, with a header tree drawn
    /// beside its collapse and close controls. Desktop only.
    Floating(crate::platform::FloatingPanelLook, Option<Arc<Mutex<NodeData>>>),
+   /// In a card beside a button, with a second tree on the strip at its top.
+   /// Desktop only.
+   Popover(crate::platform::PopoverLook, Option<Arc<Mutex<NodeData>>>),
 }
 
 impl Guest {
@@ -593,6 +626,7 @@ impl Guest {
       let (dialog, header, how) = match how {
          How::Dialog(dialog) => (Some(dialog), None, How::Page),
          How::Floating(look, header) => (None, header, How::Floating(look, None)),
+         How::Popover(look, header) => (None, header, How::Popover(look, None)),
          how => (None, None, how),
       };
       // Neither the footer nor the header may be the root as well: the page
@@ -633,6 +667,7 @@ impl Guest {
          How::Tab(tab, user) => platform.show_tab(tab, user, id, &spec),
          How::Page | How::Dialog(_) => platform.open_page(id, &spec),
          How::Floating(look, _) => platform.open_floating_panel(id, &spec, &look),
+         How::Popover(look, _) => platform.open_popover(id, &spec, &look),
       };
       if let Err(refused) = shown {
          let page = lock(&PAGES).remove(&id);
@@ -650,6 +685,12 @@ impl Guest {
 
 pub(crate) fn is_open(id: u64) -> bool {
    lock(&PAGES).contains_key(&id)
+}
+
+/// The plugin that shows page `id`.
+pub(crate) fn plugin(id: u64) -> Option<String> {
+   let session = lock(&PAGES).get(&id)?.session.upgrade()?;
+   Some(session.shared.name.clone())
 }
 
 /// Forgets page `id`, closing it on screen when the plugin asked.

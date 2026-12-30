@@ -82,6 +82,12 @@ impl messages::HostPickHook for Guest {
    }
 }
 
+/// Whether a plugin hooks picks of this kind.
+#[must_use]
+pub fn hooked(picker: Picker) -> bool {
+   lock(&PICKS).iter().any(|pick| pick.picker == picker)
+}
+
 fn hooks(picker: Picker) -> Vec<(Weak<Session>, u32)> {
    lock(&PICKS)
       .iter()

@@ -1024,6 +1024,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
 fn open_add_repository() {
    crate::modal::open_prompt(crate::modal::Prompt {
       title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
+      submit:    "Add",
       on_submit: Arc::new(confirm_repository),
    });
 }
@@ -2883,8 +2884,116 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
    image_sized(source, gpui_px(width), gpui_px(height), gpui_px(radius))
 }
 
+/// [`image_any`] named `id`, which GPUI needs to play a moving picture past
+/// its first frame.
+pub fn image_playing(
+   source: &str,
+   width: f32,
+   height: f32,
+   radius: f32,
+   id: &str,
+) -> Option<RawAnyElement> {
+   image_built(
+      source,
+      gpui_px(width),
+      gpui_px(height),
+      gpui_px(radius),
+      Some(id),
+   )
+}
+
+const WORD: usize = size_of::<usize>();
+
+/// How an `Interactivity` keeps its `ElementId`, by its words.
+struct IdSlot {
+   /// The first of them.
+   at:    usize,
+   words: Vec<IdWord>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdWord {
+   Text,
+   Len,
+   Fixed(usize),
+}
+
+/// What a name changes between `before` and `after`, two copies of the same
+/// `Interactivity`.
+fn id_slot_in(before: &[usize], after: &[usize], name: &'static str) -> Option<IdSlot> {
+   /// `ElementId` is a tag and at most a string.
+   const MOST: usize = 5;
+
+   let changed = |at: &usize| before[*at] != after[*at];
+   let first = (0..after.len()).find(changed)?;
+   let last = (0..after.len()).rev().find(changed)?;
+   let words = after[first..=last]
+      .iter()
+      .map(|&word| {
+         match word {
+            word if word == name.as_ptr().addr() => IdWord::Text,
+            word if word == name.len() => IdWord::Len,
+            word => IdWord::Fixed(word),
+         }
+      })
+      .collect::<Vec<_>>();
+   let once = |kind| words.iter().filter(|word| **word == kind).count() == 1;
+   (words.len() <= MOST && once(IdWord::Text) && once(IdWord::Len))
+      .then_some(IdSlot { at: first, words })
+}
+
+/// Read off two divs of ours, given names of two lengths, as `Div::id` leaves
+/// them. An `Img` starts with the same `Interactivity`.
+fn id_slot() -> Option<&'static IdSlot> {
+   static SLOT: OnceLock<Option<IdSlot>> = OnceLock::new();
+
+   SLOT
+      .get_or_init(|| {
+         let sym = SYMBOLS.get()?;
+         let size = sym.layout.div.interactivity_size / WORD;
+         let read = |div: &mut RawDiv| {
+            let at = crate::modal::interactivity(div)?.cast::<[u8; WORD]>();
+            let words = (0..size).map(|word| {
+               // SAFETY: a live div's boxed `Interactivity`, of this size.
+               usize::from_ne_bytes(unsafe { at.add(word).read() })
+            });
+            Some(words.collect::<Vec<_>>())
+         };
+         let named = |name: &'static str| {
+            let mut div = raw_div()?;
+            let before = read(&mut div)?;
+            let done = crate::modal::set_div_id(&mut div, name);
+            let after = read(&mut div)?;
+            done.then(|| id_slot_in(&before, &after, name)).flatten()
+         };
+         let slot = named(intern_str("sunbird-image"))?;
+         let again = named(intern_str("sunbird-image-again"))?;
+         let same = slot.at == again.at && slot.words == again.words;
+         if !same {
+            log::warn!("desktop gpui: an element's name did not decode, pictures stand still");
+         }
+         same.then_some(slot)
+      })
+      .as_ref()
+}
+
 /// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.
 fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<RawAnyElement> {
+   image_built(source, width, height, radius, None)
+}
+
+fn image_built(
+   source: &str,
+   width: u64,
+   height: u64,
+   radius: u64,
+   id: Option<&str>,
+) -> Option<RawAnyElement> {
+   // One the plugin drew itself is read like Discord's own files.
+   let source = match source.strip_prefix("data:image/svg+xml,") {
+      Some(svg) => crate::icons::register_picture(svg)?,
+      None => source,
+   };
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -2911,6 +3020,22 @@ fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<Raw
          .cast::<*mut u8>()
          .read_unaligned()
    };
+   if let Some((id, slot)) = id.zip(id_slot()) {
+      let id = intern_str(id);
+      for (at, word) in (slot.at..).zip(&slot.words) {
+         let word = match *word {
+            IdWord::Text => id.as_ptr().addr(),
+            IdWord::Len => id.len(),
+            IdWord::Fixed(word) => word,
+         };
+         // SAFETY: the `ElementId` in the `Interactivity` the `Img` starts
+         // with, none yet, gets a name that lives as long as the process.
+         unsafe {
+            let words = built.as_mut_ptr().cast::<[u8; WORD]>();
+            words.add(at).write(word.to_ne_bytes());
+         }
+      }
+   }
    if !style.is_null() {
       let s = Style {
          ptr: style,

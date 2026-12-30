@@ -52,6 +52,7 @@ use phoenix_runtime::{
    PanelSpec,
    Picker,
    Platform,
+   PopoverLook,
    SecretError,
    Share,
    ShareSources,
@@ -1277,9 +1278,9 @@ impl Platform for Recorder {
       Ok(())
    }
 
-   fn add_shortcut(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+   fn add_shortcut(&self, plugin: &str, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
       self.asked(
-         format!("add_shortcut {id:?} {shortcut:?}"),
+         format!("add_shortcut {plugin:?} {id:?} {shortcut:?}"),
          Host::desktop_ui,
       )?;
 
@@ -1325,6 +1326,16 @@ impl Platform for Recorder {
 
    fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
       record(format!("open_page {id:?} {page:?}"));
+      self.keep(format!("page {id}"));
+      self.with(|state| state.page = Some((id, page.clone())));
+      Ok(())
+   }
+
+   fn open_popover(&self, id: u64, page: &PageSpec, look: &PopoverLook) -> Result<(), UiRefusal> {
+      self.asked(
+         format!("open_popover {id:?} {page:?} {look:?}"),
+         Host::desktop_ui,
+      )?;
       self.keep(format!("page {id}"));
       self.with(|state| state.page = Some((id, page.clone())));
       Ok(())

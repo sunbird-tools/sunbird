@@ -7,6 +7,7 @@
 //! top of the active window — no Win32 popup windows and no `WebView2`
 //! overlays.
 
+mod gallery;
 mod panes;
 
 use std::{
@@ -470,6 +471,8 @@ pub struct SettingField {
 #[derive(Clone)]
 pub struct Prompt {
    pub title:     String,
+   /// The label of the button that submits it.
+   pub submit:    &'static str,
    pub on_submit: Arc<dyn Fn(String) + Send + Sync>,
 }
 
@@ -1182,6 +1185,7 @@ fn wrap_scale_fade(
 /// render when `window` and `app` are live.
 struct FieldEntities {
    url:    Option<RawEntity>,
+   prompt: Option<RawEntity>,
    secret: Option<RawEntity>,
    code:   Option<RawEntity>,
    search: Option<RawEntity>,
@@ -1192,6 +1196,7 @@ impl FieldEntities {
       match which {
          FieldSlot::Secret => &mut self.secret,
          FieldSlot::Url => &mut self.url,
+         FieldSlot::Prompt => &mut self.prompt,
          FieldSlot::Code => &mut self.code,
          FieldSlot::Search => &mut self.search,
       }
@@ -1201,6 +1206,7 @@ impl FieldEntities {
 static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
    Mutex::new(FieldEntities {
       url:    None,
+      prompt: None,
       secret: None,
       code:   None,
       search: None,
@@ -1811,6 +1817,7 @@ pub fn prime_page(spec: &PageModalSpec, app: *mut c_void, window: *mut c_void) {
 enum FieldSlot {
    Secret,
    Url,
+   Prompt,
    Code,
    Search,
 }
@@ -2645,7 +2652,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
          match target {
             FieldTarget::Install => {},
             FieldTarget::Prompt(prompt) => {
-               let Some(raw) = read_field(app, FieldSlot::Url) else {
+               let Some(raw) = read_field(app, FieldSlot::Prompt) else {
                   set_install_status(FieldStatus::Failed(
                      "Could not read the text field".to_owned(),
                   ));
@@ -2702,25 +2709,56 @@ pub fn open_page(spec: PageModalSpec) -> u64 {
 
 type OnClose = Arc<dyn Fn() + Send + Sync>;
 
-/// What runs when the user closes the page with this id (its Close button or
-/// the scrim), but not when [`close_page`] closes it, and whether it also
-/// runs when another page takes this one's place.
-static ON_CLOSE: Mutex<Option<(u64, OnClose, bool)>> = Mutex::new(None);
+/// What the user closing a page does.
+struct Closing {
+   page:       u64,
+   /// Runs when the user closes the page (its Close button or the scrim), but
+   /// not when [`close_page`] closes it.
+   run:        OnClose,
+   /// Whether it also runs when another page takes this one's place.
+   on_replace: bool,
+   /// The plugin that opened the page, empty for one of our own.
+   #[cfg_attr(
+      not(any(x86_desktop, target_os = "macos")),
+      expect(dead_code, reason = "only a button that gives the focus back asks")
+   )]
+   plugin:     String,
+}
+
+/// The newest page's, if it has one.
+static ON_CLOSE: Mutex<Option<Closing>> = Mutex::new(None);
 
 /// [`open_page`], running `on_close` on a worker thread when the user closes
 /// it. Only the newest page keeps its `on_close`.
 pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
-   open_page_with(spec, on_close, false)
+   open_page_with(spec, on_close, false, "")
 }
 
 /// [`open_page_closing`] for a page whose `on_close` frees what it holds,
 /// which also runs when another page replaces it. A dialog over it only
 /// covers it. The cleanup has to bear running after its own [`close_page`].
 pub fn open_page_freeing(spec: PageModalSpec, on_close: OnClose) -> u64 {
-   open_page_with(spec, Some(on_close), true)
+   open_page_with(spec, Some(on_close), true, "")
 }
 
-fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bool) -> u64 {
+/// Whether `plugin` opened page `id`.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+fn page_by(id: u64, plugin: &str) -> bool {
+   ON_CLOSE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .is_some_and(|closing| closing.page == id && closing.plugin == plugin)
+}
+
+/// [`open_page_closing`] for a page of `plugin`, or [`open_page_freeing`] with
+/// `on_replace`.
+pub fn open_page_with(
+   spec: PageModalSpec,
+   on_close: Option<OnClose>,
+   on_replace: bool,
+   plugin: &str,
+) -> u64 {
    /// Held from the swap of the close slot to the page going on screen: a
    /// page opened between the two would free one that then ends up shown.
    static OPENING: Mutex<()> = Mutex::new(());
@@ -2729,13 +2767,25 @@ fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bo
    let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
    let replaced = std::mem::replace(
       &mut *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner),
-      on_close.map(|run| (id, run, on_replace)),
+      on_close.map(|run| {
+         Closing {
+            page: id,
+            run,
+            on_replace,
+            plugin: plugin.to_owned(),
+         }
+      }),
    );
    set_active(ActiveModal::Page { id, spec });
    drop(opening);
    // Off this thread, like a close, since the caller can be a plugin holding
    // the engine the cleanup takes.
-   if let Some((_, run, true)) = replaced {
+   if let Some(Closing {
+      run,
+      on_replace: true,
+      ..
+   }) = replaced
+   {
       page_work(move || run());
    }
    id
@@ -2744,8 +2794,8 @@ fn open_page_with(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bo
 /// Takes page `id`'s `on_close`, if it still has one.
 fn take_on_close(id: u64) -> Option<OnClose> {
    let mut slot = ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner);
-   if slot.as_ref().is_some_and(|(page, ..)| *page == id) {
-      slot.take().map(|(_, run, _)| run)
+   if slot.as_ref().is_some_and(|closing| closing.page == id) {
+      slot.take().map(|closing| closing.run)
    } else {
       None
    }
@@ -3801,6 +3851,35 @@ pub unsafe fn editor_text(app: *mut c_void, entity: *const u8) -> Option<String>
    Some(unsafe { field_text(tf, field.as_ptr().cast(), app) })
 }
 
+/// Whether the one-line dialog's field still has to get the focus. Where no
+/// caret observer is located, on arm64 Linux and Windows, it waits for a click.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+static FOCUS_FIELD: AtomicBool = AtomicBool::new(false);
+
+/// Focuses the editor of the field `entity`, so typing goes to it at once.
+/// False until GPUI has laid that editor out.
+///
+/// # Safety
+///
+/// As [`read_field_text`], with the live `window` being drawn.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+unsafe fn focus_field(app: *mut c_void, window: *mut c_void, entity: &RawEntity) -> bool {
+   let Some(at) = FIELD_SYM.get().and_then(|tf| tf.layout.editor_id) else {
+      return false;
+   };
+   // SAFETY: the caller's.
+   let field = unsafe { field_ptr(app, entity) };
+   if field.is_null() || field as usize == 1 {
+      return false;
+   }
+   // SAFETY: a live `FieldState`, whose editor's id the locator found at `at`,
+   // and the caller's window.
+   unsafe {
+      let editor = field.cast::<u8>().add(at).cast::<u64>().read_unaligned();
+      crate::ctrl_enter::focus(window.cast(), editor)
+   }
+}
+
 unsafe fn read_field_text(app: *mut c_void, entity: &RawEntity) -> Option<String> {
    let tf = FIELD_SYM.get()?;
    // SAFETY: called on the GPUI main thread with a live `app`, and `entity`
@@ -3967,6 +4046,10 @@ unsafe extern "C" fn overlay_render_detour(
             if let Some(panels) = unsafe { crate::floating_panels::build(window, app) } {
                push_overlay(sret, panels);
             }
+            // SAFETY: as above.
+            if let Some(popover) = unsafe { crate::popover::build(window, app) } {
+               push_overlay(sret, popover);
+            }
          });
       }
       // Banners go here even while Settings is open and draws its own copy over
@@ -4043,6 +4126,27 @@ fn settings_drawn_recently() -> bool {
 }
 
 fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   {
+      let page = |modal: &ActiveModal| {
+         match modal {
+            ActiveModal::Page { id, .. } => *id,
+            _ => 0,
+         }
+      };
+      // One that fades out is closed.
+      let open = MODAL_OPEN
+         .load(Ordering::Acquire)
+         .then(|| active_modal().active.as_ref().map(page))
+         .flatten();
+      let own = |plugin: &str| open.is_some_and(|page| page_by(page, plugin));
+      // SAFETY: the live Window this render draws into, on GPUI's thread.
+      if unsafe { crate::ctrl_enter::dialog_drawn(window, open.is_some(), own) } {
+         // Text takes what is typed as it was drawn last, with the focus or
+         // without.
+         crate::accessories::invalidate_discord_windows();
+      }
+   }
    if !MODAL_OPEN.load(Ordering::Acquire) {
       IN_SETTINGS.store(false, Ordering::Release);
       clear_modal_selects();
@@ -4581,6 +4685,38 @@ pub unsafe fn draw_page_body(
    build_page_body(MODAL_SYM.get()?, spec, page, width, window, app, true)
 }
 
+/// One of popover `popover`'s trees, `width` wide.
+///
+/// # Safety
+///
+/// Called during a GPUI render with its live `window` and `app` pointers.
+pub unsafe fn draw_popover_tree(
+   root: &PageNode,
+   (popover, part): (u64, Part),
+   width: f32,
+   window: *mut c_void,
+   app: *mut c_void,
+) -> Option<RawDiv> {
+   let page = page_outside_modal(popover);
+   let _scope = scope_actions(page);
+   let on_event: Arc<dyn Fn(PageEvent) + Send + Sync> =
+      Arc::new(move |event| phoenix_runtime::wasm_page_event(popover, event));
+   Tree {
+      msym: MODAL_SYM.get()?,
+      page,
+      section: HEADER_SECTION,
+      on_event: &on_event,
+      width: BodyWidth::Known(width),
+      window,
+      app,
+      compact: false,
+      interactive: true,
+      listing: Listing::Off,
+      popover: Some(part),
+   }
+   .build(root)
+}
+
 /// `root`'s nodes drawn outside a body, in a floating panel's header,
 /// reporting through `on_event` like the body's own.
 ///
@@ -4607,6 +4743,7 @@ pub unsafe fn draw_page_nodes(
       compact: true,
       interactive: true,
       listing: Listing::Off,
+      popover: None,
    }
    .build(root)
 }
@@ -4924,6 +5061,7 @@ fn build_page_body(
                compact: false,
                interactive,
                listing: Listing::Off,
+               popover: None,
             };
             if let Some(div) = tree.build(root) {
                body = push_section(body, div, frame);
@@ -5247,6 +5385,15 @@ struct Tree<'a> {
    /// Which part of a dialog the node is in, when that is laid out as one of
    /// Vencord's.
    listing:  Listing,
+   /// Which tree of a popover it is, if it is one.
+   popover:     Option<Part>,
+}
+
+/// The two trees of a popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+   Header,
+   Body,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5377,6 +5524,23 @@ fn over_dialog(alpha: f32) -> [f32; 4] {
 }
 
 impl Tree<'_> {
+   /// How many pixels one of the plugin's is: a popover grows with Discord's
+   /// zoom, as its own pickers do.
+   #[cfg_attr(
+      not(x86_desktop),
+      expect(
+         clippy::missing_const_for_fn,
+         reason = "the zoom is read on the other builds"
+      )
+   )]
+   fn unit(&self) -> f32 {
+      if self.popover.is_some() {
+         crate::headers::zoom_px(1.0)
+      } else {
+         1.0
+      }
+   }
+
    fn id(&self, node: &PageNode) -> String {
       format!("sunbird-tree-{}-{}", self.page, node.key)
    }
@@ -5475,19 +5639,25 @@ impl Tree<'_> {
             {
                return self.badged_image(image, *color);
             }
-            let mut row = gpui::h_row(gap.px(), false)?;
+            let mut row = gpui::h_row(gap.px() * self.unit(), false)?;
             gpui::style_div(&mut row, |s| {
                s.set(s.at.align_items, align_items(*align));
                s.set(s.at.flex_wrap, if *wrap { FLEX_WRAP } else { FLEX_NOWRAP });
+               if self.popover.is_some() {
+                  s.length(s.at.min_size[1], gpui_px(0.0));
+               }
             });
             Some(self.children(row, node))
          },
          PageKind::Column { gap, align } => {
-            let mut column = gpui::v_stack(gap.px())?;
+            let mut column = gpui::v_stack(gap.px() * self.unit())?;
             gpui::style_div(&mut column, |s| {
                s.length(s.at.size[0], W_FULL);
                // Let text wrap in the space left by a row's trailing controls.
                s.length(s.at.min_size[0], gpui_px(0.0));
+               if self.popover.is_some() {
+                  s.length(s.at.min_size[1], gpui_px(0.0));
+               }
                s.set(s.at.align_items, align_items(*align));
             });
             Some(self.children(column, node))
@@ -5588,7 +5758,15 @@ impl Tree<'_> {
          PageKind::Icon(icon @ (IconSpec::Svg(_) | IconSpec::Mana(_))) => {
             let draw = |icon: &IconSpec, color: Option<u32>| {
                let path = crate::icons::path(icon)?;
-               let tint = argb_to_hsla(color.unwrap_or_else(col_muted));
+               let tint = match (color, self.popover) {
+                  (Some(color), _) => argb_to_hsla(color),
+                  // As bright as in Discord's own pickers.
+                  (None, Some(_)) => {
+                     let icon = crate::mana_theme::sunbird_palette().icon;
+                     crate::mana_theme::color_to_hsla(icon, None)
+                  },
+                  (None, None) => argb_to_hsla(col_muted()),
+               };
                let mut icon = gpui::svg_any(path, gpui_px(self.icon_px(icon)), tint)?;
                let mut wrap = gpui::raw_div()?;
                gpui::push_any(&mut wrap, &mut icon).then_some(wrap)
@@ -5621,10 +5799,28 @@ impl Tree<'_> {
          PageKind::Select { entries, selected } => self.select(node, entries, selected.as_deref()),
          PageKind::Tabs { entries, selected } => self.tabs(node, entries, selected.as_deref()),
          PageKind::Panes { width, height } => self.panes(node, *width, *height),
+         PageKind::Tile { .. } => self.tile(node, &self.id(node)),
+         PageKind::Gallery {
+            width,
+            height,
+            gap,
+            pad,
+            bar,
+         } => self.gallery(node, [*width, *height, *gap, *pad], *bar),
          PageKind::ContextMenu => self.with_menu(node),
          // Segmented controls, progress bars, radios, checkboxes and badges.
          _ => self.discords(node),
       }
+   }
+
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      clippy::cast_precision_loss,
+      reason = "an icon's few pixels"
+   )]
+   fn server_icon(&self, guild: u64, size: u32) -> Option<RawDiv> {
+      crate::server_icon::div(guild, (size as f32 * self.unit()) as u32)
    }
 
    /// A control only Discord's own component draws, which the runtime only
@@ -5679,7 +5875,7 @@ impl Tree<'_> {
          #[cfg(x86_desktop)]
          PageKind::HoverRow => self.hover_row(node),
          PageKind::Markup(text) => gpui::markup_div(&*crate::markup::prepare_dialog(text)?),
-         PageKind::ServerIcon { guild, size } => crate::server_icon::div(*guild, *size),
+         PageKind::ServerIcon { guild, size } => self.server_icon(*guild, *size),
          PageKind::Slider {
             min,
             max,
@@ -6083,7 +6279,7 @@ impl Tree<'_> {
          },
          _ => None,
       };
-      own.map_or(20.0, f32::from)
+      own.map_or(20.0, f32::from) * self.unit()
    }
 
    /// An icon button drawn bare, as Vencord's info icons are: 24px in
@@ -6259,6 +6455,15 @@ impl Tree<'_> {
             let mut outer = gpui::v_stack(0.0)?;
             gpui::style_div(&mut outer, |s| s.length(s.at.size[0], W_FULL));
             return Some(push_code_box(outer, code, &id, self.page, u64::from(node.key)));
+         },
+         // A popover's headings stand between small pictures.
+         TextStyle::Heading if self.popover.is_some() => {
+            let text_color = crate::mana_theme::sunbird_palette().text;
+            let color = argb.map_or_else(
+               || crate::mana_theme::color_to_hsla(text_color, None),
+               argb_to_hsla,
+            );
+            return gpui::text_line(text, color, crate::headers::zoom_px(14.0), Some(600.0));
          },
          TextStyle::Heading => (17.0, argb),
          TextStyle::Label => (12.0, argb.or_else(|| Some(col_muted()))),
@@ -6700,6 +6905,23 @@ unsafe fn page_field(
       }
    }
 
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   if !multiline && crate::popover::wants_focus(id) {
+      // SAFETY: the render's live `window` and `app`, with nothing leasing the
+      // field.
+      unsafe {
+         let before = crate::ctrl_enter::focused(window);
+         if focus_field(app, window, &entity) {
+            crate::popover::focused(before);
+         } else {
+            // The caret observer, which knows an editor's focus, first runs
+            // for one whose text was set.
+            set_field_text(app, window, &entity, initial);
+            schedule_next_frame(window, app);
+         }
+      }
+   }
+
    // SAFETY: `entity` is a live `Entity<FieldState>` mapped in this GPUI app,
    // and `multiline` matches the field's section shape.
    Some(unsafe { field_element(tf, entity, multiline.then_some(SETTING_ROWS), placeholder) })
@@ -6792,7 +7014,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             window,
             app,
             interactive,
-         );
+         )
+         .and_then(|body| panes::fit_short_window(msym, body, page, window, app));
          let buttons = spec.sections.iter().filter_map(|section| {
             match section {
                ModalSection::Footer(buttons) => Some(buttons),
@@ -7002,18 +7225,27 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          let mut body = gpui::v_stack(10.0);
          if let Some(ref mut b) = body {
             gpui::style_div(b, |s| s.length(s.at.size[0], W_FULL));
-            let placeholder = match &inst.target {
-               FieldTarget::Install => "https://example.com/plugin.js",
-               FieldTarget::Prompt(_) => "",
+            let (slot, placeholder) = match &inst.target {
+               FieldTarget::Install => (FieldSlot::Url, "https://example.com/plugin.js"),
+               FieldTarget::Prompt(_) => (FieldSlot::Prompt, ""),
             };
             if let Some(tf) = FIELD_SYM.get()
-               && let Some(ent) =
-                  unsafe { ensure_field_entity(app, window, FieldSlot::Url, placeholder) }
+               && let Some(ent) = unsafe { ensure_field_entity(app, window, slot, placeholder) }
             {
                if let Some(init) = &inst.pending_init {
                   // SAFETY: the render's live `app` and `window`, and `ent` is
                   // the one-line field, which nothing leases here.
                   unsafe { set_field_text(app, window, &ent, init) };
+                  #[cfg(any(x86_desktop, target_os = "macos"))]
+                  FOCUS_FIELD.store(true, Ordering::Release);
+               }
+               #[cfg(any(x86_desktop, target_os = "macos"))]
+               // SAFETY: as above.
+               if interactive
+                  && FOCUS_FIELD.load(Ordering::Acquire)
+                  && unsafe { focus_field(app, window, &ent) }
+               {
+                  FOCUS_FIELD.store(false, Ordering::Release);
                }
                // SAFETY: `ent` is the live URL field's entity.
                let mut ti_any = unsafe { field_element(tf, ent, None, placeholder) };
@@ -7043,9 +7275,9 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             ModalAction::Close,
          ));
          if !matches!(inst.status, FieldStatus::Working(_)) {
-            let submit = match inst.target {
+            let submit = match &inst.target {
                FieldTarget::Install => "Install Plugin",
-               FieldTarget::Prompt(_) => "Send",
+               FieldTarget::Prompt(prompt) => prompt.submit,
             };
             footer.extend(footer_button(
                "sunbird-url-install",
@@ -7147,6 +7379,10 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
+   /// Held by the tests that use the modal actions, which opening a page
+   /// clears.
+   static TEST_LOCK: super::Mutex<()> = super::Mutex::new(());
+
    #[test]
    fn an_update_retires_only_the_sliders_it_dropped() {
       use phoenix_runtime::{
@@ -7318,6 +7554,9 @@ mod tests {
          },
       };
 
+      let _guard = TEST_LOCK
+         .lock()
+         .unwrap_or_else(super::PoisonError::into_inner);
       let first_hits = Arc::new(AtomicUsize::new(0));
       let first_counter = Arc::clone(&first_hits);
       let fp = super::select_fingerprint([("recent", "Most recent"), ("custom", "Custom")]);
@@ -7372,6 +7611,37 @@ mod tests {
 
       super::clear_modal_selects();
       assert!(super::lookup_modal_action(id).is_none());
+   }
+
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   #[test]
+   fn a_page_belongs_to_the_plugin_that_opened_it() {
+      use std::sync::Arc;
+
+      use super::{
+         PageModalSpec,
+         close_page,
+         open_page_freeing,
+         open_page_with,
+         page_by,
+      };
+
+      let _guard = TEST_LOCK
+         .lock()
+         .unwrap_or_else(super::PoisonError::into_inner);
+      let spec = || {
+         PageModalSpec {
+            title:    String::new(),
+            sections: Vec::new(),
+            frames:   Vec::new(),
+         }
+      };
+      let page = open_page_with(spec(), Some(Arc::new(|| {})), true, "mine");
+      assert!(page_by(page, "mine"));
+      assert!(!page_by(page, "other"));
+      let next = open_page_freeing(spec(), Arc::new(|| {}));
+      assert!(!page_by(next, "mine"), "a page of our own");
+      close_page(next);
    }
 
    #[test]
