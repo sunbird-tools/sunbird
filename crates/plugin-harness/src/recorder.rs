@@ -1249,8 +1249,13 @@ impl Platform for Recorder {
    fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
       self.with(|state| {
          match (decoration, state.host) {
-            (Decoration::TimeoutTooltip, Host::Linux | Host::Windows) => Ok(()),
-            (Decoration::TimeoutTooltip, _) => Err(UiRefusal::NotOnThisPlatform),
+            (
+               Decoration::TimeoutTooltip | Decoration::MessageReply,
+               Host::Linux | Host::Windows,
+            ) => Ok(()),
+            (Decoration::TimeoutTooltip | Decoration::MessageReply, _) => {
+               Err(UiRefusal::NotOnThisPlatform)
+            },
             _ => Ok(()),
          }
       })

@@ -313,6 +313,9 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
 });
 pub static STATUS_MENU: Locator<usize> =
    Locator::new("menu::status_menu", |ix| menu::status_menu(ix));
+pub static REPLY_LINE: Locator<Option<usize>> = Locator::new("reply_line::reply_line", |ix| {
+   locate::reply_line::reply_line(ix)
+});
 pub static ATTACH_MENU: Locator<usize> =
    Locator::new("menu::attach_menu", |ix| menu::attach_menu(ix));
 #[cfg(x86_desktop)]
@@ -650,6 +653,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &TARGET_MENUS,
       &STATUS_MENU,
       &ATTACH_MENU,
+      &REPLY_LINE,
       #[cfg(x86_desktop)]
       &SERVER_DROPDOWN,
       &SEARCH_RESULT_MENU,

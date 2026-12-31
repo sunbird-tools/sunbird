@@ -122,6 +122,7 @@ mod ready;
 mod recovery;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod redraw;
+mod reply_line;
 #[cfg(windows)]
 mod restart;
 #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
@@ -644,6 +645,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
    feature("accessories", || accessories::install(&image, &ix));
    feature("message_edits", || edits::install(&image, &ix));
+   feature("reply_line", || reply_line::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_toolbar", || message_toolbar::install(&image, &ix));
    #[cfg(all(x86_desktop, windows))]
@@ -2368,6 +2370,7 @@ impl Platform for Desktop {
       if decoration == Decoration::TimeoutTooltip && !headers::has_timeout_icon()
          || decoration == Decoration::MessageEdits
             && !(edits::installed() && accessories::tints_body())
+         || decoration == Decoration::MessageReply && !reply_line::installed()
          || decoration == Decoration::MessageToolbar
             && !context_menu::supports(MenuTarget::MessageToolbar)
          || decoration == Decoration::MessageMedia && !elements::grays()
@@ -2481,6 +2484,7 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
       | Decoration::MessageContentMarkup
       | Decoration::MessageText
       | Decoration::MessageEdits
+      | Decoration::MessageReply
       | Decoration::MessageRow
       | Decoration::MessageToolbar
       | Decoration::MessageMedia => accessories::redecorate(id),

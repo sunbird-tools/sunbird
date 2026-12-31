@@ -1170,6 +1170,8 @@ pub struct Message {
    forwards:   Vec<Snapshot>,
    #[serde(skip_serializing_if = "Vec::is_empty")]
    reactions:  Vec<Reaction>,
+   #[serde(rename = "message_reference", skip_serializing_if = "Option::is_none")]
+   reply_to:   Option<Reference>,
 }
 
 impl Message {
@@ -1196,6 +1198,7 @@ impl Message {
          stickers:   Vec::new(),
          forwards:   Vec::new(),
          reactions:  Vec::new(),
+         reply_to:   None,
       }
    }
 
@@ -1209,6 +1212,15 @@ impl Message {
             id:   id.map(|id| id.to_string()),
             name: name.to_owned(),
          },
+      });
+      self
+   }
+
+   /// A reply to `message`.
+   #[must_use]
+   pub fn replying_to(mut self, message: u64) -> Self {
+      self.reply_to = Some(Reference {
+         message_id: message.to_string(),
       });
       self
    }

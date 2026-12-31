@@ -702,7 +702,10 @@ impl Platform for Mobile {
    }
 
    fn supports_decoration(&self, decoration: Decoration) -> Result<(), UiRefusal> {
-      if decoration == Decoration::TimeoutTooltip {
+      if matches!(
+         decoration,
+         Decoration::TimeoutTooltip | Decoration::MessageReply
+      ) {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       Ok(())

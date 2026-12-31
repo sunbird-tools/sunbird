@@ -124,6 +124,7 @@ impl Place {
          | Decoration::MessageText
          | Decoration::ServerTooltip
          | Decoration::MessageEdits
+         | Decoration::MessageReply
          | Decoration::MessageRow
          | Decoration::MessageToolbar
          | Decoration::MessageMedia

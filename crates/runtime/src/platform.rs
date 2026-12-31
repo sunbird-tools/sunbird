@@ -475,6 +475,9 @@ pub enum Decoration {
    /// Above a message's content, by message id: each piece's text an earlier
    /// version, drawn dimmed in the body's type with Discord's "(edited)".
    MessageEdits,
+   /// At the end of the line above a reply, by the reply's id, its text
+   /// Discord markup shown plain.
+   MessageReply,
    /// A message's row, which a decorator's tint washes, its alpha the share,
    /// by message id.
    MessageRow,

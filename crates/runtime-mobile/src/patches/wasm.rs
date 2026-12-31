@@ -199,6 +199,7 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       | Decoration::MessageText
       | Decoration::TimeoutTooltip
       | Decoration::MessageEdits
+      | Decoration::MessageReply
       | Decoration::MessageRow
       | Decoration::MessageMedia
       | Decoration::MessageToolbar

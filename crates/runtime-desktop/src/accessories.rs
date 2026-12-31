@@ -33,6 +33,7 @@ use phoenix_runtime::{
    Glyph,
    Piece,
    Rendered,
+   markup,
 };
 use phoenix_sigs::locate::{
    message,
@@ -136,6 +137,8 @@ pub struct RenderedAccessory {
    pub markup:     Option<Arc<crate::markup::Prepared>>,
    /// Earlier versions, drawn above the body.
    pub edits:      Vec<String>,
+   /// Text and its color at the end of the line above a reply.
+   pub reply:      Vec<(String, Option<u32>)>,
    /// Washed over the row's background, its alpha the strength.
    pub row:        Option<u32>,
    /// Hides Discord's own buttons in the toolbar over the message.
@@ -175,6 +178,7 @@ impl RenderedAccessory {
          timeout: None,
          markup: None,
          edits: Vec::new(),
+         reply: Vec::new(),
          row: None,
          bare: false,
          gray: false,
@@ -204,6 +208,19 @@ impl RenderedAccessory {
                .pieces
                .into_iter()
                .map(|piece| piece.text)
+               .collect();
+         },
+         Decoration::MessageReply => {
+            item.reply = rendered
+               .pieces
+               .into_iter()
+               .filter(|piece| !piece.text.is_empty())
+               .map(|piece| {
+                  let text = markup::parse(&piece.text);
+                  let names = markup::names_for(&text, mid, markup::Server::Unknown);
+                  let (clock, now) = (crate::markup::clock(), crate::markup::now());
+                  (markup::plain(&text, &names, &clock, now), piece.color)
+               })
                .collect();
          },
          Decoration::MessageRow => item.row = rendered.tint,
@@ -337,7 +354,7 @@ pub fn active() -> bool {
 }
 
 /// The places wasm decorators draw on a message.
-const MESSAGE_PLACES: [Decoration; 10] = [
+const MESSAGE_PLACES: [Decoration; 11] = [
    Decoration::MessageContent,
    Decoration::MessageHeader,
    Decoration::TimeoutTooltip,
@@ -345,6 +362,7 @@ const MESSAGE_PLACES: [Decoration; 10] = [
    Decoration::MessageText,
    Decoration::MessageMark,
    Decoration::MessageEdits,
+   Decoration::MessageReply,
    Decoration::MessageRow,
    Decoration::MessageToolbar,
    Decoration::MessageMedia,
@@ -578,6 +596,7 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
       item.tint.is_some()
          || item.text_color.is_some()
          || !item.edits.is_empty()
+         || !item.reply.is_empty()
    });
    if publish(message_id, items, revision) && recolors {
       render.redraw_tint();
@@ -661,6 +680,18 @@ pub fn cached_edits(message_id: u64) -> Vec<String> {
             .rev()
             .find(|item| !item.edits.is_empty())
             .map(|item| item.edits.clone())
+      })
+      .unwrap_or_default()
+}
+
+/// What plugins draw at the end of the line above reply `message_id`.
+pub fn cached_reply(message_id: u64) -> Vec<(String, Option<u32>)> {
+   CACHE
+      .read()
+      .ok()
+      .and_then(|cache| {
+         let items = cache.get(message_id)?.shown();
+         Some(items.iter().flat_map(|item| item.reply.clone()).collect())
       })
       .unwrap_or_default()
 }

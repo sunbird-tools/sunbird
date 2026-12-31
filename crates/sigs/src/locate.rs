@@ -110,6 +110,8 @@ pub mod reactions;
 #[cfg(desktop_locators)]
 pub mod ready;
 #[cfg(desktop_locators)]
+pub mod reply_line;
+#[cfg(desktop_locators)]
 pub mod role_colors;
 #[cfg(desktop_locators)]
 pub mod rows;
@@ -1200,6 +1202,16 @@ pub const LOCATORS: &[Locator] = &[
       name:     "status menu",
       families: DESKTOP,
       run:      |ix| on_profiles_target(ix, || menu::status_menu(ix).map(|found| format!("{found:#x}"))),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "reply line",
+      families: DESKTOP,
+      run:      |ix| {
+         reply_line::reply_line(ix).map(|found| {
+            found.map_or_else(|| "x86-64 only".to_owned(), |found| format!("{found:#x}"))
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
