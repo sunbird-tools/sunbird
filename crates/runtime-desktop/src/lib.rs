@@ -16,6 +16,8 @@ mod cache;
 mod call_buttons;
 mod call_idle;
 mod channel_gate;
+#[cfg(all(windows, x86_desktop))]
+mod channel_sidebar_rows;
 mod channels;
 #[cfg(x86_desktop)] mod char_count;
 mod clients;

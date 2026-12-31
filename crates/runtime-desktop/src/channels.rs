@@ -149,12 +149,25 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // SAFETY: `target` is the call's own label setter, stored before the call
    // can reach the detour.
    let _ = ORIG_LABEL.set(unsafe { std::mem::transmute::<usize, LabelFn>(target) });
+   #[cfg(all(windows, x86_desktop))]
+   let sidebar = gpui::div_into_any_addr().is_some_and(|convert| {
+      crate::located::get("channel::sidebar_anchor", || {
+         channel::sidebar_anchor(ix, &row, convert)
+      })
+      .is_ok()
+   });
    let frame = row.frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
    // SAFETY: runs from `prepare` before Discord's threads; the island only
    // sets the fourth argument register, which the three-argument setter does
    // not read.
    match unsafe { image.hook_call(row.site, &frame, label_detour as *const () as usize) } {
-      Ok(_) => log::info!("desktop channels: hooked the channel name @ {:#x}", row.site),
+      Ok(_) => {
+         log::info!("desktop channels: hooked the channel name @ {:#x}", row.site);
+         #[cfg(all(windows, x86_desktop))]
+         if sidebar {
+            crate::channel_sidebar_rows::install(image, row.func);
+         }
+      },
       Err(err) => log::warn!("desktop channels: channel name hook failed: {err}"),
    }
    match row.start {
@@ -221,7 +234,10 @@ unsafe fn decorate(item: *mut c_void, frame: *const u8) {
    }
    // A row whose start slot call didn't run leaves nothing for the next.
    LEADING.set(None);
-   if !CHANNELS.active() || item.is_null() || frame.is_null() {
+   let active = CHANNELS.active();
+   #[cfg(all(windows, x86_desktop))]
+   let active = active || crate::channel_sidebar_rows::active();
+   if !active || item.is_null() || frame.is_null() {
       return;
    }
    // SAFETY: the decoded slot holding the channel id is addressed from
@@ -234,6 +250,10 @@ unsafe fn decorate(item: *mut c_void, frame: *const u8) {
    };
    if channel_id < MIN_SNOWFLAKE {
       return;
+   }
+   #[cfg(all(windows, x86_desktop))]
+   if crate::channel_sidebar_rows::active() {
+      crate::channel_sidebar_rows::record(channel_id);
    }
    let Some(mut pieces) = pieces_for(channel_id) else {
       return;

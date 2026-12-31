@@ -3179,6 +3179,42 @@ pub fn wrap_with_rows(
    true
 }
 
+/// Stack inert labels around an existing channel without adding any hit targets.
+///
+/// # Safety
+/// The slot must exclusively hold one initialized, owned GPUI `AnyElement`.
+#[cfg(all(windows, x86_desktop))]
+pub unsafe fn wrap_channel_rows(slot: *mut RawAnyElement, before: &[&str], after: &[&str]) {
+   let Some(sym) = SYMBOLS.get() else { return };
+   let b = Builder::new(sym);
+   let label = |text: &str| {
+      let piece = Piece { text: text.to_owned(), color: None, icons: Vec::new(), owner: None };
+      let mut row = inline_row_weighted(&b, &[piece], 15.0, Some(500.0));
+      b.style_div(&mut row, |s| {
+         s.length(s.at.size[0], W_FULL);
+         s.length(s.at.min_size[1], zoomed(32.0));
+         s.length(s.at.padding[3], zoomed(12.0));
+         s.float(s.at.flex_shrink, 0.0);
+      });
+      row
+   };
+   let mut outer = b.v_stack(0.0);
+   for text in before {
+      outer = b.push_div(outer, label(text));
+   }
+   // SAFETY: move the original into the stack, or restore it on failure.
+   let mut original = unsafe { ptr::read(slot) };
+   if !b.push_any(&mut outer, &mut original) {
+      // SAFETY: push failed, so the original still belongs to the caller.
+      unsafe { ptr::write(slot, original) };
+      return;
+   }
+   for text in after {
+      outer = b.push_div(outer, label(text));
+   }
+   b.write_any(outer, slot);
+}
+
 /// GPUI's `Overflow::Hidden`.
 pub const OVERFLOW_HIDDEN: u8 = 2;
 
