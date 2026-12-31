@@ -8,9 +8,9 @@
 //!   host library in its ABI split.
 //! - [`Gate::Stock`] skips the patches above for Discord as it ships, which
 //!   still installs from one merged APK.
-//! - Output is signed with phoenix's key, either split by split for `adb
-//!   install-multiple` or merged into one APK, which is what a browser download
-//!   can install.
+//! - Output is signed with phoenix's key (or user-supplied
+//!   [`SigningCredentials`]), either split by split for `adb install-multiple`
+//!   or merged into one APK, which is what a browser download can install.
 
 mod arsc;
 mod bytes;
@@ -20,6 +20,8 @@ mod host;
 mod icon;
 mod icon_aliases;
 pub mod ios;
+#[cfg(feature = "keystore")]
+pub mod keystore;
 pub mod manifest;
 mod sign;
 pub mod zip;
@@ -56,6 +58,7 @@ use phoenix_sigs::{
       Machine,
    },
 };
+pub use sign::SigningCredentials;
 
 use crate::{
    icon_aliases::Format,
@@ -548,17 +551,22 @@ impl Progress {
 
 /// JAR signature files and the source stamp, both stale once patched.
 fn is_stale(name: &str) -> bool {
-   if name == "stamp-cert-sha256" {
+   if name.eq_ignore_ascii_case("stamp-cert-sha256") {
       return true;
    }
    let Some(file) = name.strip_prefix("META-INF/") else {
       return false;
    };
    !file.contains('/')
-      && (file == "MANIFEST.MF"
-         || [".SF", ".RSA", ".DSA", ".EC"]
-            .iter()
-            .any(|suffix| file.ends_with(suffix)))
+      && (file.eq_ignore_ascii_case("MANIFEST.MF")
+         || file
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("SIG-"))
+         || [".sf", ".rsa", ".dsa", ".ec"].iter().any(|suffix| {
+            let bytes = file.as_bytes();
+            bytes.len() >= suffix.len()
+               && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+         }))
 }
 
 /// One split's entries with the launcher forced in the first dex that holds
@@ -688,16 +696,30 @@ impl<'a> Apk<'a> {
 /// Swaps the loader of an APK this patcher made, one merged from the splits,
 /// for `loader` and signs it again, so the install updates in place.
 pub fn swap_loader<'a>(apk: &'a [u8], loader: &'a Library) -> Result<Apk<'a>, Error> {
-   swap(apk, loader, true)
+   swap(apk, loader, true, &SigningCredentials::Sunbird)
+}
+
+/// Like [`swap_loader`], signing the result with `credentials`.
+pub fn swap_loader_with<'a>(
+   apk: &'a [u8],
+   loader: &'a Library,
+   credentials: &SigningCredentials,
+) -> Result<Apk<'a>, Error> {
+   swap(apk, loader, true, credentials)
 }
 
 /// The running Android loader has already moved plugin selections and legacy
 /// bundles into app storage. The update only needs native libraries.
 pub fn swap_installed_loader<'a>(apk: &'a [u8], loader: &'a Library) -> Result<Apk<'a>, Error> {
-   swap(apk, loader, false)
+   swap(apk, loader, false, &SigningCredentials::Sunbird)
 }
 
-fn swap<'a>(apk: &'a [u8], loader: &'a Library, keep_plugins: bool) -> Result<Apk<'a>, Error> {
+fn swap<'a>(
+   apk: &'a [u8],
+   loader: &'a Library,
+   keep_plugins: bool,
+   credentials: &SigningCredentials,
+) -> Result<Apk<'a>, Error> {
    let mut swapped = false;
    let mut entries = Vec::new();
    for record in zip::read(apk)? {
@@ -725,7 +747,7 @@ fn swap<'a>(apk: &'a [u8], loader: &'a Library, keep_plugins: bool) -> Result<Ap
          "no {LOADER} for this machine in the APK"
       )));
    }
-   signed(entries)
+   signed_with(entries, credentials)
 }
 
 /// Draws `icon` as the launcher icon of an APK this patcher merged, or puts
@@ -796,16 +818,33 @@ pub fn set_icon<'a>(apk: &'a [u8], icon: Option<&Icon>) -> Result<Apk<'a>, Error
 }
 
 fn signed(entries: Vec<Entry<'_>>) -> Result<Apk<'_>, Error> {
+   signed_with(entries, &SigningCredentials::Sunbird)
+}
+
+fn signed_with<'a>(
+   entries: Vec<Entry<'a>>,
+   credentials: &SigningCredentials,
+) -> Result<Apk<'a>, Error> {
    let mut archive = zip::write(entries)?;
-   sign::sign(&mut archive)?;
+   sign::sign_with(&mut archive, credentials)?;
    Ok(Apk(archive.parts))
 }
 
-/// Patches and signs every split on its own, for `adb install-multiple`.
-/// Returns the signed splits by name, in input order.
+/// Patches and signs every split on its own with Sunbird's key, for `adb
+/// install-multiple`. Returns the signed splits by name, in input order.
 pub fn splits<'a>(
    apks: &'a mut [(String, Vec<u8>)],
    prepared: &'a Prepared,
+   log: &mut dyn FnMut(&str),
+) -> Result<Vec<(&'a str, Apk<'a>)>, Error> {
+   splits_with(apks, prepared, &SigningCredentials::Sunbird, log)
+}
+
+/// Like [`splits`], signing every split with `credentials`.
+pub fn splits_with<'a>(
+   apks: &'a mut [(String, Vec<u8>)],
+   prepared: &'a Prepared,
+   credentials: &SigningCredentials,
    log: &mut dyn FnMut(&str),
 ) -> Result<Vec<(&'a str, Apk<'a>)>, Error> {
    let mut progress = Progress::default();
@@ -827,7 +866,7 @@ pub fn splits<'a>(
    patched
       .into_iter()
       .map(|(name, entries)| {
-         let apk = signed(entries)?;
+         let apk = signed_with(entries, credentials)?;
          log(&format!("signed {name}"));
          Ok((name, apk))
       })
@@ -881,8 +920,8 @@ fn patch_manifest(
    Ok(patched.data)
 }
 
-/// Patches base and the ABI split into one signed APK with the config splits'
-/// resources.
+/// Patches base and the ABI split into one APK signed with Sunbird's key and
+/// the config splits' resources.
 ///
 /// It installs as `package` and, with `label`, shows under that name, and with
 /// `icon`, shows that image as its launcher icon. The splits come in any order,
@@ -893,6 +932,27 @@ pub fn merge<'a>(
    package: &PackageName,
    label: Option<&str>,
    icon: Option<&Icon>,
+   log: &mut dyn FnMut(&str),
+) -> Result<Apk<'a>, Error> {
+   merge_with(
+      apks,
+      prepared,
+      package,
+      label,
+      icon,
+      &SigningCredentials::Sunbird,
+      log,
+   )
+}
+
+/// Like [`merge`], signing the merged APK with `credentials`.
+pub fn merge_with<'a>(
+   apks: &'a mut [Vec<u8>],
+   prepared: &'a Prepared,
+   package: &PackageName,
+   label: Option<&str>,
+   icon: Option<&Icon>,
+   credentials: &SigningCredentials,
    log: &mut dyn FnMut(&str),
 ) -> Result<Apk<'a>, Error> {
    let (mut base, mut abi, mut configs) = (None, None, Vec::new());
@@ -998,7 +1058,7 @@ pub fn merge<'a>(
    icons.report(log);
 
    log("signing");
-   signed(out)
+   signed_with(out, credentials)
 }
 
 /// A piece of a streamed merged APK, in file order.
@@ -1009,21 +1069,21 @@ pub enum MergePart<'a> {
    Bytes(Cow<'a, [u8]>),
 }
 
-struct ApkStream<F> {
+struct ApkStream<'s, F> {
    writer:      zip::Writer,
-   signer:      sign::Signer,
+   signer:      sign::Signer<'s>,
    entries_len: usize,
    emit:        F,
 }
 
-impl<'a, F> ApkStream<F>
+impl<'a, 's, F> ApkStream<'s, F>
 where
    F: FnMut(MergePart<'a>) -> Result<(), Error>,
 {
-   fn new(emit: F) -> Result<Self, Error> {
+   fn new(credentials: &'s SigningCredentials, emit: F) -> Result<Self, Error> {
       Ok(Self {
          writer: zip::Writer::default(),
-         signer: sign::Signer::new()?,
+         signer: sign::Signer::with_credentials(credentials)?,
          entries_len: 0,
          emit,
       })
@@ -1084,15 +1144,42 @@ where
    }
 }
 
-/// Streams a merged, signed APK from `apks` to `emit` in file order, holding
-/// only one patched file in memory at a time so a phone's browser can patch
-/// without copying every split into wasm memory.
+/// Streams a merged APK signed with Sunbird's key from `apks` to `emit` in file
+/// order, holding only one patched file in memory at a time so a phone's
+/// browser can patch without copying every split into wasm memory.
 pub fn merge_stream<'a, S: zip::Source + ?Sized>(
    apks: &[&S],
    prepared: &'a Prepared,
    package: &PackageName,
    label: Option<&str>,
    icon: Option<&Icon>,
+   log: &mut dyn FnMut(&str),
+   emit: impl FnMut(MergePart<'a>) -> Result<(), Error>,
+) -> Result<(), Error> {
+   merge_stream_with(
+      apks,
+      prepared,
+      package,
+      label,
+      icon,
+      &SigningCredentials::Sunbird,
+      log,
+      emit,
+   )
+}
+
+/// Like [`merge_stream`], signing the merged APK with `credentials`.
+#[expect(
+   clippy::too_many_arguments,
+   reason = "matches merge_stream with explicit signing credentials"
+)]
+pub fn merge_stream_with<'a, S: zip::Source + ?Sized>(
+   apks: &[&S],
+   prepared: &'a Prepared,
+   package: &PackageName,
+   label: Option<&str>,
+   icon: Option<&Icon>,
+   credentials: &SigningCredentials,
    log: &mut dyn FnMut(&str),
    emit: impl FnMut(MergePart<'a>) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -1145,7 +1232,7 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
       },
       None => icon::Plan::default(),
    };
-   let mut stream = ApkStream::new(emit)?;
+   let mut stream = ApkStream::new(credentials, emit)?;
    let mut progress = Progress::default();
    let mut names = emit_base_split(
       &mut stream,
@@ -1201,7 +1288,7 @@ pub fn merge_stream<'a, S: zip::Source + ?Sized>(
    reason = "streams the base split alongside the config tables it merges"
 )]
 fn emit_base_split<'a, S, F>(
-   stream: &mut ApkStream<F>,
+   stream: &mut ApkStream<'_, F>,
    apks: &[&S],
    base_idx: usize,
    records: &[Record],
@@ -1298,7 +1385,7 @@ where
    reason = "streams the ABI split's libraries and appended payload"
 )]
 fn emit_abi_split<'a, S, F>(
-   stream: &mut ApkStream<F>,
+   stream: &mut ApkStream<'_, F>,
    abi_idx: usize,
    abi_src: &S,
    records: &[Record],

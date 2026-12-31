@@ -30,7 +30,16 @@ use patcher::{
    Payload,
    Prepared,
    Runtime,
+   SigningCredentials,
    ios::Part,
+   keystore::{
+      GeneratedKeystore,
+      KeyAlgorithm,
+      create_pkcs12_from_pkcs8,
+      generate_pkcs12 as rust_generate_pkcs12,
+      inspect_pkcs12 as rust_inspect_pkcs12,
+      load_pkcs12,
+   },
    zip::Source,
 };
 use wasm_bindgen::{
@@ -43,6 +52,7 @@ use web_sys::{
    BlobPropertyBag,
    FileReaderSync,
 };
+use zeroize::Zeroizing;
 
 /// Small owned parts (like 60-byte local headers) stay as `Uint8Array`s in the
 /// output `Blob` sequence instead of registering a separate browser `Blob` for
@@ -65,6 +75,7 @@ pub struct Build {
    frida:     Option<Frida>,
    gate:      Gate,
    icon:      Option<Icon>,
+   signing:   SigningCredentials,
    prepared:  Option<Prepared>,
 }
 
@@ -144,6 +155,27 @@ impl Build {
       Ok(())
    }
 
+   /// Uses a user-owned PKCS#12 keystore to sign the output APK instead of
+   /// Sunbird's shared key. Returns the selected alias metadata as JSON.
+   #[expect(
+      clippy::needless_pass_by_value,
+      reason = "wasm-bindgen hands buffers and strings over owned"
+   )]
+   #[wasm_bindgen(js_name = setPkcs12)]
+   pub fn set_pkcs12(
+      &mut self,
+      data: Vec<u8>,
+      password: String,
+      alias: Option<String>,
+   ) -> Result<String, JsError> {
+      let data = Zeroizing::new(data);
+      let password = Zeroizing::new(password);
+      let (credentials, info) =
+         load_pkcs12(&data, &password, alias.as_deref(), Some(now_unix_secs()))?;
+      self.signing = credentials;
+      serde_json::to_string(&info).map_err(|err| JsError::new(&err.to_string()))
+   }
+
    /// Patches and merges the splits into one signed APK. `log` gets each
    /// step. The returned views stay valid until the next call into wasm.
    #[expect(
@@ -161,12 +193,13 @@ impl Build {
       let mut log = |line: &str| {
          let _ = log.call1(&JsValue::NULL, &JsValue::from_str(line));
       };
-      let apk = patcher::merge(
+      let apk = patcher::merge_with(
          &mut self.apks,
          prepared,
          &package,
          label.as_deref(),
          self.icon.as_ref(),
+         &self.signing,
          &mut log,
       )?;
       Ok(apk
@@ -211,12 +244,13 @@ impl Build {
          let _ = log.call1(&JsValue::NULL, &JsValue::from_str(line));
       };
       let parts = Array::new();
-      patcher::merge_stream(
+      patcher::merge_stream_with(
          &sources,
          &prepared,
          &package,
          label.as_deref(),
          self.icon.as_ref(),
+         &self.signing,
          &mut log,
          |part| {
             match part {
@@ -440,4 +474,94 @@ impl Source for PageBlob<'_> {
 
 fn page_error(what: &str, err: &JsValue) -> Error {
    Error::Input(format!("{what}: {err:?}"))
+}
+
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "epoch seconds fit comfortably in u64"
+)]
+fn now_unix_secs() -> u64 {
+   (js_sys::Date::now() / 1000.0).max(0.0) as u64
+}
+
+/// Generated PKCS#12 bytes and public certificate metadata JSON.
+#[wasm_bindgen]
+pub struct GeneratedPkcs12 {
+   p12:  Vec<u8>,
+   info: String,
+}
+
+#[wasm_bindgen]
+impl GeneratedPkcs12 {
+   #[wasm_bindgen(js_name = takeP12)]
+   pub fn take_p12(&mut self) -> Vec<u8> {
+      std::mem::take(&mut self.p12)
+   }
+
+   #[wasm_bindgen(getter)]
+   #[must_use]
+   pub fn info(&self) -> String {
+      self.info.clone()
+   }
+}
+
+/// Inspects a PKCS#12 keystore and returns alias metadata JSON (never secrets).
+#[expect(
+   clippy::needless_pass_by_value,
+   reason = "wasm-bindgen hands buffers and strings over owned"
+)]
+#[wasm_bindgen(js_name = inspectPkcs12)]
+pub fn inspect_pkcs12(data: Vec<u8>, password: String) -> Result<String, JsError> {
+   let data = Zeroizing::new(data);
+   let password = Zeroizing::new(password);
+   let inspection = rust_inspect_pkcs12(&data, &password, Some(now_unix_secs()))?;
+   serde_json::to_string(&inspection).map_err(|err| JsError::new(&err.to_string()))
+}
+
+fn generated_output(generated: GeneratedKeystore) -> Result<GeneratedPkcs12, JsError> {
+   let info = serde_json::to_string(&generated.info).map_err(|err| JsError::new(&err.to_string()))?;
+   Ok(GeneratedPkcs12 {
+      p12: generated.p12,
+      info,
+   })
+}
+
+/// Wraps a PKCS#8 private key (for example generated via WebCrypto) in a
+/// self-signed X.509 v3 certificate and password-protected PKCS#12 keystore.
+#[expect(
+   clippy::needless_pass_by_value,
+   reason = "wasm-bindgen hands buffers and strings over owned"
+)]
+#[wasm_bindgen(js_name = createPkcs12FromPkcs8)]
+pub fn create_pkcs12_from_pkcs8_wasm(
+   pkcs8: Vec<u8>,
+   password: String,
+   alias: String,
+   common_name: String,
+) -> Result<GeneratedPkcs12, JsError> {
+   let pkcs8 = Zeroizing::new(pkcs8);
+   let password = Zeroizing::new(password);
+   let generated =
+      create_pkcs12_from_pkcs8(&pkcs8, &password, &alias, &common_name, now_unix_secs())?;
+   generated_output(generated)
+}
+
+/// Generates a new signing key pair in Rust and exports a password-protected
+/// PKCS#12 keystore. Used when WebCrypto key generation is unavailable.
+#[expect(
+   clippy::needless_pass_by_value,
+   reason = "wasm-bindgen hands strings over owned"
+)]
+#[wasm_bindgen(js_name = generatePkcs12)]
+pub fn generate_pkcs12_wasm(
+   algorithm: String,
+   password: String,
+   alias: String,
+   common_name: String,
+) -> Result<GeneratedPkcs12, JsError> {
+   let password = Zeroizing::new(password);
+   let algorithm = algorithm.parse::<KeyAlgorithm>()?;
+   let generated = rust_generate_pkcs12(algorithm, &password, &alias, &common_name, now_unix_secs())?;
+   generated_output(generated)
 }

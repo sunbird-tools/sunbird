@@ -23,7 +23,7 @@ libc              = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = { workspace = true }
-patcher = { workspace = true }
+patcher = { default-features = false, workspace = true }
 sha2    = { default-features = false, version = "0.11" }
 
 [target.'cfg(target_os = "ios")'.dependencies]

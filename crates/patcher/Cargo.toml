@@ -5,22 +5,50 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+default = [ "keystore" ]
+keystore = [
+  "dep:der",
+  "dep:getrandom",
+  "dep:p12-keystore",
+  "dep:p256",
+  "dep:p384",
+  "dep:pkcs8",
+  "dep:sha1",
+  "dep:spki",
+  "dep:x509-cert",
+  "dep:x509-parser",
+  "dep:zeroize",
+  "rsa/getrandom",
+]
+
 [dependencies]
 base64       = { workspace = true }
 crc32fast    = { workspace = true }
+der          = { default-features = false, features = [ "oid", "std" ], optional = true, version = "0.8" }
 flate2       = { default-features = false, features = [ "zlib-rs" ], version = "1" }
 flub         = { workspace = true }
+getrandom    = { default-features = false, features = [ "std" ], optional = true, version = "0.4" }
 libpokedex   = { default-features = false, version = "0.2" }
 memchr       = { workspace = true }
 misstep      = { workspace = true }
 object       = { workspace = true }
+p12-keystore = { optional = true, version = "0.4" }
+p256         = { default-features = false, features = [ "ecdsa", "pkcs8", "std" ], optional = true, version = "0.14" }
+p384         = { default-features = false, features = [ "ecdsa", "pkcs8", "std" ], optional = true, version = "0.14" }
 phoenix-icon = { workspace = true }
 phoenix-sigs = { features = [ "file" ], workspace = true }
 phoenix-wire = { workspace = true }
+pkcs8        = { default-features = false, features = [ "std" ], optional = true, version = "0.11" }
 rsa          = { default-features = false, features = [ "encoding", "pkcs1v15", "std" ], version = "0.10" }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
+sha1         = { default-features = false, optional = true, version = "0.11" }
 sha2         = { default-features = false, version = "0.11" }
+spki         = { default-features = false, features = [ "std" ], optional = true, version = "0.8" }
+x509-cert    = { default-features = false, features = [ "builder", "std" ], optional = true, version = "0.3" }
+x509-parser  = { optional = true, version = "0.18" }
+zeroize      = { default-features = false, features = [ "alloc", "derive" ], optional = true, version = "1" }
 
 [dev-dependencies]
 png = { workspace = true }

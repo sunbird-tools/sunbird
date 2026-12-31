@@ -1,7 +1,8 @@
-//! APK Signature Schemes v2 and v3 with phoenix's key. v3 carries the proof of
-//! rotation from the key earlier builds used (see `keys/README.md`), so either
-//! kind of install updates in place on Android 9+. Android 7 and 8 only read
-//! v2, which has no rotation, so there a patched build installs fresh.
+//! APK Signature Schemes v2 and v3. By default, APKs are signed with
+//! phoenix's key and v3 carries the proof of rotation from the key earlier
+//! builds used (see `keys/README.md`), so either kind of install updates in
+//! place on Android 9+. Custom user-owned keys sign v2 and v3 directly with no
+//! rotation lineage, preserving the original certificate chain byte-for-byte.
 
 use std::{
    borrow::Cow,
@@ -63,21 +64,13 @@ const MAX_SDK: u32 = 0x7FFF_FFFF;
 const CHUNK: usize = 1 << 20;
 const MAGIC: &[u8] = b"APK Sig Block 42";
 
-/// apksigner's choice, SHA-512 for RSA keys over 3072 bits.
 #[derive(Clone, Copy)]
-enum Hash {
+pub(crate) enum Hash {
    Sha256,
    Sha512,
 }
 
 impl Hash {
-   const fn algorithm(self) -> u32 {
-      match self {
-         Self::Sha256 => 0x0103,
-         Self::Sha512 => 0x0104,
-      }
-   }
-
    fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
       fn run<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
          let mut hasher = D::new();
@@ -102,34 +95,189 @@ impl Hash {
    }
 }
 
-struct SigningKey {
-   key:     PrivateKey,
-   public:  Vec<u8>,
-   hash:    Hash,
-   lineage: &'static [u8],
+#[derive(Clone, Copy)]
+pub(crate) enum SignatureScheme {
+   /// RSASSA-PKCS1-v1_5 with SHA-256 (RSA keys up to 3072 bits).
+   RsaSha256,
+   /// RSASSA-PKCS1-v1_5 with SHA-512 (RSA keys over 3072 bits).
+   RsaSha512,
+   /// ECDSA with SHA-256 (P-256 and P-384).
+   #[cfg(feature = "keystore")]
+   EcdsaSha256,
 }
 
-impl SigningKey {
-   fn load() -> Result<Self, Error> {
+impl SignatureScheme {
+   const fn algorithm(self) -> u32 {
+      match self {
+         Self::RsaSha256 => 0x0103,
+         Self::RsaSha512 => 0x0104,
+         #[cfg(feature = "keystore")]
+         Self::EcdsaSha256 => 0x0201,
+      }
+   }
+
+   const fn hash(self) -> Hash {
+      match self {
+         Self::RsaSha256 => Hash::Sha256,
+         Self::RsaSha512 => Hash::Sha512,
+         #[cfg(feature = "keystore")]
+         Self::EcdsaSha256 => Hash::Sha256,
+      }
+   }
+}
+
+pub(crate) enum PrivateMaterial {
+   Rsa(PrivateKey),
+   #[cfg(feature = "keystore")]
+   P256(p256::ecdsa::SigningKey),
+   #[cfg(feature = "keystore")]
+   P384(p384::ecdsa::SigningKey),
+}
+
+impl PrivateMaterial {
+   fn sign(&self, scheme: SignatureScheme, data: &[u8]) -> Result<Vec<u8>, Error> {
+      let digest = scheme.hash().digest(&[data]);
+      match self {
+         Self::Rsa(key) => {
+            let padding = match scheme {
+               SignatureScheme::RsaSha256 => Pkcs1v15Sign::new::<Sha256>(),
+               SignatureScheme::RsaSha512 => Pkcs1v15Sign::new::<Sha512>(),
+               #[cfg(feature = "keystore")]
+               SignatureScheme::EcdsaSha256 => {
+                  return Err(Error::Key("RSA key cannot sign with ECDSA".into()));
+               },
+            };
+            key.sign(padding, &digest)
+               .map_err(|source| Error::Key(source.to_string()))
+         },
+         #[cfg(feature = "keystore")]
+         Self::P256(key) => {
+            use p256::ecdsa::{
+               DerSignature,
+               signature::hazmat::PrehashSigner,
+            };
+            let signature: DerSignature = key
+               .sign_prehash(&digest)
+               .map_err(|source| Error::Key(source.to_string()))?;
+            Ok(signature.as_bytes().to_vec())
+         },
+         #[cfg(feature = "keystore")]
+         Self::P384(key) => {
+            use p384::ecdsa::{
+               DerSignature,
+               signature::hazmat::PrehashSigner,
+            };
+            let signature: DerSignature = key
+               .sign_prehash(&digest)
+               .map_err(|source| Error::Key(source.to_string()))?;
+            Ok(signature.as_bytes().to_vec())
+         },
+      }
+   }
+}
+
+/// User-supplied signing key and X.509 certificate chain (leaf first).
+pub struct CustomSigningKey {
+   pub(crate) key:          PrivateMaterial,
+   pub(crate) certificates: Vec<Vec<u8>>,
+   pub(crate) public:       Vec<u8>,
+   pub(crate) scheme:       SignatureScheme,
+}
+
+impl CustomSigningKey {
+   #[cfg(feature = "keystore")]
+   pub(crate) const fn new(
+      key: PrivateMaterial,
+      certificates: Vec<Vec<u8>>,
+      public: Vec<u8>,
+      scheme: SignatureScheme,
+   ) -> Self {
+      Self {
+         key,
+         certificates,
+         public,
+         scheme,
+      }
+   }
+}
+
+/// Credentials used to sign an APK.
+#[derive(Default)]
+pub enum SigningCredentials {
+   /// Sunbird's shared signing key with its v3 proof-of-rotation lineage.
+   #[default]
+   Sunbird,
+   /// A user-owned signing key and certificate chain (no Sunbird lineage).
+   Custom(Box<CustomSigningKey>),
+}
+
+impl SigningCredentials {
+   #[must_use]
+   pub fn custom(key: CustomSigningKey) -> Self {
+      Self::Custom(Box::new(key))
+   }
+}
+
+struct SigningKey<'a> {
+   key:          CowKey<'a>,
+   certificates: Vec<&'a [u8]>,
+   public:       Cow<'a, [u8]>,
+   scheme:       SignatureScheme,
+   lineage:      Option<&'static [u8]>,
+}
+
+enum CowKey<'a> {
+   Owned(PrivateMaterial),
+   Borrowed(&'a PrivateMaterial),
+}
+
+impl CowKey<'_> {
+   fn sign(&self, scheme: SignatureScheme, data: &[u8]) -> Result<Vec<u8>, Error> {
+      match self {
+         Self::Owned(key) => key.sign(scheme, data),
+         Self::Borrowed(key) => key.sign(scheme, data),
+      }
+   }
+}
+
+impl<'a> SigningKey<'a> {
+   fn load(credentials: &'a SigningCredentials) -> Result<Self, Error> {
+      match credentials {
+         SigningCredentials::Sunbird => Self::sunbird(),
+         SigningCredentials::Custom(custom) => {
+            if custom.certificates.is_empty() {
+               return Err(Error::Key(
+                  "custom signing credentials have no certificate".into(),
+               ));
+            }
+            Ok(Self {
+               key:          CowKey::Borrowed(&custom.key),
+               certificates: custom.certificates.iter().map(Vec::as_slice).collect(),
+               public:       Cow::Borrowed(&custom.public),
+               scheme:       custom.scheme,
+               lineage:      None,
+            })
+         },
+      }
+   }
+
+   fn sunbird() -> Result<Self, Error> {
       let key = PrivateKey::from_pkcs8_der(KEY).map_err(|source| Error::Key(source.to_string()))?;
       let public = key
          .to_public_key()
          .to_public_key_der()
          .map_err(|source| Error::Key(source.to_string()))?
          .into_vec();
-      let hash = if key.size() * 8 > 3072 {
-         Hash::Sha512
-      } else {
-         Hash::Sha256
-      };
+      let scheme = rsa_scheme(&key);
       let lineage = LINEAGE
          .get(12..)
          .ok_or_else(|| Error::Key("lineage file truncated".into()))?;
       Ok(Self {
-         key,
-         public,
-         hash,
-         lineage,
+         key:          CowKey::Owned(PrivateMaterial::Rsa(key)),
+         certificates: vec![CERTIFICATE],
+         public:       Cow::Owned(public),
+         scheme,
+         lineage:      Some(lineage),
       })
    }
 
@@ -137,21 +285,19 @@ impl SigningKey {
       let count = le32(digests.len())?;
       let mut top = vec![&[0x5A][..], &count];
       top.extend(digests.iter().map(Vec::as_slice));
-      let digest = self.hash.digest(&top);
+      let hash = self.scheme.hash();
+      let digest = hash.digest(&top);
 
-      let algorithm = self.hash.algorithm().to_le_bytes();
+      let algorithm = self.scheme.algorithm().to_le_bytes();
       let digests = prefixed(&prefixed(&[&algorithm[..], &prefixed(&digest)?].concat())?)?;
-      let certificates = prefixed(&prefixed(CERTIFICATE)?)?;
+      let mut certs_inner = Vec::new();
+      for cert in &self.certificates {
+         certs_inner.extend_from_slice(&prefixed(cert)?);
+      }
+      let certificates = prefixed(&certs_inner)?;
       let public = prefixed(&self.public)?;
       let sign_data = |data: &[u8]| -> Result<Vec<u8>, Error> {
-         let padding = match self.hash {
-            Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
-            Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
-         };
-         let signature = self
-            .key
-            .sign(padding, &self.hash.digest(&[data]))
-            .map_err(|source| Error::Key(source.to_string()))?;
+         let signature = self.key.sign(self.scheme, data)?;
          prefixed(&prefixed(
             &[&algorithm[..], &prefixed(&signature)?].concat(),
          )?)
@@ -166,9 +312,13 @@ impl SigningKey {
       )?)?;
 
       let sdk = [ROTATION_MIN_SDK.to_le_bytes(), MAX_SDK.to_le_bytes()].concat();
-      let v3_attributes = prefixed(&prefixed(
-         &[&PROOF_OF_ROTATION.to_le_bytes()[..], self.lineage].concat(),
-      )?)?;
+      let v3_attributes = if let Some(lineage) = self.lineage {
+         prefixed(&prefixed(
+            &[&PROOF_OF_ROTATION.to_le_bytes()[..], lineage].concat(),
+         )?)?
+      } else {
+         prefixed(&[])?
+      };
       let v3_data = [&digests[..], &certificates, &sdk, &v3_attributes].concat();
       let v3_signers = prefixed(&prefixed(
          &[
@@ -194,36 +344,53 @@ impl SigningKey {
    }
 }
 
+/// apksigner's choice: SHA-512 for RSA keys over 3072 bits, SHA-256 otherwise.
+pub(crate) fn rsa_scheme(key: &PrivateKey) -> SignatureScheme {
+   if key.size() * 8 > 3072 {
+      SignatureScheme::RsaSha512
+   } else {
+      SignatureScheme::RsaSha256
+   }
+}
+
 /// Incremental APK v2/v3 signer: hashes entries in 1 MiB chunks as they stream
 /// out, keeping at most one chunk buffered instead of the whole archive.
-pub struct Signer {
-   signing: SigningKey,
+pub struct Signer<'a> {
+   signing: SigningKey<'a>,
    digests: Vec<Vec<u8>>,
    buf:     Vec<u8>,
 }
 
-impl Signer {
+#[cfg(test)]
+impl Signer<'static> {
    pub fn new() -> Result<Self, Error> {
+      Self::with_credentials(&SigningCredentials::Sunbird)
+   }
+}
+
+impl<'a> Signer<'a> {
+   pub fn with_credentials(credentials: &'a SigningCredentials) -> Result<Self, Error> {
       Ok(Self {
-         signing: SigningKey::load()?,
+         signing: SigningKey::load(credentials)?,
          digests: Vec::new(),
          buf:     Vec::new(),
       })
    }
 
    pub fn update(&mut self, mut bytes: &[u8]) -> Result<(), Error> {
+      let hash = self.signing.scheme.hash();
       if !self.buf.is_empty() {
          let take = bytes.len().min(CHUNK - self.buf.len());
          self.buf.extend_from_slice(&bytes[..take]);
          bytes = &bytes[take..];
          if self.buf.len() == CHUNK {
-            self.digests.push(self.signing.hash.chunk(&[&self.buf])?);
+            self.digests.push(hash.chunk(&[&self.buf])?);
             self.buf.clear();
          }
       }
       while bytes.len() >= CHUNK {
          let (head, tail) = bytes.split_at(CHUNK);
-         self.digests.push(self.signing.hash.chunk(&[head])?);
+         self.digests.push(hash.chunk(&[head])?);
          bytes = tail;
       }
       if !bytes.is_empty() {
@@ -249,7 +416,9 @@ impl Signer {
 
    fn finish_section(&mut self) -> Result<(), Error> {
       if !self.buf.is_empty() {
-         self.digests.push(self.signing.hash.chunk(&[&self.buf])?);
+         self
+            .digests
+            .push(self.signing.scheme.hash().chunk(&[&self.buf])?);
          self.buf.clear();
       }
       Ok(())
@@ -295,10 +464,19 @@ pub fn by_phoenix(apk: &[u8]) -> Result<bool, Error> {
    Ok(memmem::find(bytes.slice(block..start)?, CERTIFICATE).is_some())
 }
 
-/// Signs `archive`: the signing block goes in front of the central directory
-/// and the end record points past it.
+/// Signs `archive` with Sunbird's shared key.
+#[cfg(test)]
 pub fn sign(archive: &mut Archive<'_>) -> Result<(), Error> {
-   let signing = SigningKey::load()?;
+   sign_with(archive, &SigningCredentials::Sunbird)
+}
+
+/// Signs `archive` with `credentials`: the signing block goes in front of the
+/// central directory and the end record points past it.
+pub fn sign_with(
+   archive: &mut Archive<'_>,
+   credentials: &SigningCredentials,
+) -> Result<(), Error> {
+   let signing = SigningKey::load(credentials)?;
 
    let directory = archive.directory;
    let (entries, rest) = archive.parts.split_at(directory);
@@ -306,7 +484,7 @@ pub fn sign(archive: &mut Archive<'_>) -> Result<(), Error> {
    for section in [entries, &rest[..1], &rest[1..]] {
       split_section(section, &mut chunks);
    }
-   let digests = digest_chunks(signing.hash, &chunks)?;
+   let digests = digest_chunks(signing.scheme.hash(), &chunks)?;
    let block = signing.block(&digests)?;
 
    let start = le32(entries.iter().map(|part| part.len()).sum::<usize>() + block.len())?;

@@ -63,6 +63,7 @@
 !crates/patcher/keys/phoenix.pk8
 
 !docs/
+!docs/custom-signing.md
 !docs/phoenix-*.json
 !docs/phoenix-*.md
 !docs/element-rules.md

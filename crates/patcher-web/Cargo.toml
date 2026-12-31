@@ -10,9 +10,14 @@ crate-type = [ "cdylib" ]
 
 [dependencies]
 js-sys       = "0.3"
-patcher      = { path = "../patcher" }
+patcher      = { features = [ "keystore" ], path = "../patcher" }
+serde_json   = { workspace = true }
 wasm-bindgen = "=0.2.130"
 web-sys      = { features = [ "Blob", "BlobPropertyBag", "FileReaderSync" ], version = "0.3" }
+zeroize      = { default-features = false, features = [ "alloc" ], version = "1" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { features = [ "wasm_js" ], version = "0.4" }
 
 [lints]
 workspace = true

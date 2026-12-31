@@ -34,6 +34,17 @@ use std::{
       PathBuf,
    },
 };
+#[cfg(feature = "keystore")]
+use std::{
+   io::{
+      self,
+      Read,
+   },
+   time::{
+      SystemTime,
+      UNIX_EPOCH,
+   },
+};
 
 use misstep::{
    OptionExt,
@@ -52,32 +63,46 @@ use patcher::{
    PackageName,
    Payload,
    Runtime,
+   SigningCredentials,
 };
 
 const USAGE: &str = "usage: patcher --out <dir or file.apk> [--merge [--package <name>] [--label \
-                     <name>] [--icon <image.png>]] [--stock | --loader <libphoenix.so> [--lib \
-                     [<name>=]<extra.so>]... [--plugin <name.js|name.wasm>]...] [--frida \
-                     <gadget.so[.gz]> --frida-bootstrap <bootstrap.js> [--frida-script \
-                     <x.js>]...] <split.apk>...\n       patcher --swap --loader <libphoenix.so> \
-                     --out <file.apk> <patched.apk>\n       patcher --check-host <base.apk>";
+                     <name>] [--icon <image.png>]] [--p12 <keystore.p12> [--p12-alias <alias>] \
+                     [--p12-pass-env <VAR> | --p12-pass-stdin]] [--stock | --loader \
+                     <libphoenix.so> [--lib [<name>=]<extra.so>]... [--plugin \
+                     <name.js|name.wasm>]...] [--frida <gadget.so[.gz]> --frida-bootstrap \
+                     <bootstrap.js> [--frida-script <x.js>]...] <split.apk>...\n       patcher \
+                     --swap --loader <libphoenix.so> [--p12 <keystore.p12> [--p12-alias <alias>] \
+                     [--p12-pass-env <VAR> | --p12-pass-stdin]] --out <file.apk> <patched.apk>\n       \
+                     patcher --generate-key <out.p12> [--key-alg rsa4096|rsa2048|p256] \
+                     [--key-alias <alias>] [--key-cn <name>] [--p12-pass-env <VAR> | \
+                     --p12-pass-stdin]\n       patcher --check-host <base.apk>";
 
 #[derive(Default)]
 struct Args {
-   out:       Option<PathBuf>,
-   merge:     bool,
-   swap:      bool,
-   check:     bool,
-   gate:      Gate,
-   package:   Option<String>,
-   label:     Option<String>,
-   icon:      Option<PathBuf>,
-   loader:    Option<PathBuf>,
-   libraries: Vec<PathBuf>,
-   plugins:   Vec<PathBuf>,
-   gadget:    Option<PathBuf>,
-   bootstrap: Option<PathBuf>,
-   scripts:   Vec<PathBuf>,
-   apks:      Vec<PathBuf>,
+   out:          Option<PathBuf>,
+   merge:        bool,
+   swap:         bool,
+   check:        bool,
+   generate_key: Option<PathBuf>,
+   key_alg:      Option<String>,
+   key_alias:    Option<String>,
+   key_cn:       Option<String>,
+   p12:          Option<PathBuf>,
+   p12_alias:    Option<String>,
+   p12_pass_env: Option<String>,
+   p12_pass_in:  bool,
+   gate:         Gate,
+   package:      Option<String>,
+   label:        Option<String>,
+   icon:         Option<PathBuf>,
+   loader:       Option<PathBuf>,
+   libraries:    Vec<PathBuf>,
+   plugins:      Vec<PathBuf>,
+   gadget:       Option<PathBuf>,
+   bootstrap:    Option<PathBuf>,
+   scripts:      Vec<PathBuf>,
+   apks:         Vec<PathBuf>,
 }
 
 impl Args {
@@ -91,6 +116,14 @@ impl Args {
             Some("--merge") => parsed.merge = true,
             Some("--swap") => parsed.swap = true,
             Some("--check-host") => parsed.check = true,
+            Some("--generate-key") => parsed.generate_key = Some(value()?),
+            Some("--key-alg") => parsed.key_alg = Some(text(value()?)?),
+            Some("--key-alias") => parsed.key_alias = Some(text(value()?)?),
+            Some("--key-cn") => parsed.key_cn = Some(text(value()?)?),
+            Some("--p12") => parsed.p12 = Some(value()?),
+            Some("--p12-alias") => parsed.p12_alias = Some(text(value()?)?),
+            Some("--p12-pass-env") => parsed.p12_pass_env = Some(text(value()?)?),
+            Some("--p12-pass-stdin") => parsed.p12_pass_in = true,
             Some("--stock") => parsed.gate = Gate::Stock,
             Some("--package") => parsed.package = Some(text(value()?)?),
             Some("--label") => parsed.label = Some(text(value()?)?),
@@ -104,6 +137,21 @@ impl Args {
             Some(flag) if flag.starts_with("--") => bail!("unknown flag {flag}\n{USAGE}"),
             _ => parsed.apks.push(PathBuf::from(arg)),
          }
+      }
+      ensure!(
+         !(parsed.p12_pass_env.is_some() && parsed.p12_pass_in),
+         "use only one of --p12-pass-env or --p12-pass-stdin\n{USAGE}"
+      );
+      if parsed.generate_key.is_some() {
+         ensure!(
+            parsed.apks.is_empty(),
+            "--generate-key takes no APK arguments\n{USAGE}"
+         );
+         ensure!(
+            parsed.p12.is_none(),
+            "--generate-key cannot be combined with --p12\n{USAGE}"
+         );
+         return Ok(parsed);
       }
       if parsed.check {
          ensure!(
@@ -123,6 +171,56 @@ impl Args {
          "--swap takes --loader and one patched APK\n{USAGE}"
       );
       Ok(parsed)
+   }
+
+   #[cfg(feature = "keystore")]
+   fn password(&self) -> misstep::Result<zeroize::Zeroizing<String>> {
+      if let Some(var) = &self.p12_pass_env {
+         return Ok(zeroize::Zeroizing::new(
+            env::var(var)
+               .with_context(|| format!("reading keystore password from env var {var}"))?,
+         ));
+      }
+      if self.p12_pass_in {
+         let mut buf = zeroize::Zeroizing::new(String::new());
+         io::stdin()
+            .read_to_string(&mut buf)
+            .context("reading keystore password from stdin")?;
+         let len = buf.trim_end_matches(['\r', '\n']).len();
+         buf.truncate(len);
+         return Ok(buf);
+      }
+      Ok(zeroize::Zeroizing::new(String::new()))
+   }
+
+   fn credentials(&self) -> misstep::Result<SigningCredentials> {
+      #[cfg(feature = "keystore")]
+      {
+         let Some(path) = &self.p12 else {
+            return Ok(SigningCredentials::Sunbird);
+         };
+         let data = zeroize::Zeroizing::new(read(path)?);
+         let password = self.password()?;
+         let (credentials, info) = patcher::keystore::load_pkcs12(
+            &data,
+            &password,
+            self.p12_alias.as_deref(),
+            Some(now()),
+         )?;
+         println!(
+            "signing with alias {} ({}, SHA-256: {})",
+            info.alias, info.algorithm, info.sha256_fingerprint
+         );
+         Ok(credentials)
+      }
+      #[cfg(not(feature = "keystore"))]
+      {
+         ensure!(
+            self.p12.is_none(),
+            "this build was compiled without the keystore feature"
+         );
+         Ok(SigningCredentials::Sunbird)
+      }
    }
 
    fn payload(&self) -> misstep::Result<Payload> {
@@ -181,6 +279,13 @@ impl Args {
    }
 }
 
+#[cfg(feature = "keystore")]
+fn now() -> u64 {
+   SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .map_or(0, |duration| duration.as_secs())
+}
+
 fn text(path: PathBuf) -> misstep::Result<String> {
    path
       .into_os_string()
@@ -208,14 +313,47 @@ fn read_text(path: &Path) -> misstep::Result<String> {
 fn main() -> misstep::Result<()> {
    misstep::install_panic_hook();
    let args = Args::parse()?;
+   if let Some(path) = &args.generate_key {
+      #[cfg(feature = "keystore")]
+      {
+         let algorithm = match args.key_alg.as_deref() {
+            Some(value) => value.parse::<patcher::keystore::KeyAlgorithm>()?,
+            None => patcher::keystore::KeyAlgorithm::default(),
+         };
+         let password = args.password()?;
+         let generated = patcher::keystore::generate_pkcs12(
+            algorithm,
+            &password,
+            args.key_alias.as_deref().unwrap_or("sunbird"),
+            args.key_cn.as_deref().unwrap_or("Sunbird User"),
+            now(),
+         )?;
+         fs::write(path, &generated.p12)
+            .with_context(|| format!("writing {}", path.display()))?;
+         println!(
+            "wrote {} (alias: {}, {}, SHA-256: {})",
+            path.display(),
+            generated.info.alias,
+            generated.info.algorithm,
+            generated.info.sha256_fingerprint
+         );
+         return Ok(());
+      }
+      #[cfg(not(feature = "keystore"))]
+      {
+         let _ = path;
+         bail!("this build was compiled without the keystore feature");
+      }
+   }
    if args.check {
       return check_host(&args.apks[0]);
    }
    let out = args.out.as_deref().context(USAGE)?;
+   let credentials = args.credentials()?;
    if args.swap {
       let loader = Library::new(LOADER, read(args.loader.as_deref().context(USAGE)?)?)?;
       let apk = read(&args.apks[0])?;
-      save(out, &patcher::swap_loader(&apk, &loader)?)?;
+      save(out, &patcher::swap_loader_with(&apk, &loader, &credentials)?)?;
       println!("wrote {}", out.display());
       return Ok(());
    }
@@ -236,12 +374,13 @@ fn main() -> misstep::Result<()> {
          .iter()
          .map(|path| read(path))
          .collect::<misstep::Result<Vec<Vec<u8>>>>()?;
-      let apk = patcher::merge(
+      let apk = patcher::merge_with(
          &mut apks,
          &prepared,
          &package,
          args.label.as_deref(),
          icon.as_ref(),
+         &credentials,
          &mut log,
       )?;
       save(out, &apk)?;
@@ -254,7 +393,7 @@ fn main() -> misstep::Result<()> {
       .iter()
       .map(|path| Ok((file_name(path)?, read(path)?)))
       .collect::<misstep::Result<Vec<(String, Vec<u8>)>>>()?;
-   let signed = patcher::splits(&mut apks, &prepared, &mut log)?;
+   let signed = patcher::splits_with(&mut apks, &prepared, &credentials, &mut log)?;
    fs::create_dir_all(out)?;
    for (name, apk) in signed {
       save(&out.join(name), &apk)?;
