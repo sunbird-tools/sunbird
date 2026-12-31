@@ -283,7 +283,7 @@ fn resolve(pack: &Path, value: &str) -> Option<Vec<u8>> {
    shared::read_capped(&shared::inside(pack, value)?)
 }
 
-fn percent_decode(input: &str) -> Vec<u8> {
+pub fn percent_decode(input: &str) -> Vec<u8> {
    let bytes = input.as_bytes();
    let mut out = Vec::with_capacity(bytes.len());
    let mut i = 0;
