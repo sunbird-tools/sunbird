@@ -2060,6 +2060,12 @@ impl App {
       }
    }
 
+   /// Whether the plugin has a page open.
+   #[must_use]
+   pub fn has_page(&self) -> bool {
+      RECORDER.page().is_some()
+   }
+
    /// Lets `time` pass, for a plugin that sleeps, and waits for what it
    /// then does. A sleeping plugin does not count as running.
    ///
@@ -2414,6 +2420,17 @@ impl App {
          .trace()
          .iter()
          .filter(|call| call.starts_with("query ") && call.contains("FROM messages"))
+         .count()
+   }
+
+   /// How often the plugin asked for an export folder to be shown.
+   #[must_use]
+   pub fn folders_shown(&self) -> usize {
+      self
+         .session
+         .trace()
+         .iter()
+         .filter(|call| *call == "show_folder")
          .count()
    }
 
@@ -2906,6 +2923,21 @@ impl Page<'_> {
          .filter_map(|node| {
             match &node.kind {
                PageKind::Text { text, .. } => Some(text.as_str()),
+               _ => None,
+            }
+         })
+         .collect()
+   }
+
+   /// Its blocks of Discord markup, top to bottom.
+   #[must_use]
+   pub fn markups(&self) -> Vec<&str> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Markup(text) => Some(text.as_str()),
                _ => None,
             }
          })
