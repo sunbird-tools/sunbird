@@ -3,6 +3,8 @@
 //! x86 hooks the `Div::child` calls adding the name through islands, arm64
 //! the name closure and the DM row at their entries.
 
+pub mod owner;
+
 use iced_x86::{
    Decoder,
    DecoderOptions,

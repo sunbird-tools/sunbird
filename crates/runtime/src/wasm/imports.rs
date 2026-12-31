@@ -2689,6 +2689,7 @@ pub enum Mounted {
    Lens(u64),
    Edited(u64),
    Page(u64),
+   MemberOwners(u64),
    FolderIcon(u64),
 }
 
@@ -2725,6 +2726,11 @@ impl Drop for Mounted {
          Self::Lens(id) => actions::remove_lens(id),
          Self::Edited(id) => actions::remove_edited(id),
          Self::Page(id) => pages::close(id),
+         Self::MemberOwners(id) => {
+            if let Some(platform) = crate::platform() {
+               platform.remove_member_owners(id);
+            }
+         },
          Self::FolderIcon(id) => {
             if let Some(platform) = crate::platform() {
                platform.unmount(id);
@@ -3774,6 +3780,21 @@ impl ui::Host for Guest {
       self
          .table
          .push(Mounted::VoiceJoin(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn set_member_owners(
+      &mut self,
+      owners: Vec<(u64, u64)>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let id = next_id();
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .set_member_owners(id, owners)
+         .map_err(refusal)?;
+      self
+         .table
+         .push(Mounted::MemberOwners(id))
          .map_err(|_| ui::UiError::Failed)
    }
 

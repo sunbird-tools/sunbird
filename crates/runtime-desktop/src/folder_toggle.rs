@@ -203,24 +203,33 @@ unsafe fn home_press(
 /// its live `Rail` and `Context<Rail>`, before Discord's render reads them.
 pub fn apply(rail: *mut u8, cx: *mut c_void) {
    let home = HOME.swap(false, Ordering::AcqRel);
-   if ACTS.load(Ordering::Acquire) == 0 || rail.is_null() || cx.is_null() {
+   let folders = ACTS.load(Ordering::Acquire) != 0;
+   if rail.is_null() || cx.is_null() || (!folders && !cfg!(all(windows, x86_desktop))) {
       SEEN.set(None);
       return;
    }
    let Some(toggle) = TOGGLE.get() else {
       return;
    };
+   // The rail knows the selection even in a read-only channel with no composer.
+   // SAFETY: the list render supplies its live Rail on the UI thread.
+   let selected = unsafe { selected(rail, toggle.selected) };
+   #[cfg(all(windows, x86_desktop))]
+   crate::members::owner::select(selected);
+   if !folders {
+      SEEN.set(None);
+      return;
+   }
    // SAFETY: the render hands its live `Rail` on the UI thread, which the
    // reads below bound by the counts they check.
-   let (tiles, selected, open) = unsafe {
+   let (tiles, open) = unsafe {
       let tiles = folder_tiles(rail, toggle);
-      let selected = selected(rail, toggle.selected);
       let open = tiles
          .iter()
          .filter(|tile| is_open(rail, toggle, tile.id))
          .map(|tile| tile.id)
          .collect::<Vec<_>>();
-      (tiles, selected, open)
+      (tiles, open)
    };
    let mut wanted = open
       .iter()

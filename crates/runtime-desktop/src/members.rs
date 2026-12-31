@@ -53,6 +53,9 @@ use crate::{
    gpui,
 };
 
+#[cfg(all(windows, x86_desktop))]
+pub mod owner;
+
 /// `Div::child` by value, as the name row adds the name: `(sret, div, &name)`.
 type NameChildFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
 
@@ -388,6 +391,8 @@ static ENV_USER_ID: AtomicUsize = AtomicUsize::new(0);
 /// Locates the member row and hooks the calls adding its name, from
 /// `DllMain`.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   #[cfg(all(windows, x86_desktop))]
+   owner::install(image, ix);
    let member = crate::located::get("rows::member_row", || rows::member_row(ix));
    // Node rows draw through the header hooks' node primitives, not GPUI's.
    #[cfg(arm64_desktop)]
