@@ -2019,6 +2019,14 @@ declare namespace Phoenix {
       /// one entry per `children` row; anything else leaves them as registered.
       relabel?(ctx: MenuContext): (string | { label: string; icon?: Icon; danger?: boolean })[];
     }): Remover;
+    /// The mutual-server methods require the gateway permission.
+    setMutualServerCardLayout?(options: { mutualServers?: boolean }): boolean;
+    /// Previously drawn user/guild pairs in the Mutual Servers tab, expiring after 30 seconds.
+    mutualServerCardTargets?(): { userId: string; guildId: string }[];
+    /// Replace the current details for these targets. Color is an optional 24-bit RGB role dot.
+    setMutualServerCards?(cards: {
+      userId: string; guildId: string; joined: string; role: string; color?: number;
+    }[]): boolean;
     /// A section at the end of a profile's main tab.
     addProfileSection(options: {
       title: string;

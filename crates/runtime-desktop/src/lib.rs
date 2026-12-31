@@ -93,6 +93,7 @@ pub mod mana_theme;
 mod managed;
 mod markup;
 mod members;
+mod mutual_cards;
 mod message;
 #[cfg(x86_desktop)] mod message_fade;
 #[cfg(x86_desktop)] mod message_toolbar;
