@@ -33,6 +33,7 @@ pub use phoenix_runtime::update::android::Build;
 use phoenix_runtime::{
    developer_mode,
    fetch,
+   i18n,
    update::android::{
       self,
       DENSITIES,
@@ -247,8 +248,11 @@ pub fn check() {
             thread::sleep(std::time::Duration::from_millis(500));
          }
          crate::patches::banners::show_banner(
-            "Discord update available".to_owned(),
-            Some(format!("{name}, checked for Sunbird. Tap to update")),
+            i18n::t("Discord update available").to_owned(),
+            Some(i18n::args(
+               "{}, checked for Sunbird. Tap to update",
+               &[&name],
+            )),
             Some("res://ic_mana_puzzle_piece_retry".to_owned()),
             Some(crate::ACCENT),
             // Stays until tapped, since it shows once per build.
@@ -268,15 +272,18 @@ fn newer() -> Result<Option<Build>, String> {
 
 fn can_replace() -> Result<(), String> {
    if cfg!(target_arch = "x86_64") {
-      return Err("No Sunbird loader is available for x86_64.".to_owned());
+      return Err(i18n::t("No Sunbird loader is available for x86_64.").to_owned());
    }
    match crate::loader::signer() {
       crate::loader::Signer::Sunbird => Ok(()),
       crate::loader::Signer::Other => {
-         Err("Signed with another key, so this update cannot replace Discord.".to_owned())
+         Err(i18n::t("Signed with another key, so this update cannot replace Discord.").to_owned())
       },
       crate::loader::Signer::Unknown => {
-         Err("Could not verify the APK's signer, so this update cannot replace Discord.".to_owned())
+         Err(i18n::t(
+            "Could not verify the APK's signer, so this update cannot replace Discord.",
+         )
+         .to_owned())
       },
    }
 }
@@ -372,7 +379,7 @@ pub fn start(selected: Option<u32>) {
       };
       *state = State::Running(build.clone(), Progress {
          steps:   vec![Step {
-            label: "Get ready".to_owned(),
+            label: i18n::t("Get ready").to_owned(),
             size:  None,
          }],
          at:      0,
@@ -416,14 +423,14 @@ pub fn start(selected: Option<u32>) {
 /// What a split holds, for the step list.
 fn label(name: &str) -> String {
    match name.strip_prefix("config.") {
-      None => "Discord".to_owned(),
+      None => i18n::t("Discord").to_owned(),
       Some(config) if config == ABI.0.trim_start_matches("config.") => {
-         "Native libraries".to_owned()
+         i18n::t("Native libraries").to_owned()
       },
       Some(config) if DENSITIES.iter().any(|(density, _)| *density == config) => {
-         "Images for your screen".to_owned()
+         i18n::t("Images for your screen").to_owned()
       },
-      Some(language) => format!("Language pack ({language})"),
+      Some(language) => i18n::args("Language pack ({})", &[language]),
    }
 }
 
@@ -437,9 +444,9 @@ fn update(build: &Build) -> Result<(), String> {
             let name = split.name.as_str();
             Step {
                label: if name == "base" {
-                  "Download Discord".to_owned()
+                  i18n::t("Download Discord").to_owned()
                } else {
-                  format!("Download {}", label(name).to_lowercase())
+                  i18n::args("Download {}", &[&label(name).to_lowercase()])
                },
                size:  Some(split.size),
             }
@@ -452,7 +459,7 @@ fn update(build: &Build) -> Result<(), String> {
             ]
             .map(|label| {
                Step {
-                  label: label.to_owned(),
+                  label: i18n::t(label).to_owned(),
                   size:  None,
                }
             }),

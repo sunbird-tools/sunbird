@@ -12,6 +12,7 @@ use std::{
    },
 };
 
+use phoenix_runtime::i18n;
 use phoenix_themes::{
    Param,
    Picked,
@@ -253,15 +254,20 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<String, String> {
    if phoenix_themes::archive::is_zip(name, bytes) {
       return phoenix_themes::archive::install(&themes_dir(), name, bytes);
    }
-   let theme = import::prepare(name, bytes).map_err(|err| format!("Not imported: {err}"))?;
+   let theme = import::prepare(name, bytes).map_err(|err| i18n::args("Not imported: {}", &[&err.to_string()]))?;
    let replaced = import::save(&themes_dir(), &theme).map_err(|err| err.to_string())?;
    if !replaced {
-      return Ok(format!("Imported {}", theme.file));
+      return Ok(i18n::args("Imported {}", &[&theme.file]));
    }
    if active_file().as_deref() == Some(theme.file.as_str()) {
-      reload().map_err(|err| format!("Updated {}, but not shown: {err}", theme.file))?;
+      reload().map_err(|err| {
+         i18n::args(
+            "Updated {}, but not shown: {}",
+            &[&theme.file, &err],
+         )
+      })?;
    }
-   Ok(format!("Updated {}", theme.file))
+   Ok(i18n::args("Updated {}", &[&theme.file]))
 }
 
 /// Imports the theme `url` serves, over HTTPS only (every redirect too) and
@@ -282,7 +288,10 @@ pub fn download(url: &str) -> Result<String, String> {
    })
       .map_err(|err| format!("Downloading the theme: {err}"))?;
    if !(200..300).contains(&response.status) {
-      return Err(format!("Downloading the theme: HTTP {}", response.status));
+      return Err(i18n::args(
+         "Downloading the theme: HTTP {}",
+         &[&response.status.to_string()],
+      ));
    }
    import(url, &response.body)
 }
@@ -295,7 +304,7 @@ pub fn delete(file: &str) -> Result<String, String> {
    }
    import::delete(&themes_dir(), file).map_err(|err| err.to_string())?;
    drop(held);
-   Ok(format!("Deleted {file}"))
+   Ok(i18n::args("Deleted {}", &[file]))
 }
 
 /// A theme file in the themes folder.

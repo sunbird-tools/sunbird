@@ -12,6 +12,7 @@ use std::{
    },
 };
 
+use phoenix_runtime::i18n;
 use phoenix_ui_mobile::{
    Op,
    Prop,
@@ -462,7 +463,7 @@ fn banner_dismiss(id: u32) -> Draft {
          (prop!("justify"), Value::Str("center".to_owned())),
          (prop!("activeBackground"), Value::I64(0x1AFF_FFFF)),
          (Prop::ROLE, Value::Str("button".to_owned())),
-         (Prop::ACCESSIBILITY_LABEL, Value::Str("Dismiss".to_owned())),
+         (Prop::ACCESSIBILITY_LABEL, Value::Str(i18n::t("Dismiss").to_owned())),
          (
             Prop::ACCESSIBILITY_ID,
             Value::Str("phoenix.in-app-notification.dismiss".to_owned()),

@@ -9,6 +9,7 @@ use std::{
 use phoenix_runtime::{
    UiRefusal,
    arguments::Attachment,
+   i18n,
    wasm::files::MOBILE_LIMIT,
 };
 use phoenix_wire::Value;
@@ -96,7 +97,7 @@ pub fn confirm(
       monospace: false,
       highlight: false,
    };
-   let items = menu::options([(action, false), ("Cancel", false)].into_iter());
+   let items = menu::options([(action, false), (i18n::t("Cancel"), false)].into_iter());
    let (answer, close) = menu::open(Some(title.to_owned()), Some(body), items)
       .ok_or(UiRefusal::NotFoundInThisBuild)?;
    match host::wait(&answer, PICK_TIMEOUT, Some(active)) {
@@ -113,8 +114,11 @@ pub fn confirm(
 }
 
 pub fn pick_for(plugin: &str, active: &dyn Fn() -> bool) -> Result<Option<Attachment>, UiRefusal> {
-   let message = format!("{plugin} can read the entire file you choose, including its name.");
-   if !confirm("Choose a file?", message, "Choose file", active)? {
+   let message = i18n::args(
+      "{} can read the entire file you choose, including its name.",
+      &[plugin],
+   );
+   if !confirm(i18n::t("Choose a file?"), message, i18n::t("Choose file"), active)? {
       return Ok(None);
    }
    let picked = read_document(Some(active));

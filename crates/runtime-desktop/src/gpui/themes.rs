@@ -32,6 +32,7 @@ use phoenix_runtime::{
    SelectEntry,
    Space,
    TextStyle,
+   i18n,
 };
 use phoenix_themes::{
    Param,
@@ -87,6 +88,11 @@ enum Notice {
 
 static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 
+/// Only the built-in theme has a translated name. Its key in `themes.json` stays the same.
+fn theme_name(file: &str) -> &str {
+   if file == CUSTOM_COLOR { i18n::t(CUSTOM_COLOR) } else { file }
+}
+
 /// Shows `result` on the tab, and a failure as a toast too in case the page
 /// is gone, then redraws the page.
 fn report(result: Result<String, String>) {
@@ -109,13 +115,15 @@ fn report(result: Result<String, String>) {
 /// own colors. Applying writes `themes.json`, so it runs off the UI thread.
 pub(super) fn toggle(file: String, on: bool) {
    std::thread::spawn(move || {
+      let name = theme_name(&file);
       let result = if on {
-         looks::apply_file(Owner::Settings, &file).map(|()| format!("Theme {file} on"))
+         looks::apply_file(Owner::Settings, &file)
+            .map(|()| i18n::args("Theme {} on", &[name]))
       } else if looks::active_file().as_deref() == Some(file.as_str()) {
          looks::clear_theme();
-         Ok(format!("Theme {file} off"))
+         Ok(i18n::args("Theme {} off", &[name]))
       } else {
-         Ok(format!("Theme {file} is off"))
+         Ok(i18n::args("Theme {} is off", &[name]))
       };
       report(result);
    });
@@ -170,10 +178,13 @@ fn delete(file: String) {
          .map_err(|err| err.to_string())
          .and_then(|()| {
             forgot.map_err(|err| {
-               format!("Deleted {file}, but its settings stay in themes.json for now: {err}")
+               i18n::args(
+                  "Deleted {}, but its settings stay in themes.json for now: {}",
+                  &[&file, &err],
+               )
             })
          })
-         .map(|()| format!("Deleted {file}"));
+         .map(|()| i18n::args("Deleted {}", &[&file]));
       report(result);
    });
 }
@@ -184,10 +195,11 @@ fn save(name: &str, bytes: &[u8], url: Option<&str>) -> Result<String, String> {
    if archive::is_zip(name, bytes) {
       return archive::install(&looks::themes_dir(), name, bytes);
    }
-   let theme = import::prepare(name, bytes).map_err(|err| format!("Not imported: {err}"))?;
+   let theme = import::prepare(name, bytes)
+      .map_err(|err| i18n::args("Not imported: {}", &[&err.to_string()]))?;
    let replaced =
       theme_links::save(&looks::themes_dir(), &theme, url).map_err(|err| err.to_string())?;
-   let verb = if replaced { "Updated" } else { "Imported" };
+   let verb = if replaced { i18n::t("Updated") } else { i18n::t("Imported") };
    Ok(format!("{verb} {}", theme.file))
 }
 
@@ -196,7 +208,7 @@ fn save(name: &str, bytes: &[u8], url: Option<&str>) -> Result<String, String> {
 fn import_local(name: &str, bytes: &[u8], base_dir: Option<&std::path::Path>) -> Result<String, String> {
    if phoenix_themes::icon_packs::is_manifest(bytes) {
       let hint = name.trim_end_matches(".json");
-      icon_packs::install_from_dir(hint, bytes, base_dir).map(|pack| format!("Imported {pack}"))
+      icon_packs::install_from_dir(hint, bytes, base_dir).map(|pack| i18n::args("Imported {}", &[&pack]))
    } else {
       save(name, bytes, None)
    }
@@ -204,7 +216,10 @@ fn import_local(name: &str, bytes: &[u8], base_dir: Option<&std::path::Path>) ->
 
 pub(super) fn import_file() {
    std::thread::spawn(|| {
-      let Some(path) = phoenix_ui_desktop::pick_path(&phoenix_ui_desktop::Pick::THEME) else {
+      let mut pick = phoenix_ui_desktop::Pick::THEME;
+      pick.title = i18n::t(pick.title);
+      pick.label = i18n::t(pick.label);
+      let Some(path) = phoenix_ui_desktop::pick_path(&pick) else {
          return;
       };
       let name = path
@@ -224,10 +239,10 @@ pub(super) fn import_file() {
       });
       let result = match read {
          Ok(_) if bytes.len() > limit => {
-            Err(format!("{name} is larger than {limit} bytes"))
+            Err(i18n::args("{} is larger than {} bytes", &[&name, &limit.to_string()]))
          },
          Ok(_) => import_local(&name, &bytes, path.parent()),
-         Err(err) => Err(format!("Reading {name}: {err}")),
+         Err(err) => Err(i18n::args("Reading {}: {}", &[&name, &err.to_string()])),
       };
       report(result);
    });
@@ -237,7 +252,7 @@ pub(super) fn import_file() {
 /// (or local-network HTTP) and without Discord's session.
 pub(super) fn import_url() {
    crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Theme or icon pack link (https://...)".to_owned(),
+      title:     i18n::t("Theme or icon pack link (https://...)").to_owned(),
       submit:    "Import",
       on_submit: Arc::new(|url| report(download(&url))),
    });
@@ -246,7 +261,7 @@ pub(super) fn import_url() {
 fn download(url: &str) -> Result<String, String> {
    let body = theme_links::download(url)?;
    if phoenix_themes::icon_packs::is_manifest(&body) {
-      icon_packs::install_from_url(url, &body).map(|pack| format!("Imported {pack}"))
+      icon_packs::install_from_url(url, &body).map(|pack| i18n::args("Imported {}", &[&pack]))
    } else {
       save(url, &body, Some(url))
    }
@@ -306,9 +321,9 @@ fn confirm(
 pub(super) fn confirm_delete(file: &str) {
    let deleted = file.to_owned();
    confirm(
-      format!("Delete {file}?"),
-      "The file is removed from the themes folder. Import it again to get it back.",
-      "Delete",
+      i18n::args("Delete {}?", &[file]),
+      i18n::t("The file is removed from the themes folder. Import it again to get it back."),
+      i18n::t("Delete"),
       move || delete(deleted.clone()),
    );
 }
@@ -373,21 +388,32 @@ pub(super) fn next_tree() -> u64 {
 pub(super) fn open_settings(file: String) {
    std::thread::spawn(move || {
       if !crate::modal::hooked() {
-         return report(Err(
-            "Theme settings need Discord's dialogs, which this build doesn't have".to_owned(),
-         ));
+         return report(Err(i18n::t(
+            "Theme settings need Discord's dialogs, which this build doesn't have",
+         )
+         .to_owned()));
       }
-      let spec = match mana_theme::read_theme_file(&looks::themes_dir(), &file) {
+      let mut spec = match mana_theme::read_theme_file(&looks::themes_dir(), &file) {
          Ok(spec) if !spec.meta.params.is_empty() => spec,
-         Ok(_) => return report(Err(format!("{file} has no settings"))),
-         Err(err) => return report(Err(format!("Reading {file}: {err}"))),
+         Ok(_) => {
+            return report(Err(i18n::args("{} has no settings", &[theme_name(&file)])));
+         },
+         Err(err) => {
+            return report(Err(i18n::args(
+               "Reading {}: {}",
+               &[theme_name(&file), &err],
+            )));
+         },
       };
+      if file == CUSTOM_COLOR && let Some(color) = spec.meta.params.first_mut() {
+         i18n::t("Background color").clone_into(&mut color.label);
+      }
       let tree = next_tree();
       let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
       // Delete holds the lock until the file is gone: a file still here
       // means delete comes later and closes this dialog.
       if file != CUSTOM_COLOR && !looks::themes_dir().join(&file).is_file() {
-         return report(Err(format!("{file} was deleted")));
+         return report(Err(i18n::args("{} was deleted", &[&file])));
       }
       // A pick not saved yet, or being saved, is newer than `themes.json`.
       let unsaved = UNSAVED
@@ -401,7 +427,7 @@ pub(super) fn open_settings(file: String) {
          picked: unsaved.unwrap_or_else(|| mana_theme::theme_settings(&file)),
          color_revision: 0,
          title: if spec.meta.name.is_empty() {
-            file.clone()
+            theme_name(&file).to_owned()
          } else {
             spec.meta.name
          },
@@ -572,7 +598,10 @@ fn save_unsaved() {
       .clone();
    for (file, picked) in unsaved {
       if let Err(err) = mana_theme::set_theme_settings(&file, picked.clone()) {
-         report(Err(format!("Saving {file}'s settings: {err}")));
+         report(Err(i18n::args(
+            "Saving {}'s settings: {}",
+            &[theme_name(&file), &err],
+         )));
          continue;
       }
       let mut unsaved = UNSAVED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -693,12 +722,14 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
             on_event,
          },
          crate::modal::ModalSection::Dialog {
-            subtitle: Some("Changes show right away and stay with this theme.".to_owned()),
+            subtitle: Some(
+               i18n::t("Changes show right away and stay with this theme.").to_owned(),
+            ),
             size:     DialogSize::Small,
          },
          crate::modal::ModalSection::Footer(vec![
             crate::modal::ModalButton {
-               label:    "Reset".to_owned(),
+               label:    i18n::t("Reset").to_owned(),
                icon:     None,
                size:     None,
                danger:   false,
@@ -706,7 +737,7 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
                on_press: Arc::new(move || change(tree, None)),
             },
             crate::modal::ModalButton {
-               label:    "Done".to_owned(),
+               label:    i18n::t("Done").to_owned(),
                icon:     None,
                size:     None,
                danger:   false,
@@ -862,7 +893,7 @@ fn field(key: u32, text: String, placeholder: String) -> PageNode {
    } else {
       let value = if text.is_empty() { placeholder } else { text };
       node(key, PageKind::Text {
-         text:  format!("{value} (this Discord build can't edit it here)"),
+         text:  i18n::args("{} (this Discord build can't edit it here)", &[&value]),
          style: TextStyle::Muted,
          color: None,
       })
@@ -891,8 +922,10 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
    let active = looks::active_file();
    let custom = ThemeFile {
       file:        CUSTOM_COLOR.to_owned(),
-      name:        CUSTOM_COLOR.to_owned(),
-      description: Some("Use the gear to pick a color for light and dark mode.".to_owned()),
+      name:        i18n::t(CUSTOM_COLOR).to_owned(),
+      description: Some(
+         i18n::t("Use the gear to pick a color for light and dark mode.").to_owned(),
+      ),
       author:      None,
       settings:    true,
    };
@@ -900,7 +933,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       .chain(gpui_theme::list(&looks::themes_dir()))
       .map(|theme| card(b, theme, active.as_deref(), supported))
       .collect();
-   let root = b.push_div(root, grid(b, "Themes", cards, "", None));
+   let root = b.push_div(root, grid(b, i18n::t("Themes"), cards, "", None));
    let showing = icon_packs::showing();
    let packs = icon_packs::packs()
       .into_iter()
@@ -910,9 +943,9 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       root,
       grid(
          b,
-         "Icon packs",
+         i18n::t("Icon packs"),
          packs,
-         "Import an icon pack from a link or a file, or put one in the icon-packs folder.",
+         i18n::t("Import an icon pack from a link or a file, or put one in the icon-packs folder."),
          None,
       ),
    )
@@ -924,7 +957,9 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
    let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
    let mut row = b.h_row(10.0, true);
    if let Some(about) = b.text_line(
-      "One theme shows at a time. Turning it off brings back Discord's colors.",
+      i18n::t(
+         "One theme shows at a time. Turning it off brings back Discord's colors.",
+      ),
       b.theme.muted,
       13.0,
    ) {
@@ -936,19 +971,19 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       (
          "sunbird-theme-import-url",
          "LinkPlus",
-         "Install from URL",
+         i18n::t("Install from URL"),
          Action::ImportThemeUrl,
       ),
       (
          "sunbird-theme-import-file",
          "FileUp",
-         "Install from File or ZIP",
+         i18n::t("Install from File or ZIP"),
          Action::ImportThemeFile,
       ),
       (
          "sunbird-theme-folder",
          "Folder",
-         "Open Themes Folder",
+         i18n::t("Open Themes Folder"),
          Action::OpenThemesFolder,
       ),
    ] {
@@ -963,8 +998,8 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       bar,
       b.switch_row(
          "sunbird-theme-updates",
-         "Auto-update themes",
-         Some("Check HTTPS links when Discord starts. Locally edited themes stay unchanged."),
+         i18n::t("Auto-update themes"),
+         Some(i18n::t("Check HTTPS links when Discord starts. Locally edited themes stay unchanged.")),
          crate::config::load().update_themes,
          Action::SetThemeUpdates,
       ),
@@ -982,7 +1017,10 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
       });
    let unsupported = (!supported).then(|| {
       (
-         "This Discord build can't be themed, so themes can be managed but not shown.".to_owned(),
+         i18n::t(
+            "This Discord build can't be themed, so themes can be managed but not shown.",
+         )
+         .to_owned(),
          b.theme.danger,
       )
    });
@@ -1001,7 +1039,7 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
    let mut desc = theme.description.unwrap_or_default();
    for part in theme
       .author
-      .map(|author| format!("by {author}"))
+      .map(|author| i18n::args("by {}", &[&author]))
       .into_iter()
       .chain((!builtin).then(|| theme.file.clone()))
    {
@@ -1017,7 +1055,7 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
          &format!("sunbird-theme-settings-{}", theme.file),
          GEAR_SVG,
          "\u{2699}",
-         "Settings",
+         i18n::t("Settings"),
          Action::ThemeSettings(theme.file.clone()),
       )
    {
@@ -1028,14 +1066,14 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
          (
             "edit",
             PENCIL_SVG,
-            "Edit",
+            i18n::t("Edit"),
             b.theme.muted,
             Action::EditTheme(theme.file.clone()),
          ),
          (
             "delete",
             TRASH_SVG,
-            "Delete",
+            i18n::t("Delete"),
             b.theme.danger,
             Action::DeleteTheme(theme.file.clone()),
          ),
@@ -1065,9 +1103,9 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
 /// delete button and switch on the right.
 fn pack_card(b: &Builder, pack: &phoenix_themes::icon_packs::Pack, active: Option<&str>) -> RawDiv {
    let mut desc = pack.description.clone();
-   let count = format!("{} icons", pack.icons);
+   let count = i18n::args("{} icons", &[&pack.icons.to_string()]);
    for part in (!pack.author.is_empty())
-      .then(|| format!("by {}", pack.author))
+      .then(|| i18n::args("by {}", &[&pack.author]))
       .into_iter()
       .chain([count])
    {
@@ -1092,7 +1130,7 @@ fn pack_card(b: &Builder, pack: &phoenix_themes::icon_packs::Pack, active: Optio
       &format!("sunbird-icon-pack-settings-{}", pack.folder),
       GEAR_SVG,
       "\u{2699}",
-      "Settings",
+      i18n::t("Settings"),
       Action::OpenIconPack(pack.folder.clone()),
    ) {
       b.push_any(&mut controls, &mut gear);
@@ -1100,8 +1138,8 @@ fn pack_card(b: &Builder, pack: &phoenix_themes::icon_packs::Pack, active: Optio
    if let Some(mut trash) = b.tinted_icon_button(
       &format!("sunbird-icon-pack-delete-{}", pack.folder),
       TRASH_SVG,
-      "Uninstall",
-      "Uninstall",
+      i18n::t("Uninstall"),
+      i18n::t("Uninstall"),
       b.theme.danger,
       Action::DeleteIconPack(pack.folder.clone()),
    ) {
@@ -1127,11 +1165,11 @@ pub(super) fn toggle_icon_pack(folder: String, on: bool) {
    std::thread::spawn(move || {
       let result = icon_packs::set_enabled(&folder, on).map(|changed| {
          if on {
-            format!("Icon pack {folder} on")
+            i18n::args("Icon pack {} on", &[&folder])
          } else if changed {
-            format!("Icon pack {folder} off")
+            i18n::args("Icon pack {} off", &[&folder])
          } else {
-            format!("Icon pack {folder} is off")
+            i18n::args("Icon pack {} is off", &[&folder])
          }
       });
       report(result);
@@ -1150,14 +1188,14 @@ pub(super) fn open_icon_pack(folder: &str) {
    let Some(pack) = icon_packs::packs().into_iter().find(|pack| pack.folder == folder) else {
       return;
    };
-   let mut lines = vec![format!("{} icons", pack.icons)];
+   let mut lines = vec![i18n::args("{} icons", &[&pack.icons.to_string()])];
    if !pack.author.is_empty() {
-      lines.push(format!("Author: {}", pack.author));
+      lines.push(i18n::args("Author: {}", &[&pack.author]));
    }
    if !pack.version.is_empty() {
-      lines.push(format!("Version: {}", pack.version));
+      lines.push(i18n::args("Version: {}", &[&pack.version]));
    }
-   lines.push(format!("Folder: icon-packs/{}", pack.folder));
+   lines.push(i18n::args("Folder: icon-packs/{}", &[&pack.folder]));
    let text = if pack.description.is_empty() {
       lines.join("\n")
    } else {
@@ -1168,7 +1206,7 @@ pub(super) fn open_icon_pack(folder: &str) {
    let uninstall_id = Arc::clone(&page_id);
    let deleted = pack.folder.clone();
    let id = crate::modal::open_page(PageModalSpec {
-      title:    format!("{} icon pack", pack.name),
+      title:    i18n::args("{} icon pack", &[&pack.name]),
       sections: vec![
          ModalSection::Text {
             title: None,
@@ -1176,7 +1214,7 @@ pub(super) fn open_icon_pack(folder: &str) {
          },
          ModalSection::Footer(vec![
             ModalButton {
-               label:    "Uninstall".to_owned(),
+               label:    i18n::t("Uninstall").to_owned(),
                icon:     None,
                size:     None,
                danger:   true,
@@ -1189,7 +1227,7 @@ pub(super) fn open_icon_pack(folder: &str) {
                }),
             },
             ModalButton {
-               label:    "Close".to_owned(),
+               label:    i18n::t("Close").to_owned(),
                icon:     None,
                size:     None,
                danger:   false,
@@ -1211,9 +1249,9 @@ pub(super) fn open_icon_pack(folder: &str) {
 pub(super) fn confirm_delete_icon_pack(folder: &str) {
    let deleted = folder.to_owned();
    confirm(
-      format!("Delete icon pack {folder}?"),
-      "The pack is removed from the icon-packs folder. Import it again to get it back.",
-      "Delete",
+      i18n::args("Delete icon pack {}?", &[folder]),
+      i18n::t("The pack is removed from the icon-packs folder. Import it again to get it back."),
+      i18n::t("Delete"),
       move || delete_icon_pack(deleted.clone()),
    );
 }
@@ -1221,7 +1259,7 @@ pub(super) fn confirm_delete_icon_pack(folder: &str) {
 /// Deletes pack `folder`, off the UI thread.
 pub(super) fn delete_icon_pack(folder: String) {
    std::thread::spawn(move || {
-      let result = icon_packs::remove(&folder).map(|()| format!("Uninstalled {folder}"));
+      let result = icon_packs::remove(&folder).map(|()| i18n::args("Uninstalled {}", &[&folder]));
       report(result);
       crate::modal::force_redraw();
    });

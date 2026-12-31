@@ -1,6 +1,7 @@
 //! The Themes page, listing themes like plugins, each theme's own page, and
 //! what theming can and cannot do on this build.
 
+use phoenix_runtime::i18n;
 use phoenix_themes::{
    Param,
    ParamKind,
@@ -76,12 +77,12 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
       search_section(Search::Themes),
    ];
    sections.extend(health_notices(&themes::health()));
-   sections.push(section("Themes", Vec::new()));
+   sections.push(section(i18n::t("Themes"), Vec::new()));
    for (index, theme) in listed.iter().enumerate() {
       let subtitle = theme
          .description
          .clone()
-         .or_else(|| theme.author.as_ref().map(|author| format!("By {author}")));
+         .or_else(|| theme.author.as_ref().map(|author| i18n::args("By {}", &[author])));
       let row = switch_row(
          Some(ICON_THEMES),
          &theme.name,
@@ -102,7 +103,7 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
    }
    let showing = crate::icons::showing();
    let packs = crate::icons::packs();
-   sections.push(section("Icon packs", Vec::new()));
+   sections.push(section(i18n::t("Icon packs"), Vec::new()));
    for (index, pack) in packs.iter().enumerate() {
       let subtitle = pack.description.clone();
       let row = switch_row(
@@ -125,9 +126,9 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
    }
    sections.push(empty_results(
       if listed.is_empty() && packs.is_empty() {
-         "No themes or icon packs yet"
+         i18n::t("No themes or icon packs yet")
       } else {
-         "No themes or icon packs found"
+         i18n::t("No themes or icon packs found")
       },
       ICON_THEMES,
    ));
@@ -144,7 +145,7 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
 /// Theme `index`'s page: its switch, `@param` settings, delete and info.
 pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
    let Some(theme) = looks::list().into_iter().nth(index) else {
-      return ("Theme".to_owned(), Vec::new());
+      return (i18n::t("Theme").to_owned(), Vec::new());
    };
    let health = themes::health();
    let active = looks::active_file().as_deref() == Some(theme.file.as_str());
@@ -155,7 +156,7 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
    };
    let mut switch = vec![switch_row(
       Some(ICON_THEMES),
-      "Enabled",
+      i18n::t("Enabled"),
       None,
       active,
       Press::ToggleTheme(index),
@@ -167,11 +168,15 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
       && active
    {
       let value = if dark == light {
-         format!("{dark} of {slots}")
+         i18n::args("{} of {}", &[&dark.to_string(), &slots.to_string()])
       } else {
-         format!("{dark} dark, {light} light of {slots}")
+         i18n::args("{} dark, {} light of {}", &[
+            &dark.to_string(),
+            &light.to_string(),
+            &slots.to_string(),
+         ])
       };
-      switch.push(value_row("Colors set", &value));
+      switch.push(value_row(i18n::t("Colors set"), &value));
    }
    sections.push(section("", switch));
    let radius = looks::radius(&theme.file);
@@ -188,22 +193,22 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
       &looks::picked(&theme.file),
    ));
    sections.push(section("", vec![danger(button_row(
-      "Delete",
+      i18n::t("Delete"),
       ICON_DELETE,
       Some(Press::DeleteTheme(index)),
       false,
    ))]));
-   let mut info = vec![value_row("Name", &theme.name)];
+   let mut info = vec![value_row(i18n::t("Name"), &theme.name)];
    if let Some(author) = &theme.author {
-      info.push(value_row("Author", author));
+      info.push(value_row(i18n::t("Author"), author));
    }
-   info.push(value_row("File", &theme.file));
-   sections.push(section("Info", info));
+   info.push(value_row(i18n::t("File"), &theme.file));
+   sections.push(section(i18n::t("Info"), info));
    (theme.name, sections)
 }
 
 fn radius_text(percent: u16) -> String {
-   format!("Corner radius: {percent}%")
+   i18n::args("Corner radius: {}%", &[&percent.to_string()])
 }
 
 pub fn update_radius(
@@ -250,38 +255,38 @@ pub fn update_radius(
 /// Pack `index`'s page: its switch, what it holds, and uninstalling it.
 pub fn icon_pack_page(index: usize) -> (String, Vec<Tree>) {
    let Some(pack) = crate::icons::packs().get(index).cloned() else {
-      return ("Icon pack".to_owned(), Vec::new());
+      return (i18n::t("Icon pack").to_owned(), Vec::new());
    };
    let showing = crate::icons::showing().as_deref() == Some(pack.folder.as_str());
    let switch = switch_row(
       pack.preview.as_deref(),
-      "Enabled",
+      i18n::t("Enabled"),
       None,
       showing,
       Press::SelectIconPack(Some(index)),
       None,
    );
    let mut info = vec![
-      value_row("Name", &pack.name),
-      value_row("Icons", &pack.icons.to_string()),
-      value_row("Folder", &pack.folder),
+      value_row(i18n::t("Name"), &pack.name),
+      value_row(i18n::t("Icons"), &pack.icons.to_string()),
+      value_row(i18n::t("Folder"), &pack.folder),
    ];
    if !pack.author.is_empty() {
-      info.push(value_row("Author", &pack.author));
+      info.push(value_row(i18n::t("Author"), &pack.author));
    }
    if !pack.version.is_empty() {
-      info.push(value_row("Version", &pack.version));
+      info.push(value_row(i18n::t("Version"), &pack.version));
    }
    if !pack.description.is_empty() {
-      info.push(value_row("Description", &pack.description));
+      info.push(value_row(i18n::t("Description"), &pack.description));
    }
    (
       pack.name,
       vec![
          section("", vec![switch]),
-         section("Info", info),
+         section(i18n::t("Info"), info),
          section("", vec![danger(button_row(
-            "Uninstall",
+            i18n::t("Uninstall"),
             ICON_DELETE,
             Some(Press::DeleteIconPack(index)),
             false,
@@ -299,8 +304,11 @@ fn health_notices(health: &Health) -> Vec<Tree> {
             .next()
             .map_or_default(|first| first.to_uppercase().chain(chars).collect::<String>());
          vec![notice_section(
-            "Theming is off",
-            &format!("{why}. Discord keeps its own colors, and everything else works as before."),
+            i18n::t("Theming is off"),
+            &i18n::args(
+               "{}. Discord keeps its own colors, and everything else works as before.",
+               &[&why],
+            ),
             true,
          )]
       },
@@ -309,10 +317,12 @@ fn health_notices(health: &Health) -> Vec<Tree> {
          ..
       } => {
          vec![notice_section(
-            "Restart to finish",
-            "Discord did not redraw for this change, likely because its own theme is set instead \
-             of following the system. New screens show it now, and all of Discord after a \
-             restart, which leaving Sunbird's settings offers.",
+            i18n::t("Restart to finish"),
+            i18n::t(
+               "Discord did not redraw for this change, likely because its own theme is set \
+                instead of following the system. New screens show it now, and all of Discord \
+                after a restart, which leaving Sunbird's settings offers.",
+            ),
             false,
          )]
       },
@@ -331,13 +341,16 @@ fn theme_notices(health: &Health) -> Vec<Tree> {
    let mut sections = Vec::new();
    if let Some(base) = base {
       let (written, kind) = match base {
-         Base::Light => (light, "light theme"),
-         Base::Dark | Base::Midnight | Base::Darker => (dark, "dark themes"),
+         Base::Light => (light, i18n::t("light theme")),
+         Base::Dark | Base::Midnight | Base::Darker => (dark, i18n::t("dark themes")),
       };
       if written == 0 {
          sections.push(notice_section(
-            "Discord's own colors",
-            &format!("This theme has no colors for Discord's {kind}, so Discord shows its own."),
+            i18n::t("Discord's own colors"),
+            &i18n::args(
+               "This theme has no colors for Discord's {}, so Discord shows its own.",
+               &[kind],
+            ),
             false,
          ));
       }
@@ -408,7 +421,7 @@ fn param_sections(theme: usize, params: &[Param], picked: &Picked) -> Vec<Tree> 
       }
    }
    if !switches.is_empty() {
-      rest.insert(0, section("Settings", switches));
+      rest.insert(0, section(i18n::t("Settings"), switches));
    }
    rest
 }

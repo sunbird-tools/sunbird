@@ -36,6 +36,7 @@ use crate::{
    ChoiceSpec,
    Notice,
    atomic_file,
+   i18n,
    permissions::{
       Permission,
       Permissions,
@@ -248,7 +249,7 @@ fn discord_builds_with(
 /// switches on the next start.
 pub fn select_channel(channel: Channel) -> Result<(), String> {
    if !loader_updates().in_app() {
-      return Err("this install cannot switch update channels in-app".to_owned());
+      return Err(i18n::t("this install cannot switch update channels in-app").to_owned());
    }
    let state = crate::state().ok_or("the runtime has not started")?;
    let path = state.home.join(CONF);
@@ -323,7 +324,7 @@ impl LoaderUpdates {
          return None;
       };
       Some(path.as_ref().map_or_else(
-         || "Development build: loader updates are off".to_owned(),
+         || i18n::t("Development build: loader updates are off").to_owned(),
          |path| {
             let path = path.to_string_lossy();
             // The Windows launcher passes the path `canonicalize` gives.
@@ -331,7 +332,7 @@ impl LoaderUpdates {
                .strip_prefix(r"\\?\")
                .filter(|path| !path.starts_with("UNC"))
                .unwrap_or(&path);
-            format!("Development build ({path}): loader updates are off")
+            i18n::args("Development build ({}): loader updates are off", &[path])
          },
       ))
    }
@@ -1093,7 +1094,7 @@ fn check_and_notify_with(apply_plugins: bool) {
 /// Checks the site on demand for a user click, updating status and showing a
 /// toast on completion.
 pub fn check_now() {
-   let Some(slot) = begin("Checking for updates...") else {
+   let Some(slot) = begin(i18n::t("Checking for updates...")) else {
       log::info!("update check: already running");
       crate::toast("Update check already in progress...");
       return;
@@ -1108,14 +1109,14 @@ pub fn check_now() {
             let (line, toast) = loader_updates().development_note().map_or_else(
                || {
                   (
-                     format!("Sunbird {VERSION} is up to date."),
-                     "Sunbird is up to date",
+                     i18n::args("Sunbird {} is up to date.", &[VERSION]),
+                     i18n::t("Sunbird is up to date"),
                   )
                },
                |note| {
                   (
-                     format!("{note}. Plugins are up to date."),
-                     "Plugins are up to date",
+                     i18n::args("{}. Plugins are up to date.", &[&note]),
+                     i18n::t("Plugins are up to date"),
                   )
                },
             );
@@ -1136,7 +1137,7 @@ pub fn check_now() {
 /// Updates changed plugins over-the-air first (hot-reloading them live), then
 /// runs the in-app APK self-updater if a newer loader is available.
 pub fn apply() {
-   let Some(slot) = begin("Checking for updates...") else {
+   let Some(slot) = begin(i18n::t("Checking for updates...")) else {
       log::info!("update apply: already running");
       crate::toast("Update already in progress...");
       return;
@@ -1151,7 +1152,7 @@ pub fn apply() {
       let Some(update) = update else {
          log::info!("update apply: up to date ({VERSION})");
          drop(slot);
-         crate::toast("Sunbird is up to date");
+         crate::toast(i18n::t("Sunbird is up to date"));
          return;
       };
       apply_update(slot, &update);

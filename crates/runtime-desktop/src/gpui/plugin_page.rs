@@ -151,7 +151,7 @@ fn page(name: &str, tree: u64) -> Option<PageModalSpec> {
       });
    }
    sections.push(ModalSection::Text {
-      title: Some("About".to_owned()),
+      title: Some(phoenix_runtime::i18n::t("About").to_owned()),
       text:  about(&plugin),
    });
    sections.push(ModalSection::Footer(page_actions(&plugin)));
@@ -174,8 +174,8 @@ fn page(name: &str, tree: u64) -> Option<PageModalSpec> {
       }
    } else {
       sections.push(ModalSection::Text {
-         title: Some("Settings".to_owned()),
-         text:  "Turn the plugin on to change them.".to_owned(),
+         title: Some(phoenix_runtime::i18n::t("Settings").to_owned()),
+         text:  phoenix_runtime::i18n::t("Turn the plugin on to change them.").to_owned(),
       });
    }
    Some(PageModalSpec {
@@ -189,31 +189,42 @@ fn page(name: &str, tree: u64) -> Option<PageModalSpec> {
 fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    let mut about = Vec::new();
    match (&plugin.header.version, &plugin.header.author) {
-      (Some(version), Some(author)) => about.push(format!("v{version} by {author}")),
+      (Some(version), Some(author)) => {
+         about.push(phoenix_runtime::i18n::args("v{} by {}", &[version, author]));
+      },
       (Some(version), None) => about.push(format!("v{version}")),
-      (None, Some(author)) => about.push(format!("By {author}")),
+      (None, Some(author)) => about.push(phoenix_runtime::i18n::args("By {}", &[author])),
       (None, None) => {},
    }
    if plugin.permissions.is_empty() {
-      about.push("No permissions".to_owned());
+      about.push(phoenix_runtime::i18n::t("No permissions").to_owned());
    } else {
       let labels = plugin
          .permissions
          .iter()
-         .map(|permission| permission.label());
-      about.push(format!("Reaches {}", labels.collect::<Vec<_>>().join(", ")));
+         .map(|permission| phoenix_runtime::i18n::t(permission.label()))
+         .collect::<Vec<_>>()
+         .join(", ");
+      about.push(phoenix_runtime::i18n::args("Reaches {}", &[&labels]));
    }
    match DesktopCompat::of(&plugin.name, &plugin.header.platform) {
       DesktopCompat::Full => {},
-      DesktopCompat::Partial => about.push("Partial desktop support".to_owned()),
-      DesktopCompat::Unsupported => about.push("Unsupported on this platform".to_owned()),
+      DesktopCompat::Partial => {
+         about.push(phoenix_runtime::i18n::t("Partial desktop support").to_owned());
+      },
+      DesktopCompat::Unsupported => {
+         about.push(phoenix_runtime::i18n::t("Unsupported on this platform").to_owned());
+      },
    }
    let broken = crate::holds::missing(&plugin.name);
    if plugin.state.is_on() && !broken.is_empty() {
-      about.push(format!("Not working on this Discord build: {}", broken.join(", ")));
+      about.push(phoenix_runtime::i18n::args(
+         "Not working on this Discord build: {}",
+         &[&broken.join(", ")],
+      ));
    }
    if let Some(err) = plugin.state.error() {
-      about.push(format!("Error: {err}"));
+      about.push(phoenix_runtime::i18n::args("Error: {}", &[err]));
    }
    about.join("\n")
 }
@@ -223,7 +234,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    // A wasm plugin has no JS source to edit.
    if !phoenix_runtime::runs_wasm(&plugin.name) {
       let owned = plugin.name.clone();
-      actions.push(page_button("Edit Code", false, move || {
+      actions.push(page_button(phoenix_runtime::i18n::t("Edit Code"), false, move || {
          // Edit Code does not touch the GPUI window or app context.
          run(
             Action::EditPluginCode(owned.clone()),
@@ -237,13 +248,13 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    }
    if plugin.state.is_on() {
       let owned = plugin.name.clone();
-      actions.push(page_button("Reload", false, move || {
+      actions.push(page_button(phoenix_runtime::i18n::t("Reload"), false, move || {
          phoenix_runtime::reload(&owned);
          refresh(&owned);
       }));
    }
    let name = plugin.name.clone();
-   actions.push(page_button("Remove", true, move || {
+   actions.push(page_button(phoenix_runtime::i18n::t("Remove"), true, move || {
       let Some((id, _)) = page_id(&name) else {
          return;
       };
@@ -251,20 +262,22 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
       // The page worker also handles the confirmation buttons.
       std::thread::spawn(move || {
          let answer = crate::modal::ask(
-            format!("Remove {name}?"),
+            phoenix_runtime::i18n::args("Remove {}?", &[&name]),
             Some(ModalSection::Text {
                title: None,
-               text:  "This uninstalls the plugin. If it replaced a bundled plugin, the bundled \
-                       version will be restored."
-                  .to_owned(),
+               text:  phoenix_runtime::i18n::t(
+                  "This uninstalls the plugin. If it replaced a bundled plugin, the bundled \
+                   version will be restored.",
+               )
+               .to_owned(),
             }),
             vec![
                ChoiceOption {
-                  label:  "Remove".to_owned(),
+                  label:  phoenix_runtime::i18n::t("Remove").to_owned(),
                   danger: true,
                },
                ChoiceOption {
-                  label:  "Cancel".to_owned(),
+                  label:  phoenix_runtime::i18n::t("Cancel").to_owned(),
                   danger: false,
                },
             ],
@@ -275,7 +288,10 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
          }
          if let Err(err) = phoenix_runtime::uninstall(&name) {
             log::warn!("sunbird settings: uninstall {name}: {err}");
-            phoenix_ui_desktop::toast(&format!("Failed to remove {name}: {err}"));
+            phoenix_ui_desktop::toast(&phoenix_runtime::i18n::args(
+               "Failed to remove {}: {}",
+               &[&name, &err.to_string()],
+            ));
             return;
          }
          crate::modal::close_page(id);
@@ -458,7 +474,7 @@ fn button_labels(setting: &phoenix_runtime::Setting) -> (&str, Option<&str>, &st
    if let Some((heading, body)) = copy.and_then(|text| text.split_once('\n')) {
       (heading, Some(body), &setting.title)
    } else {
-      (&setting.title, copy, "Run")
+      (&setting.title, copy, phoenix_runtime::i18n::t("Run"))
    }
 }
 
@@ -581,10 +597,13 @@ fn select_section(
       .collect();
    let shown = match (picked, labels.as_slice()) {
       (Picked::One(chosen), []) => chosen.to_owned(),
-      (Picked::Many(_), []) => "None".to_owned(),
+      (Picked::Many(_), []) => phoenix_runtime::i18n::t("None").to_owned(),
       (_, [one]) => (*one).to_owned(),
       (_, [first, second]) => format!("{first}, {second}"),
-      (_, [first, rest @ ..]) => format!("{first} and {} more", rest.len()),
+      (_, [first, rest @ ..]) => phoenix_runtime::i18n::args(
+         "{} and {} more",
+         &[first, &rest.len().to_string()],
+      ),
    };
    let many = matches!(picked, Picked::Many(_));
    let options = options

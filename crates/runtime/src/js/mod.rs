@@ -295,6 +295,8 @@ struct Choices<'a> {
    expand_composer: bool,
    #[cfg(any(target_os = "android", test))]
    developer_mode:  bool,
+   /// The selected UI language code, or None to follow Discord.
+   language: Option<String>,
 }
 
 impl Default for Choices<'_> {
@@ -308,6 +310,7 @@ impl Default for Choices<'_> {
          expand_composer: true,
          #[cfg(any(target_os = "android", test))]
          developer_mode:  false,
+         language: None,
       }
    }
 }
@@ -974,6 +977,7 @@ impl Engine {
             settings,
             staff: crate::staff_enabled(),
             remote_shell,
+            language: crate::language::saved().map(str::to_owned),
             expand_composer: crate::expand_composer_enabled(),
             #[cfg(any(target_os = "android", test))]
             developer_mode: crate::developer_mode(),
@@ -1384,6 +1388,7 @@ pub fn load_plugins(
    crate::STAFF.store(choices.staff, std::sync::atomic::Ordering::Release);
    crate::EXPAND_COMPOSER.store(choices.expand_composer, std::sync::atomic::Ordering::Release);
    crate::set_remote_shell_flag(choices.remote_shell);
+   crate::language::load(choices.language.as_deref());
    #[cfg(any(target_os = "android", test))]
    crate::DEVELOPER_MODE.store(choices.developer_mode, std::sync::atomic::Ordering::Release);
    if let Some(platform) = crate::platform() {
@@ -1507,6 +1512,7 @@ mod tests {
       fs::create_dir_all(&dir).unwrap();
       fs::write(dir.join("custom-folder-icons.wasm"), []).unwrap();
       let old = r#"{
+         "language": "ru",
          "enabled": ["plain-folder-icons", "other"],
          "disabled": ["custom-folder-icons", "better-folders", "off"],
          "settings": {
@@ -1522,6 +1528,7 @@ mod tests {
          BTreeSet::from(["better-folders".into(), "other".into()])
       );
       assert_eq!(saved.disabled, BTreeSet::from(["off".into()]));
+      assert_eq!(saved.language.as_deref(), Some("ru"));
       assert!(saved.staff);
       assert_eq!(saved.settings.len(), 1);
       assert_eq!(

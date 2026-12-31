@@ -60,6 +60,7 @@ use phoenix_runtime::{
    SelectEntry,
    SliderMark,
    TextStyle,
+   i18n,
    highlight::{
       self,
       JsonKind,
@@ -1838,16 +1839,16 @@ pub struct PageField {
 /// The Sunbird page's search box, which keeps its text while the page is
 /// closed.
 pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> {
-   const PLACEHOLDER: &str = "Search for a plugin...";
+   let placeholder = i18n::t("Search for a plugin...");
    let tf = FIELD_SYM.get()?;
    // SAFETY: called from the settings section's render on the GPUI main
    // thread, with its live `app` and `window`.
-   let ent = unsafe { ensure_field_entity(app, window, FieldSlot::Search, PLACEHOLDER) }?;
+   let ent = unsafe { ensure_field_entity(app, window, FieldSlot::Search, placeholder) }?;
    // SAFETY: as above, and the field's entity is not leased while the section
    // renders.
    let text = unsafe { read_field_text(app, &ent) }.unwrap_or_default();
    // SAFETY: `ent` is the live search field's entity.
-   let element = unsafe { field_element(tf, ent, None, PLACEHOLDER) };
+   let element = unsafe { field_element(tf, ent, None, placeholder) };
    Some(PageField { element, text })
 }
 
@@ -2638,14 +2639,19 @@ fn run_action(action: ModalAction, app: *mut c_void) {
       ModalAction::CopyCode => {
          if let Some(code) = read_field(app, FieldSlot::Code) {
             match phoenix_ui_desktop::copy(&code) {
-               Ok(()) => phoenix_ui_desktop::toast("Copied plugin source"),
-               Err(err) => phoenix_ui_desktop::toast(&format!("Copy failed: {err}")),
+               Ok(()) => phoenix_ui_desktop::toast(i18n::t("Copied plugin source")),
+               Err(err) => phoenix_ui_desktop::toast(&i18n::args(
+                  "Copy failed: {}",
+                  &[&err.to_string()],
+               )),
             }
          }
       },
       ModalAction::SaveCode(plugin) => {
          let Some(code) = read_field(app, FieldSlot::Code) else {
-            set_editor_status(FieldStatus::Failed("Could not read text field".to_owned()));
+            set_editor_status(FieldStatus::Failed(
+               i18n::t("Could not read text field").to_owned(),
+            ));
             return;
          };
          save_code(&plugin, &code);
@@ -2661,7 +2667,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
             FieldTarget::Prompt(prompt) => {
                let Some(raw) = read_field(app, FieldSlot::Prompt) else {
                   set_install_status(FieldStatus::Failed(
-                     "Could not read the text field".to_owned(),
+                     i18n::t("Could not read the text field").to_owned(),
                   ));
                   return;
                };
@@ -2675,13 +2681,15 @@ fn run_action(action: ModalAction, app: *mut c_void) {
             },
          }
          let Some(raw) = read_field(app, FieldSlot::Url) else {
-            set_install_status(FieldStatus::Failed("Could not read URL field".to_owned()));
+            set_install_status(FieldStatus::Failed(
+               i18n::t("Could not read URL field").to_owned(),
+            ));
             return;
          };
          let url = raw.trim().to_owned();
          if url.is_empty() {
             set_install_status(FieldStatus::Failed(
-               "Enter an https:// link to a plugin .js file".to_owned(),
+               i18n::t("Enter an https:// link to a plugin .js file").to_owned(),
             ));
             return;
          }
@@ -2694,7 +2702,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
                refresh_overlays();
             }
             if let Ok(installed) = result {
-               phoenix_ui_desktop::toast(&installed.to_string());
+               phoenix_ui_desktop::toast(&i18n::installed(&installed));
             }
          });
       },
@@ -3103,7 +3111,7 @@ fn edit_secret(page: u64, key: &str, action: SecretAction, app: *mut c_void) {
          }
          drop(guard);
          let Some(text) = read_field(app, FieldSlot::Secret) else {
-            phoenix_ui_desktop::toast("Could not read the text field");
+            phoenix_ui_desktop::toast(i18n::t("Could not read the text field"));
             return;
          };
          guard = active_modal();
@@ -3206,22 +3214,22 @@ fn save_code(plugin: &str, code: &str) {
          if closed {
             refresh_overlays();
          }
-         phoenix_ui_desktop::toast(&format!("Saved & reloaded {plugin}"));
+         phoenix_ui_desktop::toast(&i18n::args("Saved & reloaded {}", &[plugin]));
          return;
       },
       Err(err) => err,
    };
    let (message, excerpt) = match err {
       phoenix_runtime::Error::PluginSyntax { error, .. } => {
-         (format!("Not saved: {error}"), Excerpt::of(code, error.at))
+         (i18n::args("Not saved: {}", &[&error.to_string()]), Excerpt::of(code, error.at))
       },
       phoenix_runtime::Error::PluginStart { error, .. } => {
          (
-            format!("Not saved, it failed to start: {error}"),
+            i18n::args("Not saved, it failed to start: {}", &[&error.to_string()]),
             Excerpt::of(code, error.at),
          )
       },
-      other => (format!("Save failed: {other}"), None),
+      other => (i18n::args("Save failed: {}", &[&other.to_string()]), None),
    };
    set_editor_failure(FieldStatus::Failed(message), excerpt);
 }
@@ -3552,6 +3560,15 @@ fn install_transitions(ix: &LazyIndex<'_>) {
 
 /// Lazily initializes a single-line or multi-line `Entity<FieldState>` on the
 /// GPUI main thread and writes its static placeholder.
+///
+/// # Safety
+///
+/// The caller runs on the GPUI main thread with a live `app` and `window`, and
+/// holds no lease on the field: the placeholder is written into the entity's
+/// own `FieldState` rather than through `update_entity_dyn`, so nothing else
+/// may be borrowing it during that write. The field entities cached in
+/// `FIELD_ENTITIES` are never released, so each stays mapped in the `app` that
+/// created it.
 unsafe fn ensure_field_entity(
    app: *mut c_void,
    window: *mut c_void,
@@ -3564,9 +3581,15 @@ unsafe fn ensure_field_entity(
       .unwrap_or_else(PoisonError::into_inner);
    let slot = guard.slot(which);
    if let Some(ent) = *slot {
+      // The page may have been drawn in another language since the field was
+      // created, and the field keeps its text across pages.
+      // SAFETY: the caller is on the GPUI main thread with a live `app`, and
+      // `ent` is a field entity cached in `FIELD_ENTITIES` and never released.
+      unsafe { write_placeholder(app, &ent, placeholder) };
       return Some(ent);
    }
-   // SAFETY: as this function's.
+   // SAFETY: the caller is on the GPUI main thread with a live `app` and
+   // `window`, so the entity can be created and mapped in `app`.
    let ent = unsafe { new_field_entity(app, window, multiline, placeholder) }?;
    *slot = Some(ent);
    drop(guard);
@@ -4235,7 +4258,6 @@ const ALIGN_START: u8 = 2;
 
 /// Lines the plugin code editor shows; it scrolls past them.
 const EDITOR_ROWS: u8 = 30;
-const CODE_PLACEHOLDER: &str = "// Plugin JavaScript source...";
 /// Rows of a multiline setting's field.
 const SETTING_ROWS: u8 = 8;
 
@@ -4701,7 +4723,7 @@ fn build_page_body(
       match section {
          ModalSection::Settings => {
             settings_start = Some(sec_idx + 1);
-            body = gpui::push_div(body, gpui::text_block("Settings", "")?);
+            body = gpui::push_div(body, gpui::text_block(i18n::t("Settings"), "")?);
          },
          ModalSection::SettingAction {
             label,
@@ -5020,7 +5042,7 @@ fn secret_control(
       push_modal_button(
          row,
          &format!("sunbird-secret-{key}-{label}"),
-         label,
+         i18n::t(label),
          variant,
          BtnSize::Small,
          ModalAction::Secret(page, key.to_owned(), action),
@@ -5033,15 +5055,13 @@ fn secret_control(
       } else {
          row = gpui::push_div(
             row,
-            plain_text_div("Input unavailable", Some(col_error()), 13.0)?,
+            plain_text_div(i18n::t("Input unavailable"), Some(col_error()), 13.0)?,
          );
       }
       row = button(row, "Cancel", BtnVariant::Secondary, SecretAction::Cancel);
    } else {
-      row = gpui::push_div(
-         row,
-         plain_text_div(if set { "Set" } else { "Not set" }, Some(col_muted()), 14.0)?,
-      );
+      let status = i18n::t(if set { "Set" } else { "Not set" });
+      row = gpui::push_div(row, plain_text_div(status, Some(col_muted()), 14.0)?);
       row = button(row, "Edit", BtnVariant::Secondary, SecretAction::Edit);
    }
    if set {
@@ -5081,7 +5101,7 @@ fn masked_input(app: *mut c_void, window: *mut c_void, pending: &AtomicBool) -> 
       s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_code, Some(0.55)));
    });
    let hint = if count == 0 {
-      plain_text_div("Enter a new value", Some(col_muted()), 14.0)?
+      plain_text_div(i18n::t("Enter a new value"), Some(col_muted()), 14.0)?
    } else {
       plain_text_div(&"\u{2022}".repeat(count), None, 14.0)?
    };
@@ -5127,7 +5147,7 @@ impl Keybind<'_> {
       });
       let (shown, color) = if self.recording {
          (
-            "Recording...".to_owned(),
+            i18n::t("Recording...").to_owned(),
             Some(crate::mana_theme::color_to_argb(pal.danger)),
          )
       } else {
@@ -5141,16 +5161,16 @@ impl Keybind<'_> {
          buttons = push_modal_button(
             buttons,
             &format!("sunbird-keybind-{}-reset", self.id),
-            "Reset",
+            i18n::t("Reset"),
             BtnVariant::Secondary,
             BtnSize::Small,
             ModalAction::PageButton(Arc::clone(on_reset)),
          );
       }
       let (label, variant) = if self.recording {
-         ("Stop Recording", BtnVariant::Critical)
+         (i18n::t("Stop Recording"), BtnVariant::Critical)
       } else {
-         ("Edit Keybind", BtnVariant::Secondary)
+         (i18n::t("Edit Keybind"), BtnVariant::Secondary)
       };
       buttons = push_modal_button(
          buttons,
@@ -6874,7 +6894,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          if dialog {
             footer.extend(footer_button(
                "sunbird-modal-close",
-               "Cancel",
+               i18n::t("Cancel"),
                BtnVariant::Secondary,
                ModalAction::Close,
             ));
@@ -6897,7 +6917,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          if close {
             footer.extend(footer_button(
                "sunbird-modal-close",
-               "Close",
+               i18n::t("Close"),
                BtnVariant::Secondary,
                ModalAction::Close,
             ));
@@ -6987,7 +7007,14 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                }
             } else if let Some(tf) = FIELD_SYM.get()
                && let Some(ent) =
-                  unsafe { ensure_field_entity(app, window, FieldSlot::Code, CODE_PLACEHOLDER) }
+                  unsafe {
+                     ensure_field_entity(
+                        app,
+                        window,
+                        FieldSlot::Code,
+                        i18n::t("// Plugin JavaScript source..."),
+                     )
+                  }
             {
                if let Some(init) = &ed.pending_init {
                   // SAFETY: the render's live `app` and `window`, and `ent` is
@@ -6997,7 +7024,14 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                // Unset, Mana shows a few lines; fix it at a page of code.
                // SAFETY: `ent` is the live editor field's entity.
                let mut ta_any =
-                  unsafe { field_element(tf, ent, Some(EDITOR_ROWS), CODE_PLACEHOLDER) };
+                  unsafe {
+                     field_element(
+                        tf,
+                        ent,
+                        Some(EDITOR_ROWS),
+                        i18n::t("// Plugin JavaScript source..."),
+                     )
+                  };
                if let Some(mut wrap) = gpui::v_stack(4.0) {
                   gpui::style_div(&mut wrap, |s| {
                      s.length(s.at.size[0], W_FULL);
@@ -7009,7 +7043,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                   }
                }
             } else if let Some(msg) = plain_text_div(
-               "Native TextArea could not be resolved on this Discord build.",
+               i18n::t("Native TextArea could not be resolved on this Discord build."),
                Some(col_error()),
                13.5,
             ) {
@@ -7017,20 +7051,20 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             }
          }
          let preview = if ed.preview.is_some() {
-            "Edit"
+            i18n::t("Edit")
          } else {
-            "Preview"
+            i18n::t("Preview")
          };
          let footer = [
             footer_button(
                "sunbird-edit-cancel",
-               "Cancel",
+               i18n::t("Cancel"),
                BtnVariant::Secondary,
                ModalAction::Close,
             ),
             footer_button(
                "sunbird-edit-copy",
-               "Copy Source",
+               i18n::t("Copy Source"),
                BtnVariant::Secondary,
                ModalAction::CopyCode,
             ),
@@ -7042,13 +7076,13 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             ),
             footer_button(
                "sunbird-edit-save",
-               "Save & Reload",
+               i18n::t("Save & Reload"),
                BtnVariant::Primary,
                ModalAction::SaveCode(ed.plugin.clone()),
             ),
          ];
          (
-            format!("Edit Plugin · {}", ed.plugin),
+            i18n::args("Edit Plugin · {}", &[&ed.plugin]),
             None,
             3,
             body,
@@ -7090,7 +7124,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                   }
                }
             } else if let Some(msg) = plain_text_div(
-               "Native TextInput could not be resolved on this Discord build.",
+               i18n::t("Native TextInput could not be resolved on this Discord build."),
                Some(col_error()),
                13.5,
             ) {
@@ -7104,14 +7138,14 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          }
          let mut footer = Vec::from_iter(footer_button(
             "sunbird-url-cancel",
-            "Cancel",
+            i18n::t("Cancel"),
             BtnVariant::Secondary,
             ModalAction::Close,
          ));
          if !matches!(inst.status, FieldStatus::Working(_)) {
             let submit = match &inst.target {
-               FieldTarget::Install => "Install Plugin",
-               FieldTarget::Prompt(prompt) => prompt.submit,
+               FieldTarget::Install => i18n::t("Install Plugin"),
+               FieldTarget::Prompt(prompt) => i18n::t(prompt.submit),
             };
             footer.extend(footer_button(
                "sunbird-url-install",
@@ -7124,9 +7158,10 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             FieldTarget::Prompt(prompt) => (prompt.title.clone(), None),
             FieldTarget::Install => {
                (
-                  "Install Plugin from URL".to_owned(),
+                  i18n::t("Install Plugin from URL").to_owned(),
                   Some(
-                     "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin.".to_owned(),
+                     i18n::t("Paste an https:// URL pointing to a Sunbird .js or .wasm plugin.")
+                        .to_owned(),
                   ),
                )
             },

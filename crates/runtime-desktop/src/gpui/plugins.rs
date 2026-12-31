@@ -3,12 +3,16 @@
 
 use std::sync::Arc;
 
-use phoenix_runtime::PluginInfo;
+use phoenix_runtime::{
+   PluginInfo,
+   i18n,
+};
 
 use super::{
    Action,
    Builder,
    DesktopCompat,
+   FilterMenu,
    PluginFilter,
    RawDiv,
    UiState,
@@ -49,14 +53,14 @@ pub(super) fn render_tab(
       PluginFilter::Disabled,
    ];
    let dropdown = super::page::Dropdown {
-      label:   ui.filter.label(),
-      open:    ui.filter_open,
+      label:   i18n::t(ui.filter.label()),
+      open:    ui.open_filter == Some(FilterMenu::Plugins),
       toggle:  Action::ToggleFilterMenu,
       options: FILTERS
          .into_iter()
          .map(|filter| {
             (
-               filter.label(),
+               i18n::t(filter.label()),
                filter == ui.filter,
                Action::SetFilter(filter),
             )
@@ -75,11 +79,11 @@ pub(super) fn render_tab(
    let names = listed.iter().map(|plugin| plugin.name.clone()).collect();
    let cards = listed.into_iter().map(|plugin| card(b, plugin)).collect();
    let empty = if plugins.is_empty() {
-      "Open Plugin Catalog to install plugins."
+      i18n::t("Open Plugin Catalog to install plugins.")
    } else {
-      "No plugins match the current filters."
+      i18n::t("No plugins match the current filters.")
    };
-   b.push_div(root, grid(b, "Plugins", cards, empty, Some(bulk_links(b, &names))))
+   b.push_div(root, grid(b, i18n::t("Plugins"), cards, empty, Some(bulk_links(b, &names))))
 }
 
 /// Enable All and Disable All as small green and red chips beside the plugin
@@ -88,8 +92,8 @@ pub(super) fn render_tab(
 fn bulk_links(b: &Builder, names: &Arc<[String]>) -> RawDiv {
    let mut links = b.h_row(8.0, false);
    for (label, on, color) in [
-      ("Enable All", true, b.theme.positive),
-      ("Disable All", false, b.theme.danger),
+      (i18n::t("Enable All"), true, b.theme.positive),
+      (i18n::t("Disable All"), false, b.theme.danger),
    ] {
       if let Some(mut chip) = b.text_line_weighted(label, color, 13.0, Some(600.0)) {
          b.style_div(&mut chip, |s| {
@@ -120,14 +124,14 @@ pub(super) fn export_list() {
       .and_then(|json| phoenix_ui_desktop::copy(&json).map_err(|err| err.to_string()));
    match copied {
       Ok(()) => {
-         phoenix_ui_desktop::toast(&format!(
+         phoenix_ui_desktop::toast(&i18n::args(
             "Copied your plugin list, paste it into {} to share it",
-            phoenix_runtime::plugin_list::FILE_NAME
+            &[phoenix_runtime::plugin_list::FILE_NAME],
          ));
       },
       Err(err) => {
          log::warn!("sunbird settings: export plugin list: {err}");
-         phoenix_ui_desktop::toast(&format!("Export failed: {err}"));
+         phoenix_ui_desktop::toast(&i18n::args("Export failed: {}", &[&err]));
       },
    }
 }
@@ -152,7 +156,7 @@ pub(super) fn import_list() {
       Ok(None) => {},
       Err(err) => {
          log::warn!("sunbird settings: import plugin list: {err}");
-         phoenix_ui_desktop::toast(&format!("Import failed: {err}"));
+         phoenix_ui_desktop::toast(&i18n::args("Import failed: {}", &[&err]));
       },
    }
 }
@@ -160,11 +164,11 @@ pub(super) fn import_list() {
 /// Icon buttons beside the filter: install, the folder and plugin lists.
 fn toolbar_actions(b: &Builder) -> RawDiv {
    let tools = [
-      ("LinkPlus", "Install from URL", Action::OpenInstallUrl),
-      ("FileUp", "Install from File", Action::InstallFromFile),
-      ("Folder", "Open Plugins Folder", Action::OpenPluginsFolder),
-      ("Download", "Import Plugin List", Action::ImportPlugins),
-      ("Upload", "Export Plugin List", Action::ExportPlugins),
+      ("LinkPlus", i18n::t("Install from URL"), Action::OpenInstallUrl),
+      ("FileUp", i18n::t("Install from File"), Action::InstallFromFile),
+      ("Folder", i18n::t("Open Plugins Folder"), Action::OpenPluginsFolder),
+      ("Download", i18n::t("Import Plugin List"), Action::ImportPlugins),
+      ("Upload", i18n::t("Export Plugin List"), Action::ExportPlugins),
    ];
    let mut actions = b.h_row(2.0, false);
    for (icon, label, action) in tools {
@@ -188,12 +192,15 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
       if !desc.is_empty() {
          desc.push_str(" · ");
       }
-      desc.push_str("Error: ");
-      desc.push_str(err);
+      desc.push_str(&i18n::args("Error: {}", &[err]));
    }
    let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
    let badge = if broken {
-      b.chip("Broken on this Discord build", BROKEN, 0.14)
+      b.chip(
+         i18n::t("Broken on this Discord build"),
+         BROKEN,
+         0.14,
+      )
    } else {
       b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform))
    };
@@ -201,9 +208,9 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
 
    let mut controls = b.h_row(8.0, false);
    let (svg, fallback, label) = if plugin.settings.is_empty() {
-      (INFO_SVG, "i", "Info")
+      (INFO_SVG, "i", i18n::t("Info"))
    } else {
-      (GEAR_SVG, "\u{2699}", "Settings")
+      (GEAR_SVG, "\u{2699}", i18n::t("Settings"))
    };
    if let Some(mut icon) = b.icon_button(
       &format!("sunbird-plugin-open-{}", plugin.name),
@@ -278,7 +285,7 @@ pub(super) fn grid(
    body = b.push_div(body, head);
    if cards.is_empty() {
       let mut message = b.card(8.0, 16.0, 8.0, 0.18);
-      message = b.push_div(message, b.text_block("Nothing here", empty));
+      message = b.push_div(message, b.text_block(i18n::t("Nothing here"), empty));
       return b.push_div(body, message);
    }
    let mut rows = b.v_stack(12.0);

@@ -300,7 +300,10 @@ pub fn save_switch_or_report() {
 fn report(saved: Result<(), String>) {
    if let Err(err) = saved {
       log::warn!("launcher.conf: {err}");
-      phoenix_ui_desktop::toast(&format!("Could not save Sunbird's settings: {err}"));
+      phoenix_ui_desktop::toast(&phoenix_runtime::i18n::args(
+         "Could not save Sunbird's settings: {}",
+         &[&err],
+      ));
    }
 }
 

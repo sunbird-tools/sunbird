@@ -21,10 +21,11 @@ pub enum Method {
    WebSocketClose,
    WebSocketDropEarly,
    WebSocketOpen,
+   RnStringsSetLocale,
 }
 
 impl Method {
-   pub const ALL: [Self; 16] = [
+   pub const ALL: [Self; 17] = [
       Self::NetworkingRequest,
       Self::LinkingOpenUrl,
       Self::SystemOverlayToast,
@@ -41,6 +42,7 @@ impl Method {
       Self::WebSocketClose,
       Self::WebSocketDropEarly,
       Self::WebSocketOpen,
+      Self::RnStringsSetLocale,
    ];
 
    #[must_use]
@@ -62,6 +64,7 @@ impl Method {
          Self::WebSocketClose => "WebSocket.close",
          Self::WebSocketDropEarly => "WebSocket.dropEarly",
          Self::WebSocketOpen => "WebSocket.open",
+         Self::RnStringsSetLocale => "RnStrings.setLocale",
       }
    }
 
@@ -139,10 +142,11 @@ pub enum Field {
    StatusBarLight,
    FrameScript,
    FrameScriptOrigins,
+   Locale,
 }
 
 impl Field {
-   pub const ALL: [Self; 30] = [
+   pub const ALL: [Self; 31] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -173,6 +177,7 @@ impl Field {
       Self::StatusBarLight,
       Self::FrameScript,
       Self::FrameScriptOrigins,
+      Self::Locale,
    ];
 
    #[must_use]
@@ -208,6 +213,7 @@ impl Field {
          Self::StatusBarLight => "statusBarLight",
          Self::FrameScript => "frameScript",
          Self::FrameScriptOrigins => "frameScriptOrigins",
+         Self::Locale => "locale",
       }
    }
 }
@@ -243,4 +249,36 @@ pub fn all() -> Vec<&'static str> {
    names.extend(Field::ALL.map(Field::name));
    names.extend(Module::ALL.map(Module::name));
    names
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      Event,
+      Field,
+      Method,
+      Module,
+   };
+
+   #[test]
+   fn the_host_can_index_names_by_their_enum_values() {
+      let names = super::all();
+      for method in Method::ALL {
+         let at = 2 * method as usize;
+         assert_eq!(names[at], method.module());
+         assert_eq!(names[at + 1], method.name());
+      }
+      let events = 2 * Method::ALL.len();
+      for event in Event::ALL {
+         assert_eq!(names[events + event as usize], event.name());
+      }
+      let fields = events + Event::ALL.len();
+      for field in Field::ALL {
+         assert_eq!(names[fields + field as usize], field.name());
+      }
+      let modules = fields + Field::ALL.len();
+      for module in Module::ALL {
+         assert_eq!(names[modules + module as usize], module.name());
+      }
+   }
 }

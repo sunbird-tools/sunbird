@@ -7,6 +7,7 @@ use std::collections::{
 
 use phoenix_runtime::{
    PluginInfo,
+   i18n,
    plugin_list::PluginFilter,
 };
 use phoenix_ui_mobile::{
@@ -61,6 +62,13 @@ const PAGE_HEADER: u32 = 0x562;
 const PAGE_BACK: u32 = 0x565;
 const PAGE_TITLE: u32 = 0x56A;
 
+/// Props that carry chrome text rather than a field's content.
+const LABEL_PROPS: [Prop; 4] = [
+   Prop::TEXT,
+   Prop::PLACEHOLDER,
+   Prop::ACCESSIBILITY_LABEL,
+   Prop::ACCESSIBILITY_ID,
+];
 /// Filter in place so the focused native input and its selection survive edits.
 /// Each catalog source has its own empty row, which terminates its group.
 /// `kept` gains the plugins `show` keeps, and those already in it show too.
@@ -425,7 +433,8 @@ impl Settings {
             | Press::ToggleRemoteShell
             | Press::ToggleChannel
             | Press::ToggleTheme(_)
-            | Press::SelectIconPack(_)),
+            | Press::SelectIconPack(_)
+            | Press::SetLanguage(_)),
          ) => self.rerender_all(Some(press)),
          Job::Radius(file, slider, percent) => self.radius_ops(&file, slider, percent),
          Job::Press(Press::Back) => self.close_top(),
@@ -463,10 +472,10 @@ impl Settings {
 
    fn render(&self, kind: PageKind) -> (String, Vec<Tree>) {
       match kind {
-         PageKind::Main => ("General".to_owned(), main_sections(&self.plugins)),
+         PageKind::Main => (i18n::t("General").to_owned(), main_sections(&self.plugins)),
          PageKind::Plugins => {
             (
-               "Plugins".to_owned(),
+               i18n::t("Plugins").to_owned(),
                plugins_sections(&self.plugins, self.filter(Search::Plugins)),
             )
          },
@@ -478,11 +487,11 @@ impl Settings {
             };
             (page.title().to_owned(), page.sections(status.as_ref()))
          },
-         PageKind::Updater => ("Updater".to_owned(), updater_sections()),
-         PageKind::Console => ("Console".to_owned(), console_sections()),
+         PageKind::Updater => (i18n::t("Updater").to_owned(), updater_sections()),
+         PageKind::Console => (i18n::t("Console").to_owned(), console_sections()),
          PageKind::Install => {
             (
-               "Plugin Catalog".to_owned(),
+               i18n::t("Plugin Catalog").to_owned(),
                install_sections(
                   self.install_status.as_ref(),
                   &self.plugins,
@@ -497,18 +506,21 @@ impl Settings {
                .plugins
                .get(index)
                .map_or("plugin", |plugin| plugin.name.as_str());
-            ("Edit code".to_owned(), code_sections(index, name, source))
+            (
+               i18n::t("Edit code").to_owned(),
+               code_sections(index, name, source),
+            )
          },
          PageKind::Plugin(index) => {
             self.plugins.get(index).map_or_else(
-               || ("Plugin".to_owned(), Vec::new()),
+               || (i18n::t("Plugin").to_owned(), Vec::new()),
                |plugin| (plugin.name.clone(), plugin_sections(index, plugin)),
             )
          },
          PageKind::IconPack(index) => themes::icon_pack_page(index),
          PageKind::Themes => {
             (
-               "Themes".to_owned(),
+               i18n::t("Themes").to_owned(),
                themes::sections(self.theme_status.as_ref()),
             )
          },
@@ -518,7 +530,7 @@ impl Settings {
             let sections = super::updater::sections();
             #[cfg(not(target_os = "android"))]
             let sections = Vec::new();
-            ("Discord update".to_owned(), sections)
+            (i18n::t("Discord update").to_owned(), sections)
          },
       }
    }
@@ -535,12 +547,45 @@ impl Settings {
       });
       let mut ops = Vec::new();
       for (position, kind) in kinds.into_iter().enumerate() {
-         // Rebuilding these would drop what is being typed into them.
+         let (title, mut sections) = self.render(kind);
+         self.apply_drafts(kind, &mut sections);
+         if let Some(page) = self
+            .screen
+            .as_mut()
+            .and_then(|screen| screen.stack.get_mut(position))
+         {
+            let title = text(&title);
+            ops.push(Op::Update {
+               id:    page.root,
+               props: vec![(Prop::PANE_TITLE, title.clone())],
+            });
+            if let Some(id) = page.title {
+               ops.push(Op::Update {
+                  id,
+                  props: vec![(Prop::TEXT, title)],
+               });
+            }
+            if let Some(id) = page.back {
+               ops.push(Op::Update {
+                  id,
+                  props: vec![(Prop::ACCESSIBILITY_LABEL, text(i18n::t("Back")))],
+               });
+            }
+         }
+         // Rebuilding these would drop what is being typed into them, so only
+         // their labels change, in place.
          if matches!(kind, PageKind::Console | PageKind::Code(_)) {
+            if let Some(page) = self
+               .screen
+               .as_mut()
+               .and_then(|screen| screen.stack.get_mut(position))
+            {
+               for (old, new) in page.trees.iter_mut().zip(&sections) {
+                  Self::patch_labels(old, new, &mut ops);
+               }
+            }
             continue;
          }
-         let (_, mut sections) = self.render(kind);
-         self.apply_drafts(kind, &mut sections);
          // Same layout: update the changed nodes and spring the flipped switch,
          // so the other rows are not rebuilt (and do not flicker).
          let old = self
@@ -635,6 +680,40 @@ impl Settings {
       }
    }
 
+   /// Updates the label props that changed under a page whose inputs must stay
+   /// alive, leaving its values, drafts and focus untouched.
+   ///
+   /// The stored tree keeps the ids and becomes the base for the next change.
+   fn patch_labels(old: &mut Tree, new: &Tree, ops: &mut Vec<Op>) {
+      if old.kind != new.kind || old.kids.len() != new.kids.len() {
+         return;
+      }
+      let changed = new
+         .props
+         .iter()
+         .filter(|(key, value)| {
+            LABEL_PROPS.contains(key)
+               && !old
+                  .props
+                  .iter()
+                  .any(|(old_key, old_value)| old_key == key && old_value == value)
+         })
+         .cloned()
+         .collect::<Props>();
+      if !changed.is_empty() {
+         for (key, value) in &changed {
+            old.set(*key, Some(value.clone()));
+         }
+         ops.push(Op::Update {
+            id:    old.id,
+            props: changed,
+         });
+      }
+      for (old, new) in old.kids.iter_mut().zip(&new.kids) {
+         Self::patch_labels(old, new, ops);
+      }
+   }
+
    /// Restores unsubmitted text when a page with inputs is rebuilt.
    fn apply_drafts(&mut self, kind: PageKind, trees: &mut [Tree]) {
       fn apply(tree: &mut Tree, drafts: &HashMap<Field, String>) {
@@ -719,7 +798,7 @@ impl Settings {
          }
       }
       if let Some(back) = page.find(PAGE_BACK) {
-         back.set(Prop::ACCESSIBILITY_LABEL, Some(text("Back")));
+         back.set(Prop::ACCESSIBILITY_LABEL, Some(text(i18n::t("Back"))));
          back.press = Some(Press::Back);
       }
       if let Some(content) = page.find(PAGE_CONTENT) {
@@ -728,6 +807,8 @@ impl Settings {
 
       let mut ops = Vec::new();
       let root = self.build(&mut page, None, &mut ops);
+      let title_node = page.find(PAGE_TITLE).map(|node| node.id);
+      let back_node = page.find(PAGE_BACK).map(|node| node.id);
       let ids = page.ids();
       let slots = page.slots();
       let Some(content) = page.find(PAGE_CONTENT) else {
@@ -744,6 +825,8 @@ impl Settings {
             content,
             slots,
             trees,
+            title: title_node,
+            back: back_node,
          });
       }
       ops.extend(self.navigator_ops());
