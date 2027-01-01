@@ -58,6 +58,7 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
       .read()
       .is_ok_and(|live| live.get(id).is_some_and(|(seen, _)| *seen == at))
    {
+      crate::headers::seen(id);
       return;
    }
    // SAFETY: the caller's guarantee.

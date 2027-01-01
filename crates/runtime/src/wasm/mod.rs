@@ -241,6 +241,8 @@ pub struct Guest {
    clicked_piece: Option<bindings::sunbird::plugin::ui::ClickedPiece>,
    /// One entry per in-flight composer press. Async handlers can overlap.
    composers:     Vec<crate::ComposerTarget>,
+   /// The member row being drawn by this guest.
+   render_member: Option<bindings::sunbird::plugin::ui::MemberContext>,
 }
 
 /// A plugin's state that outlives its store across restarts.
@@ -951,6 +953,7 @@ impl Host {
          clicked:       bindings::sunbird::plugin::ui::ClickSpot::Message,
          clicked_piece: None,
          composers:     Vec::new(),
+         render_member: None,
       };
       let mut store = session::store(&self.engine, guest);
       session::arm(&mut store, INSTANTIATE_BUDGET);
@@ -1378,6 +1381,7 @@ impl Host {
    /// Tells every running plugin that exports `account-handler` that `user`
    /// came to the front.
    pub fn account_switched(&self, user: u64) {
+      decorations::members::reset_members();
       let plugins = lock(&self.plugins).values().cloned().collect::<Vec<_>>();
       for session in plugins.iter().filter_map(|plugin| plugin.session()) {
          session.run(Box::new(move |accessor, instance| {

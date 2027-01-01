@@ -88,9 +88,11 @@ pub enum MemberName {
    /// reads `stack_args` words of arguments from the stack, and after each the
    /// call adding its node to the row, `(row, &parts) -> row`.
    Builder {
-      sites:      Vec<usize>,
-      stack_args: usize,
-      adds:       Vec<usize>,
+      sites:        Vec<usize>,
+      stack_args:   usize,
+      adds:         Vec<usize>,
+      /// Per add, the optional owner label already prepared for the next child.
+      owner_labels: Vec<Option<usize>>,
    },
 }
 
@@ -212,6 +214,8 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
    let func = ix.func(builder)?;
    let sites = func.flat_call_sites();
    let mut adds = Vec::new();
+   let formatter = owner_formatter(ix);
+   let mut owner_labels = Vec::new();
    for row in func.flat_callers().iter() {
       let code = Code::new(ix, row.flat_steps());
       for built in (0..code.steps.len()).filter(|&at| callee(&code.steps[at]) == Some(builder)) {
@@ -228,6 +232,7 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
             super::entry_hookable(ix, target)?;
          }
          adds.push(code.steps[add].at);
+         owner_labels.push(formatter.and_then(|label| owner_label(ix, &code.steps, add, label)));
       }
    }
    if matches!(ix.isa, Isa::X86_64 { .. })
@@ -247,9 +252,150 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
          sites,
          stack_args,
          adds,
+         owner_labels,
       },
       window: None,
    })
+}
+
+/// The member list chooses between the server and group owner tooltips in
+/// one formatter. A missing or ambiguous match must not disable name tags.
+fn owner_formatter(ix: &Index<'_>) -> Option<usize> {
+   if !matches!(ix.isa, Isa::X86_64 { win64: true }) {
+      return None;
+   }
+   let groups = ix.text(b"Group OwnerGROUP_OWNER");
+   let mut formatters = loaders(ix, &ix.text(b"Server OwnerGUILD_OWNER"))
+      .into_iter()
+      .filter(|func| {
+         func
+            .flat_steps()
+            .iter()
+            .filter_map(loaded)
+            .any(|at| groups.contains(&at))
+      });
+   let label = formatters.next()?;
+   formatters.next().is_none().then_some(label.start)
+}
+
+/// On Win64 the row prepares an `Option<SmolStr>` before adding the name.
+/// Match the formatter's result, the hidden arm's None and the subsequent
+/// copy into the owner child, so the slot is live at this exact name add.
+/// Each must be the only one in reach.
+fn owner_label(ix: &Index<'_>, steps: &[Step], add: usize, label: usize) -> Option<usize> {
+   let (bp, _) = x86_frame(true);
+   let first = ix.isa.arg(0)?;
+   let second = ix.isa.arg(1)?;
+   let at = sole((0..add).filter(|&at| callee(&steps[at]) == Some(label)))?;
+   let slot = sole(steps[at.saturating_sub(3)..at].iter().filter_map(|s| {
+      match s.op {
+         Op::Offset { reg, base, offset } if reg == first && base == bp => Some(offset),
+         _ => None,
+      }
+   }))?;
+   let offset = usize::try_from(slot).ok()?;
+   let hidden = sole((at + 1..add).take(4).filter(|&hidden| {
+      matches!(steps[hidden].op, Op::Store { base, offset, size: 1, value: Value::Imm(255) }
+         if base == bp && offset == slot)
+   }))?;
+   let copy = sole((add + 1..steps.len()).take(CALL_REACH).filter(|&copy| {
+      let Some(part) = steps.get(copy..copy + 5) else {
+         return false;
+      };
+      load(&part[0]).is_some_and(|(word, base, tail)| {
+         base == bp && tail == slot + 16 && store(&part[2]) == Some((word, second, 16))
+      }) && matches!(part[1].op, Op::Offset { reg, base, .. } if reg == second && base == bp)
+         && copies_head(ix, &part[3], &part[4], offset)
+   }))?;
+   // The discriminant must stay intact from the hidden arm up to the copy.
+   if steps[hidden + 1..copy + 3].iter().any(|s| {
+      super::selectable::accesses(ix, s).iter().any(|a| {
+         a.write && a.base == bp && a.offset <= slot && a.offset.saturating_add_unsigned(a.size) > slot
+      })
+   }) {
+      return None;
+   }
+   Some(offset)
+}
+
+/// The only item, or none when there are more.
+fn sole<T>(mut found: impl Iterator<Item = T>) -> Option<T> {
+   let first = found.next()?;
+   found.next().is_none().then_some(first)
+}
+
+/// Whether `read` and `write` move the 16 bytes at frame + `slot` to where the
+/// second argument points.
+fn copies_head(ix: &Index<'_>, read: &Step, write: &Step, slot: usize) -> bool {
+   let (Some(src), Some(dst)) = (decode(ix, read), decode(ix, write)) else {
+      return false;
+   };
+   matches!(src.mnemonic(), Mnemonic::Movups | Mnemonic::Movaps)
+      && src.op1_kind() == OpKind::Memory
+      && src.memory_base() == Register::RBP
+      && src.memory_index() == Register::None
+      && src.memory_displacement64() == slot as u64
+      && matches!(dst.mnemonic(), Mnemonic::Movups | Mnemonic::Movaps)
+      && dst.op0_kind() == OpKind::Memory
+      && dst.memory_base() == Register::RDX
+      && dst.memory_index() == Register::None
+      && dst.memory_displacement64() == 0
+      && dst.op1_register() == src.op0_register()
+}
+
+#[test]
+fn owner_label_needs_a_live_slot_across_the_name_add() {
+   use phoenix_hook::image::Format;
+
+   use crate::index::{
+      op,
+      test_image::{BASE, image},
+   };
+
+   let call = [0xE8, 0, 0, 0, 0];
+   let output = [0x48, 0x8D, 0x4D, 32]; // formatter output at frame + 32
+   let hidden = |none| [0xC6, 0x45, 32, none];
+   let spill = |to| [0x48, 0x89, 0x45, to];
+   let copy = |source| {
+      [
+         0x48, 0x8B, 0x45, 48, 0x48, 0x8D, 0x55, 80, 0x48, 0x89, 0x42, 16, 0x0F, 0x10, 0x45,
+         source, 0x0F, 0x11, 0x02,
+      ]
+   };
+   // Calls the formatter after `before`, then adds the name after `between`.
+   let locate = |before: &[[u8; 4]], between: &[[u8; 4]], copies: &[[u8; 19]]| {
+      let formatter = BASE + before.as_flattened().len() + call.len();
+      let code = [
+         before.as_flattened(),
+         &call,
+         between.as_flattened(),
+         &call,
+         copies.as_flattened(),
+      ]
+      .concat();
+      let end = BASE + code.len();
+      let image = image(Format::Pe, code);
+      let isa = Isa::X86_64 { win64: true };
+      let ix = Index::new(&image, isa);
+      let steps = op::decode(&image, isa, BASE, end);
+      owner_label(&ix, &steps, before.len() + 1 + between.len(), formatter)
+   };
+   let arms = [hidden(255), spill(24)];
+   assert_eq!(locate(&[output], &arms, &[copy(32)]), Some(32));
+   assert_eq!(
+      locate(&[output], &[hidden(0), spill(24)], &[copy(32)]),
+      None
+   );
+   assert_eq!(
+      locate(&[output], &[hidden(255), spill(25)], &[copy(32)]),
+      None
+   );
+   assert_eq!(locate(&[output], &arms, &[copy(64)]), None);
+   // A near miss doesn't count, but a second match leaves none to trust.
+   assert_eq!(locate(&[output], &arms, &[copy(64), copy(32)]), Some(32));
+   assert_eq!(locate(&[output; 2], &arms, &[copy(32)]), None);
+   assert_eq!(locate(&[output], &[hidden(255); 2], &[copy(32)]), None);
+   assert_eq!(locate(&[output], &arms, &[copy(32); 2]), None);
 }
 
 /// The functions `row` calls with the id it formats `member-{}-{}` from, by

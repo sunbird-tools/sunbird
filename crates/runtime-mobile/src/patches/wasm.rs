@@ -194,6 +194,8 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       Decoration::AuthorName => Some(Target::Author),
       Decoration::ProfileSection => Some(Target::Profile),
       Decoration::ChannelStart
+      | Decoration::MessageAuthor
+      | Decoration::GuildMemberName
       | Decoration::ChannelEnd
       | Decoration::ServerTooltip
       | Decoration::MessageText

@@ -3,6 +3,7 @@
 //! drawing workers.
 
 use std::sync::{
+   Arc,
    Mutex,
    Weak,
    atomic::{
@@ -17,6 +18,8 @@ use wasmtime::component::Resource;
 use crate::{
    Decoration,
    Glyph,
+   GuildMember,
+   OwnerCrown,
    Piece,
    Rendered,
    WasmDecorator,
@@ -24,6 +27,7 @@ use crate::{
    wasm::{
       Guest,
       bindings::sunbird::plugin::ui,
+      decorations::members::Answers,
       imports::refusal,
       lock,
       session::{
@@ -37,12 +41,15 @@ struct Registration {
    decorator: WasmDecorator,
    session:   Weak<Session>,
    tag:       u32,
+   members:   members::Labels,
 }
+
+pub mod members;
 
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 18] = [const { AtomicUsize::new(0) }; 18];
+static COUNTS: [AtomicUsize; 20] = [const { AtomicUsize::new(0) }; 20];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -64,6 +71,8 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::ComposerCount => 15,
       Decoration::TimeoutTooltip => 16,
       Decoration::MessageReactions => 17,
+      Decoration::MessageAuthor => 18,
+      Decoration::GuildMemberName => 19,
    }
 }
 
@@ -75,10 +84,12 @@ pub fn named(name: &str) -> Option<Decoration> {
       "message-content" => Decoration::MessageContent,
       "message-content-markup" => Decoration::MessageContentMarkup,
       "message-header" => Decoration::MessageHeader,
+      "message-author" => Decoration::MessageAuthor,
       "message-mark" => Decoration::MessageMark,
       "timeout-tooltip" => Decoration::TimeoutTooltip,
       "message-text" => Decoration::MessageText,
       "member-name" => Decoration::MemberName,
+      "guild-member-name" => Decoration::GuildMemberName,
       "author-name" => Decoration::AuthorName,
       "channel-start" => Decoration::ChannelStart,
       "channel-end" => Decoration::ChannelEnd,
@@ -139,6 +150,7 @@ impl Guest {
          decorator: decorator.clone(),
          session: self.session.clone(),
          tag,
+         members: members::Labels::default(),
       });
       if let Some(platform) = crate::platform() {
          platform.decorator_added(&decorator);
@@ -152,7 +164,60 @@ impl ui::HostDecorator for Guest {
       if let Ok(decorator) = self.table.get(&decorator)
          && let Some(platform) = crate::platform()
       {
+         members::forget(&decorator.0, id);
          platform.redecorate(&decorator.0, id);
+      }
+   }
+
+   fn publish_members(&mut self, resource: Resource<Decorator>, groups: Vec<ui::MemberLabels>) {
+      let Ok(Decorator(decorator)) = self.table.get(&resource) else {
+         return;
+      };
+      let at = decorator.decoration;
+      if !matches!(at, Decoration::GuildMemberName | Decoration::MessageAuthor) {
+         return;
+      }
+      let batches = groups
+         .into_iter()
+         .map(|group| {
+            let label = group
+               .style
+               .and_then(|style| {
+                  drawing(
+                     style,
+                     decorator.id,
+                     decorator.priority,
+                     at,
+                     &self.plugin.permissions,
+                  )
+               })
+               .map(Arc::new);
+            (group.guild, group.users, members::Prepared {
+               label,
+               skip_crown: group.skip_crown,
+            })
+         })
+         .collect::<Vec<_>>();
+      let mut changed = Vec::new();
+      {
+         let mut all = lock(&REGISTRATIONS);
+         let Some(reg) = all.iter_mut().find(|reg| reg.decorator.id == decorator.id) else {
+            return;
+         };
+         for (guild, users, prepared) in batches {
+            for user in users {
+               let member = GuildMember { guild, user };
+               if reg.members.insert(member, prepared.clone()) {
+                  changed.push(member);
+               }
+            }
+         }
+         drop(all);
+      }
+      if !changed.is_empty()
+         && let Some(platform) = crate::platform()
+      {
+         platform.published_members(at, &changed);
       }
    }
 
@@ -201,16 +266,51 @@ fn settle<T>(decorators: Vec<u64>, mut ask: impl FnMut(u64) -> Result<Option<T>,
 /// What each plugin decorating at `decoration` draws for `id`, by priority.
 /// Blocks on each plugin, and on a busy one more than once.
 #[must_use]
-pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
-   // Plugins may register or drop decorators, so the lock goes before calling them.
+pub fn render(decoration: Decoration, id: u64, member: Option<ui::MemberContext>) -> Answers {
+   // Plugins may register or drop decorators, so the lock goes before calling
+   // them.
    let decorators = lock(&REGISTRATIONS)
       .iter()
       .filter(|registration| registration.decorator.decoration == decoration)
       .map(|registration| registration.decorator.id)
       .collect::<Vec<_>>();
-   let mut drawn = settle(decorators, |decorator| render_one(decorator, id));
-   drawn.sort_by_key(|rendered| rendered.priority);
-   drawn
+   gather(decorators, |decorator| {
+      render_one_with(decorator, id, true, member)
+   })
+}
+
+/// [`settle`] with which of `decorators` answered.
+fn gather(
+   decorators: Vec<u64>,
+   mut draw: impl FnMut(u64) -> Result<Option<Rendered>, Busy>,
+) -> Answers {
+   let asked = decorators.len();
+   let mut answered = Vec::new();
+   let mut labels = settle(decorators, |decorator| {
+      let rendered = draw(decorator)?;
+      answered.push(decorator);
+      Ok(rendered)
+   });
+   labels.sort_by_key(|rendered| rendered.priority);
+   Answers {
+      labels,
+      complete: answered.len() == asked,
+      answered,
+   }
+}
+
+/// [`render`] for `member`'s row in their server's member list.
+#[must_use]
+pub fn render_member(member: GuildMember, crown: OwnerCrown) -> Answers {
+   let context = ui::MemberContext {
+      guild:       member.guild,
+      owner_crown: match crown {
+         OwnerCrown::Unknown => None,
+         OwnerCrown::Absent => Some(false),
+         OwnerCrown::Drawn => Some(true),
+      },
+   };
+   render(Decoration::GuildMemberName, member.user, Some(context))
 }
 
 /// The session and plugin tag of `decorator`, while it is registered.
@@ -235,7 +335,7 @@ pub fn try_render(decoration: Decoration, id: u64) -> Option<Vec<Rendered>> {
       .collect::<Vec<_>>();
    let mut drawn = Vec::new();
    for decorator in decorators {
-      if let Some(rendered) = render_one_with(decorator, id, false).ok()? {
+      if let Some(rendered) = render_one_with(decorator, id, false, None).ok()? {
          drawn.push(rendered);
       }
    }
@@ -250,10 +350,15 @@ pub fn try_render(decoration: Decoration, id: u64) -> Option<Vec<Rendered>> {
 /// Plugins may register or drop decorators, so the lock goes before calling
 /// them.
 pub fn render_one(decorator: u64, id: u64) -> Result<Option<Rendered>, Busy> {
-   render_one_with(decorator, id, true)
+   render_one_with(decorator, id, true, None)
 }
 
-fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendered>, Busy> {
+fn render_one_with(
+   decorator: u64,
+   id: u64,
+   wait: bool,
+   member: Option<ui::MemberContext>,
+) -> Result<Option<Rendered>, Busy> {
    let Some((session, tag, priority, decoration)) = lock(&REGISTRATIONS)
       .iter()
       .find(|registration| registration.decorator.id == decorator)
@@ -272,15 +377,39 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       return Ok(None);
    };
    let call = async |accessor: &wasmtime::component::Accessor<crate::wasm::Guest>,
-                     exports: &crate::wasm::Exports| match exports.ui.as_ref() {
-      Some(handler) => handler.call_render(accessor, tag, id).await,
-      None => Ok(None),
+                     exports: &crate::wasm::Exports| {
+      let Some(handler) = exports.ui.as_ref() else {
+         return Ok(None);
+      };
+      let Some(member) = member else {
+         return handler.call_render(accessor, tag, id).await;
+      };
+      accessor.with(|mut access| access.get().render_member = Some(member));
+      let result = handler.call_render(accessor, tag, id).await;
+      accessor.with(|mut access| access.get().render_member = None);
+      result
    };
    let Some(Some(rendered)) =
       session.blocking_or_busy(wait, format_args!("render {decoration:?}"), call)?
    else {
       return Ok(None);
    };
+   Ok(drawing(
+      rendered,
+      decorator,
+      priority,
+      decoration,
+      &session.shared.permissions,
+   ))
+}
+
+fn drawing(
+   rendered: ui::Rendered,
+   decorator: u64,
+   priority: i32,
+   decoration: Decoration,
+   permissions: &Permissions,
+) -> Option<Rendered> {
    let pieces = rendered
       .pieces
       .into_iter()
@@ -288,12 +417,12 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       .map(|(piece, index)| {
          Piece {
             index,
-            text:  piece.text,
+            text: piece.text,
             color: piece.color,
             icons: piece
                .icons
                .into_iter()
-               .map(|icon| glyph(icon, &session.shared.permissions))
+               .map(|icon| glyph(icon, permissions))
                .collect(),
          }
       })
@@ -310,12 +439,12 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
          decoration,
          Decoration::MessageToolbar | Decoration::MessageMedia
       );
-   Ok(draws.then_some(Rendered {
+   draws.then_some(Rendered {
       priority,
       pieces,
       tint: rendered.tint,
       decorator,
-   }))
+   })
 }
 
 /// `icon` for the platform, without a `uri` the plugin has no grant for.
@@ -384,7 +513,11 @@ mod tests {
             _ => Ok(Some(decorator)),
          }
       });
-      assert_eq!(drawn, [1, 3], "the busy one draws in its place once its plugin is free");
+      assert_eq!(
+         drawn,
+         [1, 3],
+         "the busy one draws in its place once its plugin is free"
+      );
       assert_eq!(asks, [1, 2, 3, 1, 1], "only the busy one is asked again");
    }
 
@@ -417,5 +550,36 @@ mod tests {
       });
       assert_eq!(drawn, [2]);
       assert_eq!(asks, BUSY_TRIES);
+   }
+
+   #[test]
+   fn a_busy_decorator_is_told_from_one_without_a_label() {
+      let drawn = |decorator| {
+         Rendered {
+            priority: 0,
+            pieces: Vec::new(),
+            tint: None,
+            decorator,
+         }
+      };
+      let answers = |busy| {
+         gather(vec![1, 2, 3], move |decorator| {
+            match decorator {
+               1 if busy => Err(Busy),
+               2 => Ok(None),
+               _ => Ok(Some(drawn(decorator))),
+            }
+         })
+      };
+      assert_eq!(answers(false), Answers {
+         labels:   vec![drawn(1), drawn(3)],
+         answered: vec![1, 2, 3],
+         complete: true,
+      });
+      assert_eq!(answers(true), Answers {
+         labels:   vec![drawn(3)],
+         answered: vec![2, 3],
+         complete: false,
+      });
    }
 }

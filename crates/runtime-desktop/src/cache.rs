@@ -35,6 +35,10 @@ impl<V> BoundedCache<V> {
       self.entries.contains_key(&key)
    }
 
+   pub fn iter(&self) -> impl Iterator<Item = (u64, &V)> {
+      self.entries.iter().map(|(&key, (_, value))| (key, value))
+   }
+
    /// A worker may only publish a result if the entry it started from still
    /// exists and has not been replaced. Clearing does not reset revisions.
    pub fn revision(&self, key: u64) -> Option<u64> {
@@ -55,6 +59,14 @@ impl<V> BoundedCache<V> {
       self.order.push_back(key);
       self.entries.insert(key, (revision, value));
       None
+   }
+
+   /// Changes an entry in place, which keeps out a result started before.
+   pub fn revise(&mut self, key: u64) -> Option<&mut V> {
+      let (revision, value) = self.entries.get_mut(&key)?;
+      self.next = self.next.wrapping_add(1);
+      *revision = self.next;
+      Some(value)
    }
 
    /// Publish a result without changing the render's revision.
@@ -120,6 +132,10 @@ mod tests {
       assert_eq!(cache.replace_at(1, first, 15), Some(10));
       cache.insert(1, 11);
       assert_eq!(cache.replace_at(1, first, 99), None);
+      let second = cache.revision(1).unwrap();
+      *cache.revise(1).unwrap() = 12;
+      assert_eq!(cache.replace_at(1, second, 99), None);
+      assert_eq!(cache.get(1), Some(&12));
       cache.insert(2, 20);
       assert_eq!(cache.revision(1), None);
       cache.clear();

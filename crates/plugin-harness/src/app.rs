@@ -22,11 +22,13 @@ use phoenix_runtime::{
    DmListLayoutSpec,
    DmSectionEvent,
    Gesture,
+   GuildMember,
    HeldKeys,
    ImageLens,
    Look,
    MenuTarget,
    MountSlot,
+   OwnerCrown,
    PageEvent,
    PageKind,
    PageNode,
@@ -741,7 +743,17 @@ pub enum Event {
    MessageUpdate,
    MessageDelete,
    MessageDeleteBulk,
+   InitialGuild,
+   GuildCreate,
+   GuildUpdate,
+   GuildRoleCreate,
+   GuildRoleUpdate,
+   GuildRoleDelete,
+   GuildMembersChunk,
+   GuildMemberListUpdate,
+   GuildMemberAdd,
    GuildMemberUpdate,
+   GuildMemberRemove,
    VoiceStateUpdate,
 }
 
@@ -760,7 +772,17 @@ impl Event {
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
+         Self::InitialGuild => "INITIAL_GUILD",
+         Self::GuildCreate => "GUILD_CREATE",
+         Self::GuildUpdate => "GUILD_UPDATE",
+         Self::GuildRoleCreate => "GUILD_ROLE_CREATE",
+         Self::GuildRoleUpdate => "GUILD_ROLE_UPDATE",
+         Self::GuildRoleDelete => "GUILD_ROLE_DELETE",
+         Self::GuildMembersChunk => "GUILD_MEMBERS_CHUNK",
+         Self::GuildMemberListUpdate => "GUILD_MEMBER_LIST_UPDATE",
+         Self::GuildMemberAdd => "GUILD_MEMBER_ADD",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
+         Self::GuildMemberRemove => "GUILD_MEMBER_REMOVE",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
    }
@@ -1144,6 +1166,11 @@ struct Author {
    frame:    Option<AvatarDecoration>,
 }
 
+#[derive(Serialize)]
+struct MessageMember {
+   roles: Vec<String>,
+}
+
 /// A message as Discord's API and gateway spell one.
 #[derive(Serialize)]
 pub struct Message {
@@ -1156,6 +1183,8 @@ pub struct Message {
    content:    String,
    #[serde(skip_serializing_if = "Option::is_none")]
    guild_id:   Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   member:     Option<MessageMember>,
    #[serde(skip_serializing_if = "Option::is_none")]
    nonce:      Option<String>,
    flags:      u64,
@@ -1187,6 +1216,7 @@ impl Message {
          edited:     None,
          content:    String::new(),
          guild_id:   None,
+         member:     None,
          nonce:      None,
          flags:      0,
          embeds:     Vec::new(),
@@ -1218,8 +1248,23 @@ impl Message {
    }
 
    #[must_use]
+   pub fn by_bot(mut self, user: u64) -> Self {
+      self.author.bot = true;
+      self.by(user)
+   }
+
+   #[must_use]
    pub fn in_server(mut self, server: Server) -> Self {
       self.guild_id = Some(server.0.to_string());
+      self
+   }
+
+   /// Roles carried by the message itself, without adding a cached member.
+   #[must_use]
+   pub fn with_member_roles(mut self, roles: &[u64]) -> Self {
+      self.member = Some(MessageMember {
+         roles: roles.iter().map(u64::to_string).collect(),
+      });
       self
    }
 
@@ -2015,6 +2060,12 @@ impl App {
       RECORDER.lack(tweak);
    }
 
+   /// Has the client refuse decorators at `spot` from here on, and no longer at
+   /// the spot refused before.
+   pub fn lack_decoration(&self, spot: Decoration) {
+      RECORDER.lack_decoration(spot);
+   }
+
    /// The active replacement for a bundled desktop sound.
    #[must_use]
    pub fn sound(&self, name: &str) -> Option<SoundSource> {
@@ -2412,6 +2463,12 @@ impl App {
       RECORDER.discord(|discord| discord.late_message = Some(entry));
    }
 
+   /// Runs on the query worker before the next cache read returns. The
+   /// callback can render rows, but must not wait for the plugin to settle.
+   pub fn during_next_query(&self, draw: impl FnOnce() + Send + 'static) {
+      RECORDER.on_next_read(Box::new(draw));
+   }
+
    /// How often the plugin queried the messages table.
    #[must_use]
    pub fn message_queries(&self) -> usize {
@@ -2680,10 +2737,44 @@ impl App {
    /// When the plugin is still running ten seconds later.
    #[must_use]
    pub fn decorations(&self, spot: Decoration, id: u64) -> Vec<Rendered> {
+      self.draw_twice(|| phoenix_runtime::wasm_decorate(spot, id))
+   }
+
+   /// What the plugin draws beside `user` in `server`'s member list.
+   #[must_use]
+   pub fn member_decorations(&self, server: Server, user: User) -> Vec<Rendered> {
+      self.member_row(server, user, OwnerCrown::Unknown)
+   }
+
+   /// What the plugin adds to a member row given Discord's own crown state.
+   #[must_use]
+   pub fn member_row(&self, server: Server, user: User, crown: OwnerCrown) -> Vec<Rendered> {
+      let member = GuildMember {
+         guild: server.0,
+         user:  user.0,
+      };
+      self.draw_twice(|| phoenix_runtime::wasm_decorate_member(member, crown).labels)
+   }
+
+   /// Whether a decorator asked the host to redraw this particular row, or
+   /// gave its member a new label.
+   #[must_use]
+   pub fn requested_redraw(&self, spot: Decoration, id: u64) -> bool {
+      let place = format!(" {spot:?} priority=");
+      let row = format!(" Some({id})");
+      self.session.trace().iter().any(|line| {
+         let asked = line.starts_with("redecorate ") && line.contains(&place)
+            || spot == Decoration::GuildMemberName
+               && line.starts_with("published GuildMemberName ");
+         asked && line.ends_with(&row)
+      })
+   }
+
+   fn draw_twice(&self, draw: impl Fn() -> Vec<Rendered>) -> Vec<Rendered> {
       // The first draw can start work that ends in a redraw.
-      drop(phoenix_runtime::wasm_decorate(spot, id));
+      drop(draw());
       self.session.wait().expect("the plugin settles");
-      phoenix_runtime::wasm_decorate(spot, id)
+      draw()
    }
 
    /// The requests the plugin sent to Discord's API, in order.
@@ -2711,6 +2802,16 @@ impl App {
 pub struct Server(u64);
 
 impl Server {
+   /// Sets the server owner in the client's cache.
+   pub fn set_owner(self, user: u64) {
+      RECORDER.discord(|discord| discord.set_owner(self.0, user));
+   }
+
+   /// Adds or updates a role in the client's cache.
+   pub fn role(self, role: u64, permissions: u64) {
+      RECORDER.discord(|discord| discord.set_role(self.0, role, permissions));
+   }
+
    /// A new text channel in it.
    #[must_use]
    pub fn channel(self) -> Channel {
@@ -2807,6 +2908,10 @@ pub struct Member {
 }
 
 impl Member {
+   pub fn roles(self, roles: &[u64]) {
+      RECORDER.discord(|discord| discord.set_roles(self.server, self.user, roles));
+   }
+
    pub fn nickname(self, nick: &str) {
       RECORDER.discord(|discord| discord.nick(self.server, self.user, nick));
    }
