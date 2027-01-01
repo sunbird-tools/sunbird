@@ -561,6 +561,11 @@ interface ui {
    /// `menu-handler`'s, with `channel` and the id of the channel the box is in. Only the x86-64
    /// Windows and Linux clients have it.
    add-attach-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
+   /// A row in the menu a right click on a role opens, on a profile or where the role is mentioned.
+   /// Its callbacks are `menu-handler`'s, with `guild` and the role's id, not a server's, so tell
+   /// it apart by `tag`. Only the x86-64 Windows and Linux clients have it. Discord opens the menu
+   /// on a profile's roles with Developer Mode on.
+   add-role-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;

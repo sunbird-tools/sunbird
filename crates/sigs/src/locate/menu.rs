@@ -1730,6 +1730,151 @@ pub fn attach_menu(ix: &Index<'_>) -> Found<usize> {
    Ok(build)
 }
 
+/// The two menus on a role. Both make their "Copy Role ID" row with a
+/// constructor of the crate they are in, `fn(out, role) -> out`.
+#[cfg(desktop_locators)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct RoleMenus {
+   /// Builds the menu on a role's mention and returns its items.
+   pub mention: usize,
+   /// Which argument after the return slot holds the role's id.
+   pub id_arg:  usize,
+   /// In the handler that opens the menu on a role of a profile, whose one row
+   /// it makes itself: the call to that constructor.
+   pub row:     usize,
+   /// The call after it that opens the menu, `fn(window, header, x, y, items,
+   /// cx)`.
+   pub open:    usize,
+}
+
+#[cfg(desktop_locators)]
+pub fn role_menus(ix: &Index<'_>, item_size: usize) -> Found<RoleMenus> {
+   /// Past the constructors' size, 58 to 314 bytes. Longer functions with the
+   /// row's text build a menu around it.
+   const ROW_MAX: usize = 0x180;
+   let rows = ix
+      .literal(b"COPY_ID_ROLE")
+      .iter()
+      .filter(|func| func.end - func.start <= ROW_MAX)
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   let mention = ix
+      .literal(b"ROLE_MENTION_OPEN_IN_SERVER_SETTINGS")
+      .one("the role mention menu builder")?;
+   crate::locate::hookable(ix, mention.start)?;
+   if crate::locate::stack_arity(ix, &mention).is_some_and(|args| args > 8) {
+      return Err("the role mention menu takes more than eight arguments".to_owned());
+   }
+   let id_arg = role_arg(ix, &mention, &rows).ok_or("the role mention menu takes no role")?;
+
+   let settings = ix.literal(b"DUPLICATE_ROLE");
+   let mut found = Vec::new();
+   for &row in &rows {
+      for site in ix.call_sites(row) {
+         let func = ix
+            .function(site)
+            .ok_or("the role row's call is in no function")?;
+         if func.start == mention.start || settings.iter().any(|page| page.start == func.start) {
+            continue;
+         }
+         let steps = func.steps();
+         let at = steps
+            .iter()
+            .position(|step| step.at == site)
+            .ok_or("the role row's call does not decode")?;
+         let after = &steps[at + 1..];
+         // The row moves into the menu's list, then the list opens.
+         let copied = after
+            .iter()
+            .position(|step| imm(step.op) == u64::try_from(item_size).ok())
+            .ok_or("the profile role menu holds items of another size")?;
+         let open = after[copied..]
+            .iter()
+            .find(|step| {
+               matches!(step.op, Op::Call(_))
+                  && func
+                     .callee(step)
+                     .is_some_and(|target| !copies_bytes(ix, target))
+            })
+            .ok_or("the profile role menu is not opened")?;
+         found.push((site, open.at));
+      }
+   }
+   let (row, open) = only(found, "the profile role menu")?;
+   Ok(RoleMenus {
+      mention: mention.start,
+      id_arg,
+      row,
+      open,
+   })
+}
+
+/// Whether `target` is Discord's own `memcpy`, which PE builds link in.
+#[cfg(desktop_locators)]
+fn copies_bytes(ix: &Index<'_>, target: usize) -> bool {
+   ix.func(target).is_ok_and(|func| {
+      func
+         .steps()
+         .iter()
+         .take(4)
+         .any(|step| matches!(step.op, Op::Move { dst, src } if dst == ix.isa.ret() && Some(src) == ix.isa.arg(0)))
+   })
+}
+
+/// Which argument after the return slot `build` hands one of `rows` as the
+/// role, which Linux builds keep on the stack until then.
+#[cfg(desktop_locators)]
+fn role_arg(ix: &Index<'_>, build: &Func<'_>, rows: &[usize]) -> Option<usize> {
+   let [a, b, c] = [0, 1, 2].map(|i| ix.isa.slot_arg(i));
+   let steps = seeded_steps(ix, build.flat_steps(), &[(a?, 0), (b?, 1), (c?, 2)]);
+   let mut found = None;
+   let mut kept = HashMap::new();
+   let mut loaded = None;
+   flow::walk(ix.isa, &steps, |_, step, regs| {
+      for (base, offset, value) in stored_words(ix, step) {
+         let Val::Stack(at) = regs[usize::from(base)] else {
+            continue;
+         };
+         match value {
+            Value::Reg(reg) if let Some(arg @ 0..=2) = arg_offset(regs[usize::from(reg)]) => {
+               kept.insert(at + offset, arg);
+            },
+            _ => {
+               kept.remove(&(at + offset));
+            },
+         }
+      }
+      match step.op {
+         Op::Load {
+            reg, base, offset, ..
+         } if Some(reg) == a => {
+            loaded = match regs[usize::from(base)] {
+               Val::Stack(at) => kept.get(&(at + offset)).copied(),
+               _ => None,
+            };
+         },
+         Op::Call(_) => {
+            if found.is_none()
+               && build
+                  .callee(step)
+                  .is_some_and(|target| rows.contains(&target))
+            {
+               found = a
+                  .and_then(|reg| arg_offset(regs[usize::from(reg)]))
+                  .filter(|arg| (0..=2).contains(arg))
+                  .or(loaded)
+                  .and_then(|arg| usize::try_from(arg).ok());
+            }
+            loaded = None;
+         },
+         // The load comes right before the call, so whatever else runs between
+         // them may have changed the register.
+         _ => loaded = None,
+      }
+   });
+   found
+}
+
 /// The folder menu, found by the ids of Discord's own rows like the others.
 /// It builds its rows with the server menu's item constructor and returns
 /// them to its caller.

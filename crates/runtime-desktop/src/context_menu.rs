@@ -45,6 +45,8 @@ use phoenix_runtime::{
    WasmAction,
    WasmTab,
 };
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+use phoenix_sigs::locate::menu::RoleMenus;
 use phoenix_sigs::{
    layout,
    locate::menu::{
@@ -209,7 +211,7 @@ pub unsafe fn channel_of(message: *const u8) -> Option<u64> {
 /// Each detour's own original, stored right after the hook that made it: a
 /// detour without one has nowhere to send the call.
 static ROWS_ORIG: [OnceLock<MenuRowsFn>; 4] = [const { OnceLock::new() }; 4];
-static TARGET_ORIG: [OnceLock<Builder>; 5] = [const { OnceLock::new() }; 5];
+static TARGET_ORIG: [OnceLock<Builder>; 6] = [const { OnceLock::new() }; 6];
 /// The item type each rows step walks, when it isn't the message menu's.
 static ROWS_ITEMS: [OnceLock<ItemRows>; 4] = [const { OnceLock::new() }; 4];
 /// Each click handler's address, its original and the tag its rows carry.
@@ -244,10 +246,14 @@ struct Builder {
    rows:   BuilderRows,
 }
 
-/// Most menus pass their vector to a rows step. The folder builder returns it.
+/// Most menus pass their vector to a rows step. The folder and role builders
+/// return it.
 enum BuilderRows {
    Step(usize),
    Returned(ItemRows),
+   /// Of the message menu's items.
+   #[cfg(all(x86_desktop, not(target_os = "macos")))]
+   ReturnedMessage,
 }
 
 struct ItemRows {
@@ -276,6 +282,7 @@ pub fn supports(target: MenuTarget) -> bool {
       // Its rows get the channel of the message box, which the store may not
       // know yet.
       MenuTarget::Attach => ATTACH_ORIG.get().is_some() && crate::composer::input::tracks_channel(),
+      MenuTarget::Role => TARGET_ORIG[5].get().is_some() || ROLE_OPEN_ORIG.get().is_some(),
       #[cfg(x86_desktop)]
       MenuTarget::MessageToolbar => crate::message_toolbar::ready(),
       #[cfg(x86_desktop)]
@@ -302,6 +309,7 @@ pub enum Target {
    Status(u64),
    /// The menu of the message box's `+` button, on the open channel.
    Attach(u64),
+   Role(u64),
 }
 
 impl Target {
@@ -314,6 +322,7 @@ impl Target {
          Self::Folder(_) => MenuTarget::Folder,
          Self::Status(_) => MenuTarget::Status,
          Self::Attach(_) => MenuTarget::Attach,
+         Self::Role(_) => MenuTarget::Role,
       }
    }
 
@@ -325,13 +334,14 @@ impl Target {
          | Self::Guild(id)
          | Self::Folder(id)
          | Self::Status(id)
-         | Self::Attach(id) => id,
+         | Self::Attach(id)
+         | Self::Role(id) => id,
       }
    }
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 9;
+const KINDS: usize = 10;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -344,6 +354,7 @@ const fn slot(kind: MenuTarget) -> usize {
       MenuTarget::Status => 6,
       MenuTarget::EditBox => 7,
       MenuTarget::Attach => 8,
+      MenuTarget::Role => 9,
    }
 }
 
@@ -649,7 +660,8 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                   | Target::Guild(_)
                   | Target::Folder(_)
                   | Target::Status(_)
-                  | Target::Attach(_) => None,
+                  | Target::Attach(_)
+                  | Target::Role(_) => None,
                };
                match (owner, message) {
                   (Owner::Wasm { action, child }, Some((id, channel))) => {
@@ -1274,32 +1286,8 @@ fn install_target_menus(image: &Image<'static>, ix: &crate::located::LazyIndex<'
          hooked_rows.push((step, slot));
       }
    }
-   let builder_detours = [
-      target_detour::<0> as *const () as usize,
-      target_detour::<1> as *const () as usize,
-      target_detour::<2> as *const () as usize,
-      target_detour::<3> as *const () as usize,
-      target_detour::<4> as *const () as usize,
-   ];
-   let hook = |kind: usize, what: &str, build: usize, id_arg, rows| {
-      // SAFETY: installed before Discord threads run. The locator checked
-      // that the builder fits the eight arguments the detour forwards.
-      if let Some(orig) = unsafe {
-         crate::hook_sret::<BuildTargetFn>(
-            image,
-            build,
-            builder_detours[kind],
-            &format!("desktop context menu: {what} menu hook failed"),
-         )
-      } {
-         let _ = TARGET_ORIG[kind].set(Builder {
-            build: orig,
-            id_arg,
-            rows,
-         });
-         log::info!("desktop context menu: hooked the {what} menu @ {build:#x}");
-      }
-   };
+   let hook =
+      |kind, what, build, id_arg, rows| hook_builder(image, kind, what, build, id_arg, rows);
    for (kind, menu) in menus.into_iter().enumerate() {
       if let Some((what, menu)) = menu
          && let Some(&(_, slot)) = hooked_rows.iter().find(|&&(addr, _)| addr == menu.rows)
@@ -1318,6 +1306,58 @@ fn install_target_menus(image: &Image<'static>, ix: &crate::located::LazyIndex<'
          menu.id_arg,
          BuilderRows::Returned(rows),
       );
+   }
+   // The role menus are located on the Windows and Linux x86-64 builds alone,
+   // which is where `sigscan check` runs their locator.
+   #[cfg(all(x86_desktop, not(target_os = "macos")))]
+   match crate::located::ROLE_MENUS.get(ix) {
+      Ok(roles) => {
+         hook(
+            5,
+            "role mention",
+            roles.mention,
+            roles.id_arg,
+            BuilderRows::ReturnedMessage,
+         );
+         install_profile_role_menu(image, &roles);
+      },
+      Err(err) => log::warn!("desktop context menu: {err}, no rows on roles"),
+   }
+}
+
+/// Hooks `build`, the builder of the `what` menu, as [`TARGET_ORIG`]'s `kind`.
+fn hook_builder(
+   image: &Image<'static>,
+   kind: usize,
+   what: &str,
+   build: usize,
+   id_arg: usize,
+   rows: BuilderRows,
+) {
+   let detours = [
+      target_detour::<0> as *const () as usize,
+      target_detour::<1> as *const () as usize,
+      target_detour::<2> as *const () as usize,
+      target_detour::<3> as *const () as usize,
+      target_detour::<4> as *const () as usize,
+      target_detour::<5> as *const () as usize,
+   ];
+   // SAFETY: installed before Discord threads run. The locator checked that the
+   // builder fits the eight arguments the detour forwards.
+   if let Some(orig) = unsafe {
+      crate::hook_sret::<BuildTargetFn>(
+         image,
+         build,
+         detours[kind],
+         &format!("desktop context menu: {what} menu hook failed"),
+      )
+   } {
+      let _ = TARGET_ORIG[kind].set(Builder {
+         build: orig,
+         id_arg,
+         rows,
+      });
+      log::info!("desktop context menu: hooked the {what} menu @ {build:#x}");
    }
 }
 
@@ -1503,6 +1543,7 @@ unsafe extern "C" fn target_detour<const KIND: usize>(
       0 => Target::User(id),
       1 | 3 => Target::Channel(id),
       4 => Target::Folder(id),
+      5 => Target::Role(id),
       _ => Target::Guild(id),
    };
    let wanted = active(target.kind()) > 0;
@@ -1513,13 +1554,105 @@ unsafe extern "C" fn target_detour<const KIND: usize>(
    // SAFETY: forwards all arguments verbatim to the original builder.
    let out = unsafe { (builder.build)(sret, a1, a2, a3, s0, s1, s2, s3) };
    BUILDING.set(held);
-   if wanted
-      && !sret.is_null()
-      && let BuilderRows::Returned(rows) = &builder.rows
-   {
-      let _ = std::panic::catch_unwind(|| add_rows(rows, sret.cast(), target));
+   if wanted && !sret.is_null() {
+      let vec = sret.cast::<RawMenuVec>();
+      let _ = std::panic::catch_unwind(|| {
+         match (&builder.rows, MENU_SYMS.get()) {
+            (BuilderRows::Returned(rows), _) => add_rows(rows, vec, target),
+            #[cfg(all(x86_desktop, not(target_os = "macos")))]
+            // SAFETY: the builder just wrote `vec`. It returns `None`, a
+            // capacity no list has, for a role with no menu.
+            (BuilderRows::ReturnedMessage, Some(syms)) if unsafe { (*vec).cap } != usize::MAX => {
+               add_rows(syms, vec, target);
+            },
+            _ => {},
+         }
+      });
    }
    out
+}
+
+/// `fn(out, role) -> out`, the profile role menu's one row.
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+type RoleRowFn = unsafe extern "C" fn(*mut RawMenuItem, u64) -> *mut RawMenuItem;
+/// `fn(window, header, x, y, items, cx)`, which opens it.
+type RoleOpenFn = unsafe extern "C" fn(usize, usize, f32, f32, *mut RawMenuVec, usize) -> usize;
+
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+static ROLE_ROW_ORIG: OnceLock<RoleRowFn> = OnceLock::new();
+/// Never set where the role menus are not located.
+static ROLE_OPEN_ORIG: OnceLock<RoleOpenFn> = OnceLock::new();
+
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+thread_local! {
+   /// The role whose profile menu is between its row and its opening.
+   static ROLE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Hooks the menu a role on a profile opens, which is made and opened in one
+/// handler: its row's call tells the role, and the call that opens it takes the
+/// list.
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+fn install_profile_role_menu(image: &Image<'static>, menus: &RoleMenus) {
+   // SAFETY: both run before Discord's threads, on calls the locator found, and
+   // each detour has the ABI of its call.
+   let row = unsafe {
+      crate::hook_call::<RoleRowFn>(
+         image,
+         menus.row,
+         role_row_detour as *const () as usize,
+         "profile role menu row",
+      )
+   };
+   let Some(row) = row else {
+      return;
+   };
+   let _ = ROLE_ROW_ORIG.set(row);
+   // SAFETY: as above.
+   let open = unsafe {
+      crate::hook_call::<RoleOpenFn>(
+         image,
+         menus.open,
+         role_open_detour as *const () as usize,
+         "profile role menu",
+      )
+   };
+   if let Some(open) = open {
+      let _ = ROLE_OPEN_ORIG.set(open);
+      log::info!(
+         "desktop context menu: hooked the profile role menu @ {:#x}",
+         menus.open
+      );
+   }
+}
+
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+unsafe extern "C" fn role_row_detour(out: *mut RawMenuItem, role: u64) -> *mut RawMenuItem {
+   ROLE.set(Some(role));
+   // SAFETY: forwards both arguments.
+   unsafe { ROLE_ROW_ORIG.wait()(out, role) }
+}
+
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+unsafe extern "C" fn role_open_detour(
+   window: usize,
+   header: usize,
+   x: f32,
+   y: f32,
+   items: *mut RawMenuVec,
+   cx: usize,
+) -> usize {
+   if let Some(role) = ROLE.take()
+      && active(MenuTarget::Role) > 0
+      && !items.is_null()
+      // SAFETY: the handler's list of the one row it just made.
+      && unsafe { ((*items).cap, (*items).len) } == (1, 1)
+      && let Some(syms) = MENU_SYMS.get()
+   {
+      let _ = std::panic::catch_unwind(|| add_rows(syms, items, Target::Role(role)));
+   }
+   // SAFETY: forwards every argument.
+   unsafe { ROLE_OPEN_ORIG.wait()(window, header, x, y, items, cx) }
 }
 
 /// The account panel's status dropdown builder, `fn(out, open, id, len,

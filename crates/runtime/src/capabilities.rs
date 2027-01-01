@@ -32,7 +32,12 @@ impl MenuTarget {
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
          Self::Message | Self::Channel | Self::Guild | Self::Status => Ok(()),
-         Self::User | Self::MessageToolbar | Self::EditBox | Self::Folder | Self::Attach => {
+         Self::User
+         | Self::MessageToolbar
+         | Self::EditBox
+         | Self::Folder
+         | Self::Attach
+         | Self::Role => {
             Err(UiRefusal::NotOnThisPlatform)
          },
       }

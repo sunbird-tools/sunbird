@@ -60,6 +60,7 @@ struct Server {
    members:  Vec<(u64, Member)>,
    /// How many members it has, and how many of them are online.
    counts:   (u64, u64),
+   roles:    Vec<cache::Role>,
 }
 
 #[derive(Default)]
@@ -93,6 +94,8 @@ const FIRST: u64 = 1 << 50;
 
 #[derive(Default)]
 pub struct Discord {
+   /// How many ids were given out, so one that is deleted is not given again.
+   issued:    u64,
    servers:   Vec<(u64, Server)>,
    channels:  Vec<(u64, Channel)>,
    users:     Vec<u64>,
@@ -409,8 +412,10 @@ impl Discord {
       serde_json::to_vec(&settings).unwrap_or_default()
    }
 
-   const fn next(&self) -> u64 {
-      FIRST + (self.servers.len() + self.channels.len() + self.users.len()) as u64
+   const fn next(&mut self) -> u64 {
+      let id = FIRST + self.issued;
+      self.issued += 1;
+      id
    }
 
    pub fn add_server(&mut self) -> u64 {
@@ -420,7 +425,40 @@ impl Discord {
          channels: Vec::new(),
          members:  Vec::new(),
          counts:   (0, 0),
+         roles:    Vec::new(),
       }));
+      id
+   }
+
+   pub fn delete_role(&mut self, role: u64) {
+      let role = role.to_string();
+      for (_, server) in &mut self.servers {
+         server.roles.retain(|known| known.id != role);
+      }
+   }
+
+   /// Gives `role` its new `color` and returns it as it is now.
+   pub fn color_role(&mut self, role: u64, color: u32) -> Option<cache::Role> {
+      let role = role.to_string();
+      let held = self
+         .servers
+         .iter_mut()
+         .flat_map(|(_, server)| &mut server.roles)
+         .find(|known| known.id == role)?;
+      held.color = color;
+      Some(held.clone())
+   }
+
+   pub fn add_role(&mut self, server: u64, name: &str, color: u32, icon: Option<&str>) -> u64 {
+      let id = self.next();
+      if let Some((_, server)) = self.servers.iter_mut().find(|(known, _)| *known == server) {
+         server.roles.push(cache::Role {
+            id: id.to_string(),
+            name: name.to_owned(),
+            color,
+            icon: icon.map(str::to_owned),
+         });
+      }
       id
    }
 
@@ -491,6 +529,7 @@ impl Discord {
       for (id, server) in &self.servers {
          rows.push(Row::new(Table::Guilds, cache::key(*id), &cache::Guild {
             properties:   cache::Properties {},
+            roles:        server.roles.clone(),
             member_count: u32::try_from(server.members.len()).unwrap_or(u32::MAX),
             joined_at_ms: 0,
          })?);

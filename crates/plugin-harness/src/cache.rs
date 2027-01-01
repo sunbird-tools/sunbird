@@ -144,9 +144,19 @@ pub struct Me {
 #[derive(Serialize, Deserialize)]
 pub struct Properties {}
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Role {
+   pub id:    String,
+   pub name:  String,
+   /// `0xRRGGBB`, 0 for none.
+   pub color: u32,
+   pub icon:  Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Guild {
    pub properties:   Properties,
+   pub roles:        Vec<Role>,
    pub member_count: u32,
    pub joined_at_ms: u64,
 }

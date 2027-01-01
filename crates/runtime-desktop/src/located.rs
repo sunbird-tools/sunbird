@@ -311,6 +311,10 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
    menu::target_menus(ix, item)
 });
+#[cfg(all(x86_desktop, not(target_os = "macos")))]
+pub static ROLE_MENUS: Locator<menu::RoleMenus> = Locator::new("menu::role_menus", |ix| {
+   menu::role_menus(ix, MESSAGE_CONTEXT_MENU.get(ix)?.layout.size)
+});
 pub static STATUS_MENU: Locator<usize> =
    Locator::new("menu::status_menu", |ix| menu::status_menu(ix));
 pub static ATTACH_MENU: Locator<usize> =
@@ -639,6 +643,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &TARGET_MENUS,
       &STATUS_MENU,
       &ATTACH_MENU,
+      #[cfg(all(x86_desktop, not(target_os = "macos")))]
+      &ROLE_MENUS,
       #[cfg(x86_desktop)]
       &SERVER_DROPDOWN,
       &SEARCH_RESULT_MENU,

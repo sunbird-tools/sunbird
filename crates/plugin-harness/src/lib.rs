@@ -35,6 +35,7 @@ pub use app::{
    Preview,
    Read,
    Received,
+   RoleAction,
    Routine,
    Server,
    ServerAction,

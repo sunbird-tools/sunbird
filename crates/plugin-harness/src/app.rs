@@ -404,6 +404,10 @@ pub enum Change {
    },
    /// Someone reacts to `message`.
    Reacted { message: u64 },
+   /// `role` takes `color`, `0xRRGGBB` with 0 for none.
+   RoleColored { role: u64, color: u32 },
+   /// `role` is deleted.
+   RoleDeleted { role: u64 },
    /// `user` starts typing in `channel`.
    Typing { user: u64, channel: u64 },
    /// The account blocks `user`.
@@ -429,6 +433,16 @@ pub enum Change {
 #[derive(Serialize)]
 struct NewReaction {
    message_id: String,
+}
+
+#[derive(Serialize)]
+struct GoneRole {
+   role_id: String,
+}
+
+#[derive(Serialize)]
+struct RoleChange {
+   role: crate::cache::Role,
 }
 
 #[derive(Serialize)]
@@ -632,6 +646,21 @@ impl Change {
                message_id: message.to_string(),
             };
             ("MESSAGE_REACTION_ADD", serde_json::to_string(&reaction))
+         },
+         Self::RoleDeleted { role } => {
+            RECORDER.discord(|discord| discord.delete_role(role));
+            let gone = GoneRole {
+               role_id: role.to_string(),
+            };
+            ("GUILD_ROLE_DELETE", serde_json::to_string(&gone))
+         },
+         Self::RoleColored { role, color } => {
+            let change = RoleChange {
+               role: RECORDER
+                  .discord(|discord| discord.color_role(role, color))
+                  .expect("the role is in a server"),
+            };
+            ("GUILD_ROLE_UPDATE", serde_json::to_string(&change))
          },
          Self::DmCreated { channel, recipient } => {
             ("CHANNEL_CREATE", dm_channel_json(channel, recipient))
@@ -1602,6 +1631,23 @@ impl App {
          .collect()
    }
 
+   /// Every row the plugin added to the menu on a role, in the order it added
+   /// them. Empty on a client with no such menu.
+   #[must_use]
+   pub fn role_actions(&self) -> Vec<RoleAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::Role)
+         .into_iter()
+         .map(|(id, label)| {
+            RoleAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// Every row the plugin added to the menu on a user, in the order it
    /// added them. Empty on a client with no such menu.
    #[must_use]
@@ -2315,6 +2361,12 @@ impl App {
       RECORDER.opened()
    }
 
+   /// The pictures the plugin opened in the client's media viewer.
+   #[must_use]
+   pub fn viewed(&self) -> Vec<String> {
+      RECORDER.viewed()
+   }
+
    /// What the plugin put on the clipboard, oldest first.
    #[must_use]
    pub fn copied(&self) -> Vec<String> {
@@ -2723,6 +2775,12 @@ impl Server {
       Channel(RECORDER.discord(|discord| discord.add_forum_post(self.0)))
    }
 
+   /// A new role in it, `color` as `0xRRGGBB` with 0 for none.
+   #[must_use]
+   pub fn role(self, name: &str, color: u32, icon: Option<&str>) -> u64 {
+      RECORDER.discord(|discord| discord.add_role(self.0, name, color, icon))
+   }
+
    /// `user` as a member of it, joining them first.
    pub fn member(self, user: User) -> Member {
       RECORDER.discord(|discord| discord.join(self.0, user.0));
@@ -2931,6 +2989,21 @@ impl Page<'_> {
          .filter_map(|node| {
             match &node.kind {
                PageKind::Text { text, .. } => Some(text.as_str()),
+               _ => None,
+            }
+         })
+         .collect()
+   }
+
+   /// Its Discord markup, top to bottom.
+   #[must_use]
+   pub fn markups(&self) -> Vec<&str> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Markup(text) => Some(text.as_str()),
                _ => None,
             }
          })
@@ -3273,6 +3346,41 @@ impl MediaButton<'_> {
    /// When the plugin is still running ten seconds later.
    pub fn press(&self, message: &Message) {
       phoenix_runtime::wasm_media_press(self.id, &message.json());
+      self.app.settle();
+   }
+}
+
+/// A row a plugin added to the menu on a role.
+pub struct RoleAction<'app> {
+   app:   &'app App,
+   id:    u64,
+   label: String,
+}
+
+impl RoleAction<'_> {
+   #[must_use]
+   pub fn label(&self) -> &str {
+      &self.label
+   }
+
+   /// Whether the row shows in the menu of role `role`.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin could not be asked.
+   #[must_use]
+   pub fn shown_on(&self, role: u64) -> bool {
+      phoenix_runtime::wasm_menu_asked(self.id, MenuTarget::Role, role)
+         .expect("the plugin answers whether its row shows")
+   }
+
+   /// Presses the row in the menu of role `role`.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press(&self, role: u64) {
+      phoenix_runtime::wasm_menu_press(self.id, None, MenuTarget::Role, role);
       self.app.settle();
    }
 }

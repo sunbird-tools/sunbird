@@ -950,6 +950,7 @@ fn build_menu_context<'js>(
       MenuTarget::Status => ("status", "userId"),
       // JS plugins have no way to add a row there.
       MenuTarget::Attach => ("attach", "channelId"),
+      MenuTarget::Role => ("role", "roleId"),
       // Message rows are called with `build_message_context` instead.
       MenuTarget::Message | MenuTarget::MessageToolbar | MenuTarget::EditBox => {
          ("message", "messageId")
@@ -1166,10 +1167,11 @@ fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
       "guild" => Ok(MenuTarget::Guild),
       "folder" => Ok(MenuTarget::Folder),
       "status" => Ok(MenuTarget::Status),
+      "role" => Ok(MenuTarget::Role),
       _ => {
          Err(Exception::throw_type(
             ctx,
-            "addMenuAction target must be user, channel, guild, folder or status",
+            "addMenuAction target must be user, channel, guild, folder, status or role",
          ))
       },
    }

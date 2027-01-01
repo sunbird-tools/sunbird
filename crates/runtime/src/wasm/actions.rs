@@ -265,6 +265,16 @@ impl Guest {
       self.register_action(tag, MenuTarget::Attach, action)
    }
 
+   /// A row in the menu on a role. Its callbacks get the server menu's target
+   /// and the role's id.
+   pub(crate) fn add_role_row(
+      &mut self,
+      tag: u32,
+      action: ui::MenuAction,
+   ) -> Result<Resource<Action>, ui::UiError> {
+      self.register_action(tag, MenuTarget::Role, action)
+   }
+
    pub(crate) fn add_gif_action(
       &mut self,
       tag: u32,
@@ -809,7 +819,8 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
       MenuTarget::User | MenuTarget::Status => Some(ui::MenuTarget::User),
       // The message box's menu is on its channel.
       MenuTarget::Channel | MenuTarget::Attach => Some(ui::MenuTarget::Channel),
-      MenuTarget::Guild => Some(ui::MenuTarget::Guild),
+      // A guest's enum of targets cannot grow, so a role comes as a server.
+      MenuTarget::Guild | MenuTarget::Role => Some(ui::MenuTarget::Guild),
       MenuTarget::Message
       | MenuTarget::MessageToolbar
       | MenuTarget::EditBox

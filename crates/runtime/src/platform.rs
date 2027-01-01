@@ -1097,6 +1097,8 @@ pub enum MenuTarget {
    Status,
    /// The menu of the message box's `+` button, on the open channel.
    Attach,
+   /// A role, on a profile or where it is mentioned.
+   Role,
 }
 
 /// Which side of one of Discord's own menu rows a plugin's row goes.
