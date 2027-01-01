@@ -3,6 +3,8 @@
 //! Updater tab's downloads (`crates/runtime-desktop/src/discord_update.rs`),
 //! which includes this file.
 
+#[path = "ranges.rs"] pub mod ranges;
+
 use std::{
    fmt::Write as _,
    fs,
