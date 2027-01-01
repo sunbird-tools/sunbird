@@ -93,8 +93,8 @@ pub fn description() -> String {
       _ => "Sunbird's icon is on.",
    };
    let place = if cfg!(target_os = "macos") {
-      "A PNG you choose shows in the Dock at once, and in Finder and Launchpad once Sunbird starts \
-       again. That start asks for your keychain password, as one after a Discord update does."
+      "A PNG you choose shows in the Dock at once, and in Finder and Launchpad once Discord quits. \
+       The next start asks for your keychain password, as one after a Discord update does."
    } else if cfg!(windows) {
       "A PNG you choose shows on the shortcuts that start Sunbird at once, and on the taskbar once \
        Discord starts again."
@@ -192,7 +192,7 @@ fn live(icon: AppIcon, home: &Path) -> Option<PathBuf> {
 /// The file to put in the Dock for `icon`, or `None` when this copy of
 /// Discord already has it.
 ///
-/// `sunbird-macos.sh` draws the copy when it next starts it: `Custom.icns`
+/// `sunbird-macos.sh` draws the copy once Discord quits: `Custom.icns`
 /// for a chosen image, Discord's own by leaving `CFBundleIconName` (its asset
 /// catalog's icon, which outranks any file), else `Sunbird.icns`. Until then
 /// the copy shows the last choice, so the Dock tile is set from the file.
@@ -204,7 +204,18 @@ fn live(icon: AppIcon, home: &Path) -> Option<PathBuf> {
    let executable = std::env::current_exe().ok()?;
    let contents = executable.parent()?.parent()?;
    let file = match icon {
-      AppIcon::Custom => chosen(home)?,
+      AppIcon::Custom => {
+         let file = chosen(home)?;
+         let worn = contents.join("Resources/Custom.icns");
+         if !catalog
+            && named.as_deref() == Some("Custom")
+            && std::fs::read(worn)
+               .is_ok_and(|worn| std::fs::read(&file).is_ok_and(|drawn| drawn == worn))
+         {
+            return None;
+         }
+         file
+      },
       AppIcon::Discord if catalog => return None,
       // Discord ships one, and the launcher adds only these two.
       AppIcon::Discord => {

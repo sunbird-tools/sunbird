@@ -1097,10 +1097,11 @@ unsafe fn run_detour(
    }
    // SAFETY: name is a borrowed string that outlives the call.
    let name = unsafe { text(event.name) };
-   // SAFETY: data is a borrowed string that outlives the call.
-   let data = || unsafe { text(event.data) };
    let resolved = name.and_then(|name| Some((gateway.registry.id(name)?, name)));
-   let incoming = resolved.and_then(|(id, _)| Some((id, data()?)));
+   // Read once, since checking it is UTF-8 walks the whole payload.
+   // SAFETY: data is a borrowed string that outlives the call.
+   let data = resolved.and_then(|_| unsafe { text(event.data) });
+   let incoming = resolved.and_then(|(id, _)| Some((id, data?)));
    // A frame of ours that outlived its entry still has to be dropped.
    let arrival = if QUEUED.load(Ordering::Acquire)
       || incoming.is_some_and(|(_, data)| marked(data).is_some())
@@ -1147,8 +1148,8 @@ unsafe fn run_detour(
       },
       Arrival::Other => {},
    }
-   trace(name, data());
-   match (name, data()) {
+   trace(name, data);
+   match (name, data) {
       ("READY_SUPPLEMENTAL", Some(json)) => crate::presence::ready_supplemental(json),
       ("PRESENCE_UPDATE", Some(json)) => crate::presence::presence_update(json),
       _ => {},
@@ -1161,7 +1162,7 @@ unsafe fn run_detour(
    let (true, Some(state), false) = (owners != 0, STATE.get(), IN_JS.get()) else {
       return call(event);
    };
-   let Some(data) = data() else {
+   let Some(data) = data else {
       return call(event);
    };
    HANDLING.set(Some(Handling {

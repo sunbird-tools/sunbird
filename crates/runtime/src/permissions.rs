@@ -264,6 +264,17 @@ impl fmt::Display for UrlHost {
 fn readings(rest: &str) -> BTreeSet<UrlHost> {
    let rest = rest.trim_start_matches(['/', '\\', '\t', '\n', '\r']);
    let wide = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+   let nameable = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-';
+   // Every reading agrees on a bare host and port, which most URLs have.
+   if wide.bytes().all(|byte| nameable(byte) || byte == b':') {
+      return wide
+         .split(':')
+         .next()
+         .filter(|host| !host.is_empty())
+         .map(|host| UrlHost::Named(host.to_ascii_lowercase()))
+         .into_iter()
+         .collect();
+   }
    let narrow = &wide[..wide.find('\\').unwrap_or(wide.len())];
    let word = &narrow[..narrow.find(char::is_whitespace).unwrap_or(narrow.len())];
    let joined = narrow.replace(['\t', '\n', '\r'], "");
@@ -280,10 +291,7 @@ fn readings(rest: &str) -> BTreeSet<UrlHost> {
          if host.is_empty() || host.contains(char::is_whitespace) {
             continue;
          }
-         let named = host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-');
-         found.insert(if named {
+         found.insert(if host.bytes().all(nameable) {
             UrlHost::Named(host.to_ascii_lowercase())
          } else {
             UrlHost::Unreadable
@@ -461,6 +469,11 @@ impl Links {
             .map_or(text.len(), |length| start + length);
          let url = text[start..end].trim_end_matches(CLOSING);
          self.0.entry(url.to_owned()).or_default().extend(found);
+      }
+      // Setting up the search for BADGE costs more than reading a short string,
+      // and few JSON keys hold an x.
+      if !text.contains('x') {
+         return;
       }
       for (at, _) in text.match_indices(BADGE) {
          let hex = text[at + BADGE.len()..]
@@ -772,6 +785,20 @@ mod tests {
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.image("https://example.org/cover.png"));
       assert!(http.image("h\nttps://example.org/cover.png"));
+   }
+
+   #[test]
+   fn bare_hosts_and_disguised_ones_are_all_read() {
+      let named = |host: &str| UrlHost::Named(host.to_owned());
+      let hosts = |url: &str| url_hosts(url).unwrap_or_default().into_iter().collect::<Vec<_>>();
+      assert_eq!(hosts("https://Example.com:443/a"), [named("example.com")]);
+      assert_eq!(hosts("https://:443/a"), []);
+      assert_eq!(hosts("https://a.com@b.com/"), [named("b.com")]);
+      assert_eq!(hosts("https://a.com\\@b.com/"), [named("a.com"), named("b.com")]);
+      assert_eq!(hosts("https://[::1]/"), [UrlHost::Unreadable]);
+
+      let badge = format!("{BADGE}{}", crate::hex(b"https://evil.com/a"));
+      assert_eq!(Links::scan(&badge).urls().collect::<Vec<_>>(), ["https://evil.com/a"]);
    }
 
    #[test]

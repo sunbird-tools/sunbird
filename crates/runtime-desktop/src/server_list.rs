@@ -7,6 +7,7 @@
 //! first has it measure them all again.
 
 use std::{
+   cell::RefCell,
    ffi::c_void,
    panic::{
       self,
@@ -18,7 +19,7 @@ use std::{
       OnceLock,
       PoisonError,
       atomic::{
-         AtomicBool,
+         AtomicU64,
          Ordering,
       },
       mpsc,
@@ -102,9 +103,16 @@ const SEMIBOLD: f32 = 600.0;
 
 static ORIGINAL: OnceLock<ItemFn> = OnceLock::new();
 static HEIGHTS: OnceLock<Heights> = OnceLock::new();
-/// Set when the buttons came or went since the list last measured Home.
-static REMEASURE: AtomicBool = AtomicBool::new(false);
+/// Counts the changes that call for measuring every entry again. Each account
+/// can have a list of its own, so one measuring again settles only itself.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+
+thread_local! {
+   /// The lists that measured their entries again, by their state's address,
+   /// and the change each did it for.
+   static MEASURED: RefCell<Vec<(usize, u64)>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Hooks the server list's entries and its render from [`crate::prepare`].
 /// Both are found before either is hooked: the entries without the render
@@ -157,6 +165,18 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
 }
 
+/// Whether the list at `list` last measured its entries before the latest of
+/// `changes`, noting that it does now.
+fn outdated(measured: &mut Vec<(usize, u64)>, list: usize, changes: u64) -> bool {
+   if measured.contains(&(list, changes)) {
+      return false;
+   }
+   // Lists at an earlier change measure again anyway, so only current ones stay.
+   measured.retain(|&(_, at)| at == changes);
+   measured.push((list, changes));
+   true
+}
+
 /// Whether buttons can be drawn: both hooks are in.
 pub fn ready() -> bool {
    ORIGINAL.get().is_some() && HEIGHTS.get().is_some()
@@ -172,7 +192,7 @@ pub fn set(button: Button) {
       buttons.push(button);
    }
    drop(buttons);
-   REMEASURE.store(true, Ordering::Release);
+   CHANGES.fetch_add(1, Ordering::AcqRel);
    invalidate();
 }
 
@@ -182,14 +202,14 @@ pub fn remove(ids: &[u64]) {
    buttons.retain(|button| !ids.contains(&button.id));
    if buttons.len() != before {
       drop(buttons);
-      REMEASURE.store(true, Ordering::Release);
+      CHANGES.fetch_add(1, Ordering::AcqRel);
       invalidate();
    }
 }
 
 /// Has the list measure every entry again at its next render, and redraws.
 pub fn remeasure() {
-   REMEASURE.store(true, Ordering::Release);
+   CHANGES.fetch_add(1, Ordering::AcqRel);
    invalidate();
 }
 
@@ -207,7 +227,8 @@ extern "C" fn render(out: *mut u8, rail: *mut u8, window: *mut c_void, cx: *mut 
    // The jump is written just before `HEIGHTS` is set, all before Discord
    // runs.
    let heights = HEIGHTS.wait();
-   if !rail.is_null() && REMEASURE.swap(false, Ordering::AcqRel) {
+   let changes = CHANGES.load(Ordering::Acquire);
+   if !rail.is_null() && changes != 0 {
       // SAFETY: Discord hands its live `Rail`, whose list field points at the
       // box of its `RefCell`d state, an `Rc` allocation and so 8-aligned.
       // `remeasure` panics on a held borrow, so a borrowed list waits for the
@@ -222,10 +243,9 @@ extern "C" fn render(out: *mut u8, rail: *mut u8, window: *mut c_void, cx: *mut 
                .cast::<usize>()
                .read_unaligned()
                == 0
+            && MEASURED.with_borrow_mut(|measured| outdated(measured, state.addr(), changes))
          {
             (heights.remeasure)(field);
-         } else {
-            REMEASURE.store(true, Ordering::Release);
          }
       }
    }
@@ -467,4 +487,15 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
          None
       },
    }
+}
+
+#[test]
+fn every_accounts_list_measures_again_once_per_change() {
+   let mut measured = Vec::new();
+   assert!(outdated(&mut measured, 8, 1));
+   assert!(!outdated(&mut measured, 8, 1));
+   assert!(outdated(&mut measured, 16, 1), "the other account's list");
+   assert!(!outdated(&mut measured, 8, 1), "switching back");
+   assert!(outdated(&mut measured, 16, 2));
+   assert!(outdated(&mut measured, 8, 2));
 }

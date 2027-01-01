@@ -367,8 +367,12 @@ version_gt() {
       exit 1;
    }'
 }
+# Sunbird runs this with --redraw once Discord has quit, to draw a newly chosen
+# icon into the copy without starting it. It updates nothing and shows no alert.
+redraw=
+[ "\${1:-}" = --redraw ] && redraw=1
 fail() {
-   /usr/bin/osascript -e 'on run argv' -e 'display alert "Sunbird" message (item 1 of argv)' \\
+   [ -n "\$redraw" ] || /usr/bin/osascript -e 'on run argv' -e 'display alert "Sunbird" message (item 1 of argv)' \\
       -e 'end run' -- "\$1" >/dev/null 2>&1
    echo "\$1" >&2
    exit 1
@@ -421,8 +425,8 @@ case \$(cat "\$home/version" 2>/dev/null) in
    *) have=stable ;;
 esac
 manifest= version= updated=
-if [ "\${1:-}" = --update ] || ! loader_fits || [ "\$have" != "\$channel" ] ||
-   [ "\$auto_update" != false ]; then
+if [ -z "\$redraw" ] && { [ "\${1:-}" = --update ] || ! loader_fits ||
+   [ "\$have" != "\$channel" ] || [ "\$auto_update" != false ]; }; then
    manifest=\$(fetch --max-time 5 "\$base/version.json")
    version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
 fi
@@ -564,6 +568,10 @@ needs_icon() {
 stamp="\$(/usr/bin/stat -f '%m %z' "\$discord/Contents/MacOS/\$exe") brand \$brand data \$data"
 lock="\$home/rebuild.lock"
 pending="\$home/signing.pending"
+# A start that holds the lock, or already has the copy open, sees to the icon.
+if [ -n "\$redraw" ] && { [ -d "\$lock" ] || ! needs_icon; }; then
+   exit 0
+fi
 # A rebuild that was killed leaves its lock, and maybe our keychain listed.
 if [ -d "\$lock" ] || { { needs_rebuild || needs_icon; } && ! copy_live; }; then
    locked=
@@ -679,6 +687,7 @@ if [ -d "\$lock" ] || { { needs_rebuild || needs_icon; } && ! copy_live; }; then
       if copy_live; then
          cleanup || fail "Couldn't restore the keychain search list."
          trap - EXIT INT TERM HUP
+         [ -z "\$redraw" ] || exit 0
          exec /usr/bin/open -a "\$copy" --args "\$@"
       fi
       # The old copy steps aside and comes back if the new one can't take over.
@@ -714,6 +723,8 @@ if [ -f "\$from" ] && [ -w "\$app/Contents/Resources" ] && ! cmp -s "\$from" "\$
       /usr/bin/codesign --force --sign - "\$app" >/dev/null 2>&1
    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "\$app" 2>/dev/null || true
 fi
+
+[ -z "\$redraw" ] || exit 0
 
 [ -f "\$home/libphoenix.dylib" ] ||
    fail "Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again."

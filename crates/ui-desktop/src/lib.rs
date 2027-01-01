@@ -680,7 +680,7 @@ pub fn claim_startup() -> Result<(), Error> {
 /// `None`, wherever this OS lets a running app change it.
 ///
 /// On macOS that is this run's Dock tile, from any image `AppKit` reads; the
-/// launcher draws the bundle itself from its next start. On Windows it is an
+/// launcher draws the bundle itself once this run ends. On Windows it is an
 /// `.ico` for Discord's windows and for every shortcut that starts the
 /// launcher. On Linux it is a PNG for the menu entries the installer wrote,
 /// which is where desktops take a window's icon from.

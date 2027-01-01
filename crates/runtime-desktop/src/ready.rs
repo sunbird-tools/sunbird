@@ -40,9 +40,12 @@ type SourceFn = unsafe fn(*const u8) -> (*const u8, usize);
 /// Largest READY rewritten. Above it Phoenix streams READY in entries, which
 /// no rewrite has been tried on.
 const TEXT_MAX: usize = 2 * 1024 * 1024;
-/// How many rewritten READYs stay alive, so a hydration of the previous one
-/// still reading its JSON never reads freed memory.
+/// How many rewritten READYs of one account stay alive, so a hydration of the
+/// previous one still reading its JSON never reads freed memory.
 const KEPT: usize = 2;
+/// How many READY texts plugin hooks saw are remembered. Every signed-in
+/// account's session reads its own, at the same time as the others.
+const SEEN_MAX: usize = 16;
 
 static HANDLER: OnceLock<HandlerFn> = OnceLock::new();
 static SUPPLEMENTAL: OnceLock<SupplementalFn> = OnceLock::new();
@@ -50,9 +53,9 @@ static SOURCE: OnceLock<SourceFn> = OnceLock::new();
 static DISPATCH: OnceLock<SourceFn> = OnceLock::new();
 /// The last rewritten READYs, newest last.
 static REWRITTEN: Mutex<Vec<Rewrite>> = Mutex::new(Vec::new());
-/// The last READY text plugin hooks saw, so the handler's later reads of the
-/// same frame don't run them again when they kept it as it was.
-static SEEN: Mutex<Option<Text>> = Mutex::new(None);
+/// The last READY texts plugin hooks saw, newest last, so the handler's later
+/// reads of the same frame don't run them again when they kept it as it was.
+static SEEN: Mutex<Vec<Text>> = Mutex::new(Vec::new());
 
 thread_local! {
    /// Whether this thread is inside the READY handler, whose frame reads are
@@ -83,6 +86,33 @@ impl Text {
 struct Rewrite {
    from: Text,
    json: String,
+   /// The account it signs in.
+   user: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Ready {
+   user: User,
+}
+
+#[derive(serde::Deserialize)]
+struct User {
+   id: String,
+}
+
+/// Keeps `rewrite` and drops its account's oldest past [`KEPT`]. Desktop signs
+/// every account in at once, and one that lost its JSON to another's would read
+/// the original text at the rewritten one's spans, and lose servers.
+fn keep(kept: &mut Vec<Rewrite>, rewrite: Rewrite) {
+   let mut newer = 1;
+   let stale = kept.iter().rposition(|other| {
+      newer += usize::from(other.user == rewrite.user);
+      newer > KEPT
+   });
+   if let Some(stale) = stale {
+      kept.remove(stale);
+   }
+   kept.push(rewrite);
 }
 
 /// Hooks the session's READY handler and the frame text accessor it reads
@@ -179,10 +209,13 @@ fn rewrite(ptr: *const u8, len: usize) -> Option<(*const u8, usize)> {
    let text = Text::of(bytes);
    {
       let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-      if seen.as_ref() == Some(&text) {
+      if seen.contains(&text) {
          return None;
       }
-      *seen = Some(text);
+      if seen.len() == SEEN_MAX {
+         seen.remove(0);
+      }
+      seen.push(text);
    }
    let original = std::str::from_utf8(bytes).ok()?;
    if len > TEXT_MAX {
@@ -193,11 +226,17 @@ fn rewrite(ptr: *const u8, len: usize) -> Option<(*const u8, usize)> {
    let json = gateway::intercept(event, original)?;
    log::info!("ready: READY rewritten ({} KB)", len / 1024);
    let at = (json.as_ptr(), json.len());
-   let mut kept = REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-   kept.push(Rewrite { from: text, json });
-   let stale = kept.len().saturating_sub(KEPT);
-   kept.drain(..stale);
-   drop(kept);
+   let user = serde_json::from_str::<Ready>(original)
+      .ok()
+      .map(|ready| ready.user.id);
+   keep(
+      &mut REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner),
+      Rewrite {
+         from: text,
+         json,
+         user,
+      },
+   );
    Some(at)
 }
 
@@ -249,6 +288,7 @@ fn dispatch_reuses_only_the_frame_that_was_rewritten() {
    REWRITTEN.lock().unwrap().push(Rewrite {
       from: Text::of(&frame),
       json,
+      user: None,
    });
    // SAFETY: both mock accessors borrow this live LEN-byte array.
    unsafe {
@@ -259,6 +299,26 @@ fn dispatch_reuses_only_the_frame_that_was_rewritten() {
       assert_eq!(dispatch_text(frame.as_ptr()), (frame.as_ptr(), frame.len()));
    }
    REWRITTEN.lock().unwrap().clear();
+}
+
+#[test]
+fn an_account_never_drops_anothers_rewrite() {
+   let ready = |user: &str, json: &str| {
+      Rewrite {
+         from: Text::of(json.as_bytes()),
+         json: json.to_owned(),
+         user: Some(user.to_owned()),
+      }
+   };
+   let mut kept = Vec::new();
+   for (user, json) in [("1", "a"), ("2", "b"), ("3", "c"), ("3", "d"), ("3", "e")] {
+      keep(&mut kept, ready(user, json));
+   }
+   let left = kept
+      .iter()
+      .map(|rewrite| rewrite.json.as_str())
+      .collect::<Vec<_>>();
+   assert_eq!(left, ["a", "b", "d", "e"]);
 }
 
 /// Hooks `READY_SUPPLEMENTAL`'s parse, which the session runs on the gateway
