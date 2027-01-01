@@ -32,6 +32,7 @@ mod dearrow;
 mod desktop_themes;
 mod disable_call_idle;
 mod double_click_voice_channel;
+mod draft_splitter;
 mod edit_users;
 mod emoji_spam;
 mod example;

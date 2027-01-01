@@ -261,6 +261,7 @@ impl Patches {
       self.channel = None;
       self.texts.clear();
       self.resent.clear();
+      self.insertions.clear();
       self.late.clear();
       self.composer_width = None;
       self.raised = None;

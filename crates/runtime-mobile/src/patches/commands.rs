@@ -1,10 +1,14 @@
-use std::sync::{
-   Mutex,
-   PoisonError,
-   atomic::{
-      AtomicI64,
-      Ordering,
+use std::{
+   sync::{
+      Mutex,
+      PoisonError,
+      atomic::{
+         AtomicI64,
+         Ordering,
+      },
+      mpsc,
    },
+   time::Duration,
 };
 
 use phoenix_ui_mobile::{
@@ -117,15 +121,143 @@ pub fn remove_wasm_command(id: u64) {
    queue(Job::Suggest);
 }
 
-/// Queues appending `text` to the open message box on the patches worker and
-/// waits for whether a message box was open.
+// Only an empty-box insert needs a round trip through the guest thread. A
+// keyboard edit can be ahead of it in the dispatch queue on either phone.
+pub(super) struct Insertion {
+   target: phoenix_runtime::ComposerTarget,
+   text:   String,
+   ready:  mpsc::Sender<()>,
+}
+
+fn insert_if_empty(target: phoenix_runtime::ComposerTarget, text: &str) -> bool {
+   let Some(input) = target.input else {
+      return false;
+   };
+   if !composer_visible(target) {
+      return false;
+   }
+   let (ready, reply) = mpsc::channel();
+   let id = {
+      let mut state = patches();
+      let id = state.next_id;
+      state.next_id += 1;
+      state.insertions.insert(id, Insertion {
+         target,
+         text: text.to_owned(),
+         ready,
+      });
+      id
+   };
+   // Only the marker crosses the queue. A canceled marker carries no draft.
+   let marker = encode_view_event(id, Prop::CHANGE_TEXT.key(), &Value::Null);
+   if !bridge::inject(&marker) || reply.recv_timeout(Duration::from_secs(2)).is_err() {
+      // Delivery and cancellation take the same lock. If delivery won the
+      // race, its answer is already in the channel.
+      patches().insertions.remove(&id);
+      if reply.try_recv().is_err() {
+         return false;
+      }
+   }
+   let mut current = false;
+   let applied = bridge::apply_ops_with(|| {
+      let state = patches();
+      if state.matches_input(target, text) {
+         current = true;
+         vec![force_text(input, text)]
+      } else {
+         Vec::new()
+      }
+   });
+   current && applied
+}
+
+impl Patches {
+   fn matches_input(&self, target: phoenix_runtime::ComposerTarget, expected: &str) -> bool {
+      !super::SCREEN_GONE.load(Ordering::Acquire)
+         && self.channel.as_deref().and_then(|id| id.parse().ok()) == Some(target.channel)
+         && self.mirror.sole_composer().is_some_and(|(id, text)| {
+            Some(id) == target.input && text == expected
+         })
+   }
+
+   pub(super) fn deliver_insert(&mut self, id: i32, frames: &mut Vec<Vec<u8>>) {
+      let Some(insert) = self.insertions.remove(&id) else {
+         return;
+      };
+      if let Some(input) = insert.target.input
+         && self.matches_input(insert.target, "")
+      {
+         frames.push(change_text(input, &insert.text));
+         self.mirror.set_composer_text(input, insert.text);
+         let _ = insert.ready.send(());
+      }
+   }
+}
+
+#[test]
+fn conditional_insert_checks_keyboard_events_and_cancellation_at_delivery() {
+   use phoenix_ui_mobile::ViewKind;
+   use phoenix_wire::encode_batch;
+
+   let mut state = Patches {
+      channel: Some("12".to_owned()),
+      ..Patches::default()
+   };
+   state.mirror.apply(&[Op::Create {
+      id:    7,
+      kind:  ViewKind::Input,
+      props: vec![(Prop::ACCESSIBILITY_ID, Value::Str("composer".to_owned()))],
+   }], false);
+   let id = super::FIRST_ID;
+   let marker = encode_view_event(id, Prop::CHANGE_TEXT.key(), &Value::Null);
+   let submit = |state: &mut Patches| {
+      let (ready, reply) = mpsc::channel();
+      state.insertions.insert(id, Insertion {
+         target: phoenix_runtime::ComposerTarget {
+            channel: 12,
+            input: Some(7),
+         },
+         text: "part".into(),
+         ready,
+      });
+      reply
+   };
+
+   let reply = submit(&mut state);
+   let typed = change_text(7, "new");
+   let batch = encode_batch(&[marker.clone(), typed.clone()]);
+   assert!(matches!(state.filter(&batch), bridge::Action::Replace(sent) if sent == typed));
+   assert_eq!(state.mirror.composer(), Some((7, "new")));
+   assert!(reply.try_recv().is_err());
+
+   state.mirror.set_composer_text(7, String::new());
+   let reply = submit(&mut state);
+   state.insertions.remove(&id);
+   assert!(matches!(state.filter(&marker), bridge::Action::Drop));
+   assert!(reply.try_recv().is_err());
+   assert_eq!(state.mirror.composer(), Some((7, "")));
+
+   let reply = submit(&mut state);
+   assert!(matches!(state.filter(&marker), bridge::Action::Replace(sent) if sent == change_text(7, "part")));
+   assert_eq!(reply.try_recv(), Ok(()));
+   assert_eq!(state.mirror.composer(), Some((7, "part")));
+}
+
+/// Appends through the worker, or reserves a conditional edit for the pressed box.
 pub fn queue_insert_composer(
    target: Option<phoenix_runtime::ComposerTarget>,
    text: &str,
+   only_if_empty: bool,
 ) -> Result<(), phoenix_runtime::UiRefusal> {
-   let (tx, rx) = std::sync::mpsc::sync_channel(1);
+   if only_if_empty {
+      return target
+         .filter(|&target| insert_if_empty(target, text))
+         .map(|_| ())
+         .ok_or(phoenix_runtime::UiRefusal::Failed);
+   }
+   let (tx, rx) = mpsc::sync_channel(1);
    queue(Job::InsertComposer(target, text.to_owned(), tx));
-   match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+   match rx.recv_timeout(Duration::from_secs(2)) {
       Ok(true) => Ok(()),
       Ok(false) | Err(_) => Err(phoenix_runtime::UiRefusal::Failed),
    }
@@ -168,7 +300,7 @@ pub fn composer_text(target: Option<phoenix_runtime::ComposerTarget>) -> Option<
 pub(super) fn insert_composer(
    target: Option<phoenix_runtime::ComposerTarget>,
    text: &str,
-   answer: &std::sync::mpsc::SyncSender<bool>,
+   answer: &mpsc::SyncSender<bool>,
 ) -> Vec<Op> {
    let Some((input, current)) = composer(target, |(id, text)| (id, text.to_owned())) else {
       let _ = answer.send(false);

@@ -492,6 +492,7 @@ struct Patches {
    suggestions:    commands::Suggestions,
    /// Sends plugins already saw, let through once when Rust gets them back.
    resent:         Vec<Vec<u8>>,
+   insertions:     HashMap<i32, commands::Insertion>,
    /// The user a member or header decoration's place is about, once the
    /// worker read it from Phoenix's cache.
    users:          HashMap<Place, Option<String>>,

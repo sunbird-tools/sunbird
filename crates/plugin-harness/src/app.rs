@@ -2360,6 +2360,11 @@ impl App {
       RECORDER.type_message(text);
    }
 
+   /// Simulates typing after the draft was read but before the next queued edit.
+   pub fn type_before_insert(&self, text: &str) {
+      RECORDER.type_before_insert(text);
+   }
+
    /// The plugin's setting `key`, as its settings page changes it.
    #[must_use]
    pub const fn setting(&self, key: &'static str) -> Setting<'_> {

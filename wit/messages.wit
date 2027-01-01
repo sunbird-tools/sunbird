@@ -28,6 +28,9 @@ interface messages {
    composer-text-in: func(channel: snowflake) -> option<string>;
    /// Confirm the pressed box is still visible without reading its draft.
    composer-visible: func(channel: snowflake) -> bool;
+   /// During a composer press, insert only if that box is still empty when the host edits it.
+   /// False means the host could not confirm the edit. Nothing is sent.
+   insert-composer-in-if-empty: func(channel: snowflake, text: string) -> bool;
    /// True inside a send or request hook run by sent-as. Keep one-shot state for a real send.
    is-preview: func() -> bool;
    /// What sending `text` from the message box at `place` would post: the text past every

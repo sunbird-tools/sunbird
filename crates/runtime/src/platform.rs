@@ -1714,6 +1714,7 @@ pub trait Platform: Sync {
       &self,
       _target: Option<ComposerTarget>,
       _text: &str,
+      _only_if_empty: bool,
    ) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }

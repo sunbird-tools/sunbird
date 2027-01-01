@@ -87,10 +87,11 @@ enum Action {
       done:  mpsc::Sender<()>,
    },
    Insert {
-      front: Option<u64>,
-      text:  String,
-      focus: bool,
-      done:  mpsc::Sender<()>,
+      front:         Option<u64>,
+      text:          String,
+      focus:         bool,
+      only_if_empty: bool,
+      done:          mpsc::Sender<()>,
    },
 }
 
@@ -191,12 +192,18 @@ unsafe extern "C" fn field_detour(
    out
 }
 
-pub fn insert(desktop: &Desktop, channel: Option<u64>, text: &str) -> Result<(), UiRefusal> {
+pub fn insert(
+   desktop: &Desktop,
+   channel: Option<u64>,
+   text: &str,
+   only_if_empty: bool,
+) -> Result<(), UiRefusal> {
    request(desktop, channel, |done| {
       Action::Insert {
          front: phoenix_runtime::account::current_user(),
          text: text.to_owned(),
          focus: false,
+         only_if_empty,
          done,
       }
    })
@@ -223,10 +230,11 @@ pub fn located() -> bool {
 /// waits on that draw.
 pub fn queue(channel: u64, text: &str) {
    enqueue(channel, Action::Insert {
-      front: None,
-      text:  text.to_owned(),
-      focus: true,
-      done:  mpsc::channel().0,
+      front:         None,
+      text:          text.to_owned(),
+      focus:         true,
+      only_if_empty: false,
+      done:          mpsc::channel().0,
    });
 }
 
@@ -475,9 +483,15 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
          Action::Insert {
             text,
             focus: take_focus,
+            only_if_empty,
             done,
             ..
          } => {
+            // An earlier insert in this draw may have changed the editor.
+            // SAFETY: the editor is unleased on GPUI's thread between actions.
+            if only_if_empty && unsafe { crate::modal::editor_text(app, editor) }.as_deref() != Some("") {
+               continue;
+            }
             // SAFETY: as above, on GPUI's thread.
             if unsafe { insert_text(input.insert, editor, app, &text) } {
                focus |= take_focus;

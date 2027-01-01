@@ -1653,8 +1653,9 @@ impl Platform for Desktop {
       &self,
       target: Option<phoenix_runtime::ComposerTarget>,
       text: &str,
+      only_if_empty: bool,
    ) -> Result<(), UiRefusal> {
-      composer::input::insert(self, target.map(|t| t.channel), text)
+      composer::input::insert(self, target.map(|t| t.channel), text, only_if_empty)
    }
 
    #[cfg(any(x86_desktop, arm64_desktop))]

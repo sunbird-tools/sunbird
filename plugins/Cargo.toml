@@ -27,6 +27,7 @@ members  = [
   "desktop-themes",
   "disable-call-idle",
   "double-click-voice-channel",
+  "draft-splitter",
   "edit-users",
   "emoji-spam",
   "example",

@@ -324,8 +324,9 @@ impl Platform for Mobile {
       &self,
       target: Option<phoenix_runtime::ComposerTarget>,
       text: &str,
+      only_if_empty: bool,
    ) -> Result<(), UiRefusal> {
-      patches::commands::queue_insert_composer(target, text)
+      patches::commands::queue_insert_composer(target, text, only_if_empty)
    }
 
    fn fetched_message(&self, id: u64) -> Option<std::sync::Arc<str>> {

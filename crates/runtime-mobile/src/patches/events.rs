@@ -95,6 +95,7 @@ impl Patches {
       };
       let mut changed = false;
       let mut frames = Vec::new();
+      let mut inserts = Vec::new();
       for item in &items {
          if let DispatchEvent::View { node, event, .. } = &item.event {
             self.reply_starts(*node, *event);
@@ -119,6 +120,15 @@ impl Patches {
             frames.push(raw);
             continue;
          };
+         if *node >= FIRST_ID
+            && *event == Prop::CHANGE_TEXT.key()
+            && *payload == Value::Null
+            && !self.handlers.contains_key(node)
+         {
+            inserts.push(*node);
+            changed = true;
+            continue;
+         }
          if *event == Prop::PRESS.key() {
             if let Some(question) = self.confirmations.remove(node) {
                question.confirm(self, &mut frames);
@@ -129,6 +139,10 @@ impl Patches {
             self.press_before_menu(*node);
          }
          changed |= self.take_view(*node, *event, payload, raw, &mut frames);
+      }
+      // Keyboard events can share a batch with the marker.
+      for id in inserts {
+         self.deliver_insert(id, &mut frames);
       }
       if !changed {
          return Action::Pass;

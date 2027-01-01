@@ -144,6 +144,7 @@ struct State {
    composed: Vec<String>,
    /// Unsent drafts survive closing their message boxes.
    drafts:   BTreeMap<u64, String>,
+   typing:   Option<String>,
    /// The banners the plugins showed, as title and body.
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
@@ -344,6 +345,7 @@ impl Recorder {
             copied:   Vec::new(),
             composed: Vec::new(),
             drafts:   BTreeMap::new(),
+            typing:   None,
             banners:  Vec::new(),
             looks:    Vec::new(),
             sounds:   Vec::new(),
@@ -606,6 +608,10 @@ impl Recorder {
             .shows_composer(channel, state.host.desktop())
             .then(|| state.drafts.get(&channel).cloned().unwrap_or_default())
       })
+   }
+
+   pub fn type_before_insert(&self, text: &str) {
+      self.with(|state| state.typing = Some(text.to_owned()));
    }
 
    pub fn type_message(&self, text: &str) {
@@ -1350,6 +1356,7 @@ impl Platform for Recorder {
       &self,
       target: Option<phoenix_runtime::ComposerTarget>,
       text: &str,
+      only_if_empty: bool,
    ) -> Result<(), UiRefusal> {
       record(format!("insert_composer {text:?}"));
       self.with(|state| {
@@ -1360,7 +1367,14 @@ impl Platform for Recorder {
          if !state.discord.shows_composer(id, state.host.desktop()) {
             return Err(UiRefusal::Failed);
          }
-         state.drafts.entry(id).or_default().push_str(text);
+         let draft = state.drafts.entry(id).or_default();
+         if let Some(typed) = state.typing.take() {
+            draft.push_str(&typed);
+         }
+         if only_if_empty && !draft.is_empty() {
+            return Err(UiRefusal::Failed);
+         }
+         draft.push_str(text);
          state.composed.push(text.to_owned());
          Ok(())
       })
