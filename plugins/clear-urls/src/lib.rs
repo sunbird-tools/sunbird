@@ -134,7 +134,7 @@ const SITES: &[Site] = &[
       domains: &["instagram.com", "threads.net", "threads.com"],
       params:  &[
          "xmt", "slof", "cnvx", "igsi", "evlk", "stkn", "rpxt", "srtk", "dlrf", "xtok", "vrfl",
-         "obrf", "exln", "psln", "cplk", "mdxt",
+         "obrf", "exln", "psln", "cplk", "mdxt", "hvrq",
       ],
    },
    Site {
@@ -407,7 +407,7 @@ struct ClearUrls;
 #[sunbird_sdk::plugin(
    grants: [rewrite, messages],
    description: "Removes tracking parameters from links you send and receive",
-   version: "0.4.2",
+   version: "0.4.3",
    author: "amaanq",
 )]
 impl Plugin for ClearUrls {
