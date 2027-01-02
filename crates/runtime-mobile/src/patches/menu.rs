@@ -25,6 +25,7 @@ use phoenix_ui_mobile::Op;
 
 use crate::{
    patches::{
+      ACTIVE,
       Before,
       Handler,
       Patches,
@@ -223,6 +224,9 @@ impl Patches {
       {
          return Vec::new();
       }
+      // Sunbird's own settings open menus too, maybe with no plugin adding
+      // anything, and the sink takes a row's press only while this is set.
+      ACTIVE.store(true, Ordering::Release);
       let rows = items
          .into_iter()
          .enumerate()
@@ -309,6 +313,57 @@ mod tests {
       assert_eq!(patches.open_menu(None, None, items, pending), [] as [Op; 0]);
       assert!(patches.menus.is_empty());
       assert!(matches!(answer.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+   }
+
+   #[test]
+   fn a_row_answers_while_no_plugin_draws_anything() {
+      use phoenix_ui_mobile::Prop;
+      use phoenix_wire::{
+         Value,
+         encode_view_event,
+      };
+
+      use crate::{
+         bridge::{
+            Action,
+            Sink as _,
+         },
+         patches::{
+            patches,
+            sink::PatchSink,
+            worker::queued,
+         },
+      };
+
+      let (answer, _) = open(None, None, options([("Add", false)].into_iter())).unwrap();
+      let Some(Job::Menu {
+         items,
+         answer: pending,
+         ..
+      }) = queued().pop()
+      else {
+         panic!("no queued menu");
+      };
+      let mut state = patches();
+      state.mirror.apply(
+         &[Op::Root { id: 1 }, Op::Children {
+            id:  1,
+            ids: vec![2],
+         }],
+         true,
+      );
+      state.open_menu(None, None, items, pending);
+      let row = state.handlers.iter().find_map(|(&id, handler)| {
+         matches!(handler, Handler::Choice { index: 0, .. }).then_some(id)
+      });
+      drop(state);
+      let press = encode_view_event(row.unwrap(), Prop::PRESS.key(), &Value::Obj(Vec::new()));
+      assert!(matches!(PatchSink.dispatch(&press), Action::Drop));
+      let Some(Job::CloseMenu { menu, index }) = queued().pop() else {
+         panic!("the press did not reach the menu");
+      };
+      patches().close_menu(menu, index);
+      assert_eq!(answer.try_recv(), Ok(0));
    }
 
    #[test]
