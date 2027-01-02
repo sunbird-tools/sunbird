@@ -6,6 +6,7 @@
 //! `scripts/test-plugins.nu` sets up.
 
 mod active_account_badge;
+mod always_animate;
 mod always_expand_roles;
 mod always_super;
 mod anonymise_file_names;

@@ -4,6 +4,8 @@
 #[cfg(desktop_locators)]
 pub mod abi;
 #[cfg(desktop_locators)]
+pub mod animated_images;
+#[cfg(desktop_locators)]
 pub mod autocomplete;
 #[cfg(desktop_locators)]
 pub mod badge;
@@ -1083,6 +1085,18 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          on_profiles_target(ix, || {
             embed_script::embed_script(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "animated images",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            let at = animated_images::animated_images(ix)?;
+            let icon = animated_images::server_icon(ix)?;
+            Ok(format!("{at:x?}, {icon:x?}"))
          })
       },
    },

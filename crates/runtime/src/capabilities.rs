@@ -155,7 +155,8 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::Folders(_)
          | Tweak::VoiceMessageSpectrum
          | Tweak::VoiceMessageWave
-         | Tweak::YoutubeEmbedUnblock => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::YoutubeEmbedUnblock
+         | Tweak::AnimateImages => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -187,6 +188,7 @@ impl Tweak {
          | Self::VoiceMessageWave
          | Self::YoutubeEmbedAds
          | Self::YoutubeEmbedUnblock
+         | Self::AnimateImages
             if arch != "x86_64" || !matches!(os, "windows" | "linux") =>
          {
             Err(UiRefusal::NotOnThisPlatform)

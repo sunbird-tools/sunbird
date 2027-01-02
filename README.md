@@ -126,6 +126,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 
 | Plugin | What it does |
 |---|---|
+| [`always-animate`](plugins/always-animate) | Plays animated avatars, decorations, server icons and banners all the time, not only while you hover them (Windows and Linux x86-64, off by default) |
 | [`always-expand-roles`](plugins/always-expand-roles) | Always expands the role list in profile popouts (Desktop) |
 | [`audio-spectrum`](plugins/audio-spectrum) | Shows a live spectrum, waveform or both on playing voice messages (Windows and Linux x86-64) |
 | [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
