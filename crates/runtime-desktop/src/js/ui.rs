@@ -2745,16 +2745,10 @@ fn profile_sections<'js>(
 /// `phoenix.ui.hide`. `dm.call` hides the voice and video buttons together,
 /// since one function builds both.
 fn hide<'js>(ctx: &Ctx<'js>, plugin: &str, id: &str) -> rquickjs::Result<Function<'js>> {
-   match id {
-      "composer.gift" => hold_handle(ctx, plugin, Hold::HiddenGift),
-      "dm.call" => hold_handle(ctx, plugin, Hold::HiddenCalls),
-      _ => {
-         let Some(row) = crate::composer::Row::named(id) else {
-            return noop_handle(ctx);
-         };
-         hold_handle(ctx, plugin, Hold::HiddenRow(row))
-      },
-   }
+   let Some(hold) = holds::hidden(id) else {
+      return noop_handle(ctx);
+   };
+   hold_handle(ctx, plugin, hold)
 }
 
 /// A remover for `hold`, or one that does nothing where this build lacks it.

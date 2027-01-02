@@ -185,6 +185,22 @@ fn page(name: &str, tree: u64) -> Option<PageModalSpec> {
    })
 }
 
+/// A read-only notice, or a section heading when a plain notice has no description.
+fn notice_section(setting: &phoenix_runtime::Setting, danger: bool) -> ModalSection {
+   if !danger && setting.description.as_deref().is_none_or(str::is_empty) {
+      ModalSection::Text {
+         title: Some(setting.title.clone()),
+         text:  String::new(),
+      }
+   } else {
+      ModalSection::Notice {
+         title:  setting.title.clone(),
+         text:   setting.description.clone().unwrap_or_default(),
+         danger,
+      }
+   }
+}
+
 /// What the plugin is, reaches, supports on desktop, and last failed with.
 fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    let mut about = Vec::new();
@@ -329,13 +345,7 @@ fn setting_section(
          }
       },
       Control::Shortcut { keys, default } => shortcut_section(plugin, key, setting, keys, default),
-      Control::Notice { danger } => {
-         ModalSection::Notice {
-            title:  setting.title.clone(),
-            text:   setting.description.clone().unwrap_or_default(),
-            danger: *danger,
-         }
-      },
+      Control::Notice { danger } => notice_section(setting, *danger),
       Control::Text(value) => field_section(plugin, setting, value.clone()),
       Control::Slider {
          value,

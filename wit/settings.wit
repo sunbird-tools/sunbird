@@ -65,7 +65,8 @@ interface settings {
       /// Six hex digits prefixed with #. Reads and writes as value.text.
       color(string),
       multiselect(multiselect),
-      /// Read-only, true for a danger notice.
+      /// Read-only, true for a danger notice. A plain notice with no description is a section
+      /// heading on desktop plugin pages.
       notice(bool),
    }
 

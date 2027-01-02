@@ -10,7 +10,7 @@ use std::{
       OnceLock,
       PoisonError,
       atomic::{
-         AtomicU8,
+         AtomicU16,
          Ordering,
       },
    },
@@ -158,57 +158,117 @@ pub fn hide_gift(hide: bool) -> bool {
    true
 }
 
-/// DM sidebar rows `phoenix.ui.hide` takes by name.
+/// Views `phoenix.ui.hide` takes by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
    Nitro,
    Shop,
    Quests,
+   Discover,
+   ComposerApps,
+   ComposerEmoji,
+   ComposerStickers,
+   ComposerGifs,
+   ProfileStyles,
+   ProfileShop,
+   ProfileWishlist,
 }
 
 impl Row {
-   const ALL: [Self; 3] = [Self::Nitro, Self::Shop, Self::Quests];
-
    pub fn named(name: &str) -> Option<Self> {
       match name {
          "dm.nitro" => Some(Self::Nitro),
          "dm.shop" => Some(Self::Shop),
          "dm.quests" => Some(Self::Quests),
+         "rail.discover" => Some(Self::Discover),
+         "composer.apps" => Some(Self::ComposerApps),
+         "composer.emoji" => Some(Self::ComposerEmoji),
+         "composer.stickers" => Some(Self::ComposerStickers),
+         "composer.gifs" => Some(Self::ComposerGifs),
+         "profile.styles" => Some(Self::ProfileStyles),
+         "profile.shop" => Some(Self::ProfileShop),
+         "profile.wishlist" => Some(Self::ProfileWishlist),
          _ => None,
       }
    }
 
-   /// The `Div::id`s that draw the row.
-   const fn ids(self) -> &'static [&'static [u8]] {
-      match self {
-         Self::Nitro => &[b"dm-nitro-row"],
-         Self::Shop => &[b"dm-shop-row", b"dm-shop-row-item"],
-         Self::Quests => &[b"dm-quests"],
-      }
+   /// Whether this is a DM list row, which the `Div::id` hook also hides.
+   pub const fn is_dm(self) -> bool {
+      matches!(self, Self::Nitro | Self::Shop | Self::Quests)
    }
 
-   const fn bit(self) -> u8 {
+   /// Whether this is one of the message box's short-named buttons.
+   const fn is_composer_button(self) -> bool {
+      matches!(
+         self,
+         Self::ComposerApps | Self::ComposerEmoji | Self::ComposerStickers | Self::ComposerGifs
+      )
+   }
+
+   const fn bit(self) -> u16 {
       1 << self as u8
    }
 }
 
 /// The [`Row`]s plugins hold hidden, one bit each.
-static HIDDEN_ROWS: AtomicU8 = AtomicU8::new(0);
+static HIDDEN_ROWS: AtomicU16 = AtomicU16::new(0);
 
 /// Hides exactly `rows`, redrawing when that changes what shows.
 pub fn hide_rows(rows: impl Iterator<Item = Row>) {
    let bits = rows.fold(0, |bits, row| bits | row.bit());
    if HIDDEN_ROWS.swap(bits, Ordering::AcqRel) != bits {
+      crate::redraw::invalidate_or_fallback(&[
+         crate::redraw::Target::Messages,
+         crate::redraw::Target::Channels,
+         crate::redraw::Target::Dms,
+         crate::redraw::Target::ServerRail,
+         crate::redraw::Target::Profiles,
+         crate::redraw::Target::Overlays,
+      ]);
       crate::accessories::invalidate_discord_windows();
+      crate::mana_theme::request_apply();
    }
 }
 
-fn row_hidden(id: &[u8]) -> bool {
+/// Whether any hidden row is held, so the element layout hook has to run.
+pub fn hiding() -> bool {
+   HIDDEN_ROWS.load(Ordering::Acquire) != 0
+}
+
+/// Whether the profile styles sidebar is held hidden.
+pub fn profile_styles_hidden() -> bool {
+   HIDDEN_ROWS.load(Ordering::Acquire) & Row::ProfileStyles.bit() != 0
+}
+
+/// Whether the profile's Wishlist tab is held hidden.
+pub fn profile_wishlist_hidden() -> bool {
+   HIDDEN_ROWS.load(Ordering::Acquire) & Row::ProfileWishlist.bit() != 0
+}
+
+/// Whether the view with `id` is a held-hidden row or panel. The short
+/// composer button ids also need a message box ancestor in `names`.
+pub fn row_hidden<'a>(id: &[u8], names: impl Iterator<Item = &'a [u8]>) -> bool {
    let bits = HIDDEN_ROWS.load(Ordering::Acquire);
-   bits != 0
-      && Row::ALL
-         .into_iter()
-         .any(|row| bits & row.bit() != 0 && row.ids().contains(&id))
+   if bits == 0 {
+      return false;
+   }
+   let row = match id {
+      b"dm-nitro-row" => Row::Nitro,
+      b"dm-shop-row" | b"dm-shop-row-item" => Row::Shop,
+      b"dm-quests" => Row::Quests,
+      b"rail-discover" => Row::Discover,
+      b"apps" => Row::ComposerApps,
+      b"emoji" => Row::ComposerEmoji,
+      b"sticker" => Row::ComposerStickers,
+      b"gif" => Row::ComposerGifs,
+      b"wys-panel" | b"wys-panel-closing" | b"wys-show-styles-tab" => Row::ProfileStyles,
+      b"prof-shop" => Row::ProfileShop,
+      _ => return false,
+   };
+   if row.is_composer_button() && !names.into_iter().any(|name| name == b"composer-area") {
+      return false;
+   }
+   bits & row.bit() != 0
 }
 
 pub mod buttons {
@@ -855,11 +915,11 @@ pub mod buttons {
       }
       // SAFETY: the id, `len` bytes.
       let id = unsafe { std::slice::from_raw_parts(id, len) };
-      if super::row_hidden(id) {
+      let in_bar = PANE.get() != 0;
+      if super::row_hidden(id, in_bar.then_some(b"composer-area".as_slice()).into_iter()) {
          // SAFETY: `out` holds the div `Div::id` just returned.
          style_div(unsafe { &mut *out }, |s| s.set(s.at.display, DISPLAY_NONE));
       }
-      let in_bar = PANE.get() != 0;
       let in_panel = crate::user_panel::inside();
       #[cfg(any(x86_desktop, arm64_desktop))]
       let in_box = in_bar || super::input::in_field();
@@ -1429,5 +1489,49 @@ mod picker_tests {
       assert_eq!(Picker::named("emoji").unwrap().shortcut(), (b"e", false));
       assert_eq!(Picker::named("enter"), None);
       assert_eq!(Picker::named(""), None);
+   }
+}
+
+#[cfg(test)]
+mod row_tests {
+   use super::Row;
+
+   #[test]
+   fn every_hide_row_has_its_own_bit() {
+      let names = [
+         "dm.nitro",
+         "dm.shop",
+         "dm.quests",
+         "rail.discover",
+         "composer.apps",
+         "composer.emoji",
+         "composer.stickers",
+         "composer.gifs",
+         "profile.styles",
+         "profile.shop",
+         "profile.wishlist",
+      ];
+      let mut seen = 0_u16;
+      for name in names {
+         let bit = Row::named(name).expect(name).bit();
+         assert_eq!(seen & bit, 0, "{name}");
+         seen |= bit;
+      }
+   }
+
+   #[test]
+   fn short_composer_ids_need_the_composer_area() {
+      let _guard = crate::mana_theme::tests::TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let previous = super::HIDDEN_ROWS.swap(
+         super::Row::ComposerApps.bit(),
+         std::sync::atomic::Ordering::AcqRel,
+      );
+      let in_box = super::row_hidden(b"apps", [b"composer-area".as_slice()].into_iter());
+      let elsewhere = super::row_hidden(b"apps", [b"app-body".as_slice()].into_iter());
+      super::HIDDEN_ROWS.store(previous, std::sync::atomic::Ordering::Release);
+      assert!(in_box);
+      assert!(!elsewhere);
    }
 }

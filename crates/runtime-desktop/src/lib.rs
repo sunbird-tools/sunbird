@@ -1567,14 +1567,7 @@ impl Platform for Desktop {
    }
 
    fn hide(&self, plugin: &str, id: &str) -> Result<Holding, UiRefusal> {
-      let hold = match id {
-         "composer.gift" => Hold::HiddenGift,
-         "dm.call" => Hold::HiddenCalls,
-         _ => {
-            let row = composer::Row::named(id).ok_or(UiRefusal::NotOnThisPlatform)?;
-            Hold::HiddenRow(row)
-         },
-      };
+      let hold = holds::hidden(id).ok_or(UiRefusal::NotOnThisPlatform)?;
       holds::take(plugin, hold)
          .map(Holding::Hidden)
          .ok_or(UiRefusal::NotFoundInThisBuild)

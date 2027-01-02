@@ -138,6 +138,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`fake-profile-themes`](plugins/fake-profile-themes) | Shows profile theme colors encoded in invisible 3y3 text in a bio |
 | [`game-activity-toggle`](plugins/game-activity-toggle) | Adds a game activity button next to Mute button (Desktop) |
 | [`gif-paste`](plugins/gif-paste) | Puts a GIF chosen in the picker into the message box instead of sending it (Desktop) |
+| [`hide-buttons`](plugins/hide-buttons) | Hides Discover, the message box's Apps, Emoji, Stickers and GIFs buttons, Speak Message, Apps and Share Link in message context menus, and the profile's Wishlist tab, Nitro sidebar and Shop button (Desktop) |
 | [`hide-composer-buttons`](plugins/hide-composer-buttons) | Hides extra buttons in the message bar (Gift, Voice Message, etc.) |
 | [`hide-messages`](plugins/hide-messages) | Adds Hide message to the message menu, which hides it on this device until Discord restarts |
 | [`horizontal-server-list`](plugins/horizontal-server-list) | Shows the server list in a row across the top or bottom of the window (Desktop) |

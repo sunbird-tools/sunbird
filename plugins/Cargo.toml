@@ -40,6 +40,7 @@ members  = [
   "gif-paste",
   "gif-shuffle",
   "global-badges",
+  "hide-buttons",
   "hide-composer-buttons",
   "hide-media",
   "hide-messages",

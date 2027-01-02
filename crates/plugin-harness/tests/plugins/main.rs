@@ -45,6 +45,7 @@ mod gif_names;
 mod gif_paste;
 mod gif_shuffle;
 mod global_badges;
+mod hide_buttons;
 mod hide_composer_buttons;
 mod hide_media;
 mod hide_messages;

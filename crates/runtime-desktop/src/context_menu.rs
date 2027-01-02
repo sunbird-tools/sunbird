@@ -29,6 +29,7 @@ use std::{
       atomic::{
          AtomicBool,
          AtomicU64,
+         AtomicU8,
          AtomicUsize,
          Ordering,
       },
@@ -288,6 +289,136 @@ pub fn supports(target: MenuTarget) -> bool {
 /// Whether at least one of the non-message context menus was hooked.
 pub fn supports_target_menus() -> bool {
    TARGET_ORIG.iter().any(|slot| slot.get().is_some())
+}
+
+/// Native message menu rows `phoenix.ui.hide` takes by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuRow {
+   Tts,
+   Apps,
+   ShareLink,
+}
+
+impl MenuRow {
+   const ALL: [Self; 3] = [Self::Tts, Self::Apps, Self::ShareLink];
+
+   pub fn named(name: &str) -> Option<Self> {
+      match name {
+         "message.menu.tts" => Some(Self::Tts),
+         "message.menu.apps" => Some(Self::Apps),
+         "message.menu.share-link" => Some(Self::ShareLink),
+         _ => None,
+      }
+   }
+
+   const fn bit(self) -> u8 {
+      1 << self as u8
+   }
+
+   fn matches(self, syms: &MenuSymbols, item: &[u8], id: Option<&str>, apps: &str) -> bool {
+      match self {
+         Self::Tts => id == Some("tts"),
+         Self::Apps => {
+            id == Some("apps")
+               || syms.labelled(item)
+                  && syms.label(item).is_some_and(|text| text == apps)
+         },
+         Self::ShareLink => id == Some("share-link"),
+      }
+   }
+}
+
+/// The [`MenuRow`]s plugins hold hidden, one bit each.
+static HIDDEN_MENU_ROWS: AtomicU8 = AtomicU8::new(0);
+
+/// Hides exactly `rows` from native message menus.
+pub fn hide_rows(rows: impl Iterator<Item = MenuRow>) {
+   HIDDEN_MENU_ROWS.store(rows.fold(0, |bits, row| bits | row.bit()), Ordering::Release);
+}
+
+impl MenuSymbols {
+   /// The inline `smol_str` id `with_id` gave `item`, when it is short enough
+   /// to be kept inline.
+   fn item_id<'a>(&self, item: &'a [u8]) -> Option<&'a str> {
+      let at = self.id_offset?;
+      let len = usize::from(*item.get(at)?);
+      if len > 22 {
+         return None;
+      }
+      std::str::from_utf8(item.get(at + 1..at + 1 + len)?).ok()
+   }
+
+   /// Whether `item` is an action or a submenu, whose props hold a label.
+   fn labelled(&self, item: &[u8]) -> bool {
+      item.starts_with(&self.layout.action_tag.to_ne_bytes())
+         || self
+            .submenu
+            .is_some_and(|submenu| item.starts_with(&submenu.tag.to_ne_bytes()))
+   }
+}
+
+/// Drops the native message menu rows plugins hold hidden from `vec`.
+///
+/// The rows left out are not dropped, only left past the shortened length,
+/// because Discord's `MenuItem` drop is not located. Menus rebuild each
+/// frame while open, so this leaks a little memory for as long as a menu
+/// with a hidden row stays open.
+///
+/// # Safety
+///
+/// `vec` is the live `Vec<MenuItem>` a message menu builder just returned.
+unsafe fn hide_menu_rows(syms: &MenuSymbols, vec: *mut RawMenuVec) {
+   let bits = HIDDEN_MENU_ROWS.load(Ordering::Acquire);
+   if vec.is_null() || bits == 0 {
+      return;
+   }
+   let size = syms.layout.size;
+   if size == 0 || size > layout::SCRATCH_CAP {
+      return;
+   }
+   // SAFETY: `vec` is the live `Vec<MenuItem>` a builder just returned.
+   let list = unsafe { &*vec };
+   if list.len == 0 || list.len > list.cap {
+      return;
+   }
+   let Some(bytes) = list.len.checked_mul(size) else {
+      return;
+   };
+   let data = list.ptr.cast::<u8>();
+   if data.is_null()
+      || !data.addr().is_multiple_of(align_of::<u64>())
+      || data.addr().checked_add(bytes).is_none()
+   {
+      return;
+   }
+   let len = list.len;
+   let apps = if bits & MenuRow::Apps.bit() != 0 {
+      APPS_ROW.text()
+   } else {
+      String::new()
+   };
+   let mut kept = 0;
+   for read in 0..len {
+      // SAFETY: each item is `size` bytes inside the vec's allocation.
+      let item = unsafe { std::slice::from_raw_parts(data.add(read * size), size) };
+      let id = syms.item_id(item);
+      let hidden = !syms.is_separator(item)
+         && MenuRow::ALL
+            .into_iter()
+            .any(|row| bits & row.bit() != 0 && row.matches(syms, item, id, &apps));
+      if !hidden {
+         if kept != read {
+            // SAFETY: both slots are inside the vec's allocation, and the
+            // source comes after the destination so the copy does not overlap
+            // backwards.
+            unsafe { ptr::copy(data.add(read * size), data.add(kept * size), size) };
+         }
+         kept += 1;
+      }
+   }
+   // SAFETY: `vec` is the live `Vec<MenuItem>`; only its first `kept` items
+   // are dropped when it is dropped.
+   unsafe { (*vec).len = kept };
 }
 
 /// What a menu is on, which is what its rows act on.
@@ -1125,6 +1256,12 @@ unsafe extern "C" fn search_menu_detour(
       });
    // SAFETY: forwards all arguments verbatim to the original menu builder.
    let out = unsafe { orig(sret, message, a2, a3, s0, s1, s2, s3) };
+   if !sret.is_null()
+      && let Some(syms) = MENU_SYMS.get()
+   {
+      // SAFETY: `sret` is the builder's `Vec<MenuItem>`.
+      let _ = std::panic::catch_unwind(|| unsafe { hide_menu_rows(syms, sret) });
+   }
    if let Some((syms, target)) = target
       && !sret.is_null()
    {
@@ -1181,6 +1318,10 @@ unsafe extern "C" fn build_context_menu_detour(
    };
    // SAFETY: forwards all arguments verbatim to the original menu builder.
    let out = unsafe { orig_build(sret, input, a2, a3, s0, s1, s2, s3) };
+   if !sret.is_null() {
+      // SAFETY: `sret` is the builder's `Vec<MenuItem>`.
+      let _ = std::panic::catch_unwind(|| unsafe { hide_menu_rows(syms, sret) });
+   }
 
    if !sret.is_null()
       && let Some(press) = double_click::take_press(message_id)
@@ -2142,6 +2283,9 @@ const fn label(key: &'static str, hash: u64, english: &'static str) -> Label {
    Label { key, hash, english }
 }
 
+/// The Apps submenu in the message menu carries no row id.
+const APPS_ROW: Label = label("APPS", 0x7277_1540_44E4_783C, "Apps");
+
 /// Discord's rows by the names `action.place` takes. Few have an id, so they
 /// are told apart by label.
 const ROWS: &[(&str, &[Label])] = &[
@@ -2818,6 +2962,12 @@ mod arm64 {
       };
       // SAFETY: forwards every register to the original builder.
       let mut out = unsafe { orig(input, a1, a2, a3, a4, a5, a6, a7, f0, f1, f2, f3) };
+      if let Some(syms) = MENU_SYMS.get() {
+         // SAFETY: `out` is the builder's `Vec<MenuItem>`.
+         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            super::hide_menu_rows(syms, &raw mut out);
+         }));
+      }
       if let (Some((message, channel)), Some(syms)) = (ids, MENU_SYMS.get()) {
          if let Some(press) = crate::double_click::take_press(message)
             && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
