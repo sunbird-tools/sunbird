@@ -988,7 +988,7 @@ fn append_drawn(
       }
       if !spaced
          && let Some(fns) = &nodes.text
-         && (first || after_text)
+         && ((first && row != NameRow::Member) || after_text)
          && !item.icons.is_empty()
       {
          node = append_text(node, nodes.child_node, fns, " ", None, false, None);
@@ -1321,5 +1321,72 @@ mod tests {
       let cut = SmolStr::new(&"é".repeat(SmolStr::MAX));
       let len = usize::from_ne_bytes(cut.0[16..].try_into().unwrap());
       assert_eq!(len, SmolStr::MAX);
+   }
+
+   thread_local! {
+      static PUSHED_TEXT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+      static PUSHED_SVGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+   }
+
+   unsafe extern "C" fn fake_child(node: *mut c_void, _child: *mut c_void) -> *mut c_void {
+      node
+   }
+
+   unsafe extern "C" fn fake_svg_new(leaf: *mut u8, _: *const u8, _: usize, _: f32) -> *mut u8 {
+      leaf
+   }
+
+   unsafe extern "C" fn fake_push_svg(node: *mut c_void, _leaf: *mut u8) -> *mut c_void {
+      PUSHED_SVGS.set(PUSHED_SVGS.get() + 1);
+      node
+   }
+
+   unsafe extern "C" fn fake_text_new() -> *mut c_void {
+      8 as *mut c_void
+   }
+
+   unsafe extern "C" fn fake_text_color(node: *mut c_void, _: u32) -> *mut c_void {
+      node
+   }
+
+   unsafe extern "C" fn fake_push_text(node: *mut c_void, text: *const SmolStr) -> *mut c_void {
+      // SAFETY: `append_text` passes a live `SmolStr` of at most the inline size.
+      let text = unsafe { &*text };
+      let len = usize::from(text.0[0]);
+      PUSHED_TEXT.with_borrow_mut(|all| {
+         all.push(String::from_utf8_lossy(&text.0[1..=len]).into_owned());
+      });
+      node
+   }
+
+   #[test]
+   fn member_icon_gets_no_space_before_it() {
+      let nodes = Nodes {
+         child_node: fake_child,
+         svg_new:    fake_svg_new,
+         push_svg:   fake_push_svg,
+         svg_color:  0,
+         text:       Some(TextFns {
+            new:   fake_text_new,
+            color: fake_text_color,
+            push:  fake_push_text,
+            style: None,
+            node:  None,
+         }),
+      };
+      let icon = crate::gpui::Icon {
+         frames:   std::sync::Arc::from(["M0 0"]),
+         frame_ms: 1,
+         color:    None,
+         uri:      None,
+         radius:   0,
+      };
+      let drawn = vec![RenderedAccessory {
+         icons: vec![icon],
+         ..RenderedAccessory::default()
+      }];
+      append_drawn(&nodes, 8 as *mut c_void, drawn, 16.0, NameRow::Member);
+      assert_eq!(PUSHED_SVGS.get(), 1);
+      assert_eq!(PUSHED_TEXT.take(), Vec::<String>::new());
    }
 }
