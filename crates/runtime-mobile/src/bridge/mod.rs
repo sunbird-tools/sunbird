@@ -293,7 +293,8 @@ pub fn apply_ops(ops: Vec<Op>) -> bool {
 /// change between building and sending.
 pub fn apply_ops_with(build: impl FnOnce() -> Vec<Op>) -> bool {
    let _guard = UI_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-   send_ops(build())
+   let ops = build();
+   ops.is_empty() || send_ops(ops)
 }
 
 fn send_ops(mut ops: Vec<Op>) -> bool {

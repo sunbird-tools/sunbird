@@ -24,7 +24,7 @@ struct Options {
    #[setting(
       key = "wave",
       title = "Wave",
-      description = "Draw the waveform over the bars",
+      description = "Draw the waveform over the bars, or move the bars with it on Android",
       default = false
    )]
    wave:     bool,
@@ -55,9 +55,9 @@ struct AudioSpectrum;
    settings: Options,
    grants: [],
    description: "Show a live spectrum, waveform or both on playing voice messages",
-   version: "0.1.0",
-   platform: ["windows-x86_64", "linux-x86_64"],
-   min_sunbird: "2026.12.27.0217",
+   version: "0.2.0",
+   platform: ["android-arm64", "windows-x86_64", "linux-x86_64"],
+   min_sunbird: "2026.12.27.1133",
    enabled: false,
    author: "DarkPhilosophy",
 )]

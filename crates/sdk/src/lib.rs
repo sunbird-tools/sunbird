@@ -245,9 +245,11 @@ names! {
       /// Desktop.
       FolderForceOpen = "folder-force-open",
       /// The bars of a voice message that plays are as tall as each pitch is loud, low ones on the
-      /// left. x86-64 Windows and Linux.
+      /// left. Windows and Linux x86-64, and some Discord versions on Android arm64. The others
+      /// there keep Discord's bars.
       VoiceMessageSpectrum = "voice-message-spectrum",
-      /// The wave of a voice message that plays is a line over its bars. x86-64 Windows and Linux.
+      /// Draw the waveform over the bars on Windows and Linux x86-64, or move the bars with it on
+      /// the same versions on Android arm64.
       VoiceMessageWave = "voice-message-wave",
    }
 }

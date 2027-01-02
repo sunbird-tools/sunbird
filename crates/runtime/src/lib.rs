@@ -76,6 +76,7 @@ pub mod timestamps;
 pub mod traffic;
 pub mod update;
 pub mod wasm;
+pub mod waveform;
 
 /// Document-start filter for `YouTube` embeds. Desktop also parses inline player data.
 #[cfg(any(target_os = "android", all(x86_desktop, any(windows, target_os = "linux"))))]

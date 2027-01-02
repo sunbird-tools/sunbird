@@ -275,15 +275,13 @@ impl Patches {
       let mut list_updates: HashSet<i32> = HashSet::new();
       // Read before the mirror takes the new ids.
       let renaming = self.renamed(&ops);
-      let mut extra_deletes;
-      {
+      let (mut extra, extra_deletes) = {
          let (created, deleted) = self.mirror.apply(&ops, phoenix_runtime::remote::enabled());
          if let Some(found) = self.mirror.root() {
             ROOT_ID.store(found, Ordering::Release);
             self.note_root_ready();
          }
-         let renamed;
-         (extra_deletes, renamed) = self.forget(&deleted, renaming, &created, &mut touched);
+         let (mut extra_deletes, renamed) = self.forget(&deleted, renaming, &created, &mut touched);
          self.track_texts(&ops, &created, &deleted);
          let named = self.named(&created, renamed);
 
@@ -302,13 +300,13 @@ impl Patches {
          );
          extra_deletes.extend(self.replace_names(&ops, &mut mine, &mut touched));
          extra_deletes.extend(self.settle_textless(&ops, &mut mine, &mut touched));
-      }
+         (self.follow_bars(&ops, &created, &deleted), extra_deletes)
+      };
 
       let composer_slash = self
          .mirror
          .composer()
          .is_some_and(|(_, text)| text.starts_with('/'));
-      let mut extra = Vec::new();
       if !self.commands.is_empty()
          && self.suggestions.scroll.is_some()
          && (self.has_suggestions() || composer_slash)

@@ -294,7 +294,7 @@ pub fn running() -> Option<String> {
 }
 
 /// What the running APK's manifest says.
-fn installed() -> Result<&'static Info, String> {
+pub fn installed() -> Result<&'static Info, String> {
    if let Some(info) = INSTALLED.get() {
       return Ok(info);
    }

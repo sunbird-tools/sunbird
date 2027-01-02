@@ -169,6 +169,13 @@ pub fn is_module(head: &[u8], module: Module) -> bool {
    table().and_then(|host| host.module(module)) == Some(called)
 }
 
+/// Numbers every name, as some Discord build could.
+#[cfg(test)]
+pub fn load_any() {
+   let names = phoenix_wire::names::all();
+   keep(&names, (1..).map(Some).take(names.len()).collect());
+}
+
 fn keep(names: &[&str], numbers: Vec<Option<u16>>) {
    for (name, number) in names.iter().zip(&numbers) {
       if number.is_none() {
