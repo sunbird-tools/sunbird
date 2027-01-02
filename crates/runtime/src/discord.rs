@@ -253,6 +253,36 @@ fn unescaped(path: &str) -> String {
    String::from_utf8_lossy(&out).to_ascii_lowercase()
 }
 
+/// Whether `path` targets Discord's preloaded user settings endpoint after
+/// percent-decoding and segment normalization.
+#[must_use]
+pub fn is_voice_settings_path(path: &str) -> bool {
+   let route = path.split(['?', '#']).next().unwrap_or(path);
+   let decoded = unescaped(route);
+   let mut segments = Vec::new();
+   for segment in decoded.split(['/', '\\']) {
+      match segment {
+         "" | "." => {},
+         ".." => {
+            segments.pop();
+         },
+         part => segments.push(part),
+      }
+   }
+   let without_api = segments.strip_prefix(&["api"]).unwrap_or(&segments);
+   let tail = match without_api {
+      [ver, rest @ ..]
+         if ver.starts_with('v')
+            && ver.len() > 1
+            && ver[1..].bytes().all(|byte| byte.is_ascii_digit()) =>
+      {
+         rest
+      },
+      rest => rest,
+   };
+   tail == ["users", "@me", "settings-proto", "1"]
+}
+
 /// Whether an `onRequest` hook may send a request for `from` to `to` under
 /// the same API base instead.
 ///
@@ -693,6 +723,8 @@ pub struct InFlight {
    awaited: Vec<mpsc::Sender<i32>>,
    /// How Free Listen Along answers it, when it is a Spotify request.
    spotify: SpotifyAnswer,
+   /// Sole account for a settings request, rechecked before applying local levels.
+   voice_owner: Option<u64>,
 }
 
 impl InFlight {
@@ -965,6 +997,7 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
          at: Instant::now(),
          logged: None,
          awaited: Vec::new(),
+         voice_owner: None,
          spotify,
       });
    }
@@ -981,8 +1014,16 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
       .into_iter()
       .map(|awaited| awaited.status)
       .collect::<Vec<_>>();
-   (!hooks.is_empty() || !awaited.is_empty()).then(|| {
+   let voice_owner = if is_voice_settings_path(bare)
+      && (method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("PATCH"))
+   {
+      crate::platform().and_then(crate::Platform::voice_settings_owner)
+   } else {
+      None
+   };
+   (!hooks.is_empty() || !awaited.is_empty() || voice_owner.is_some()).then(|| {
       InFlight {
+         voice_owner,
          method: method.to_owned(),
          path: path.to_owned(),
          hooks,
@@ -1015,6 +1056,7 @@ pub fn watch_logged(
    };
    let mut in_flight = watched.unwrap_or_else(|| {
       InFlight {
+         voice_owner: None,
          method:  method.to_owned(),
          path:    path.to_owned(),
          hooks:   Vec::new(),
@@ -1141,6 +1183,8 @@ pub struct HookedResponse {
    /// What to deliver when the hooks were cut short.
    original: (i32, Vec<u8>),
    request:  String,
+   /// An original with local levels restored if a plugin hook times out.
+   fallback: Option<oneshot::Receiver<(u64, Vec<u8>)>>,
 }
 
 impl HookedResponse {
@@ -1159,13 +1203,27 @@ impl HookedResponse {
          let _ = awaited.send(status);
       }
       let (sender, hooked) = oneshot::channel();
+      let owner = in_flight.voice_owner.filter(|_| (200..300).contains(&status));
+      let snapshot = in_flight.method.eq_ignore_ascii_case("GET");
+      let merge = move |owner, body: &[u8]| {
+         crate::platform()?.merge_voice_response(owner, snapshot, body)
+      };
+      let (reserve, fallback) = owner
+         .filter(|_| !in_flight.hooks.is_empty())
+         .map(|_| oneshot::channel())
+         .unzip();
       let response = Self {
          hooked,
          deadline: ResponseDeadline::after(wait),
          original: (status, body.clone()),
          request: format!("{} {}", in_flight.method, in_flight.path),
+         fallback,
       };
-      let done = Box::new(move |replacement, body| {
+      let done = Box::new(move |replacement, body: Vec<u8>| {
+         let body = owner
+            .filter(|_| (200..300).contains(&replacement))
+            .and_then(|owner| merge(owner, &body))
+            .unwrap_or(body);
          // A delayed poll can find both timers and the answer ready.
          let now = Instant::now();
          if now.duration_since(started) < wait {
@@ -1177,7 +1235,16 @@ impl HookedResponse {
             let _ = sender.send((code, body));
          }
       });
-      let start = move || start_response_hooks(in_flight, status, body, done);
+      let start = move || {
+         // Only a plugin hook can hold up a started response. Prepare its fallback
+         // here so a timeout never reads SQLite on Discord's network thread.
+         if let (Some(tx), Some(owner)) = (reserve, owner)
+            && let Some(updated) = merge(owner, &body)
+         {
+            let _ = tx.send((owner, updated));
+         }
+         start_response_hooks(in_flight, status, body, done);
+      };
       (response, start)
    }
 
@@ -1195,6 +1262,12 @@ impl HookedResponse {
          "discord onResponse: {} timed out, delivering original",
          self.request
       );
+      if let Some(rx) = &mut self.fallback
+         && let Ok(Some((owner, body))) = rx.try_recv()
+         && crate::platform().and_then(crate::Platform::voice_settings_owner) == Some(owner)
+      {
+         return Some((self.original.0, body));
+      }
       Some(mem::take(&mut self.original))
    }
 

@@ -1526,6 +1526,16 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
    }
 }
 
+/// A pending replacement makes the installed component unreliable for early setup.
+pub(crate) fn replacing_component(home: &Path, name: &str) -> bool {
+   let dir = home.join(STAGED);
+   fs::read_to_string(dir.join(STAGED_FOR))
+      .is_ok_and(|version| !version.trim().is_empty() && version.trim() <= VERSION)
+      && ["wasm", "js"]
+         .iter()
+         .any(|ext| dir.join(format!("{name}.{ext}")).try_exists().unwrap_or(true))
+}
+
 /// Moves the plugins staged for this loader, or an older one, into `plugins`.
 /// Plugins staged for a newer loader, whose install was not finished, wait.
 pub fn adopt_staged(home: &Path, plugins: &Path) {
@@ -1774,6 +1784,22 @@ mod tests {
       adopt_staged(&home, &plugins);
       assert_eq!(fs::read(plugins.join("edited.js")).unwrap(), b"local");
       assert_eq!(fs::read(plugins.join("other.js")).unwrap(), b"update");
+      fs::remove_dir_all(home).unwrap();
+   }
+
+   #[test]
+   fn early_setup_defers_only_for_an_adoptable_component() {
+      let home = stage_dir();
+      let stage = home.join(STAGED);
+      fs::write(stage.join("example.wasm"), b"pending").unwrap();
+      assert!(!replacing_component(&home, "example"));
+      fs::write(stage.join(STAGED_FOR), format!("{VERSION}z")).unwrap();
+      assert!(!replacing_component(&home, "example"));
+      fs::write(stage.join(STAGED_FOR), VERSION).unwrap();
+      assert!(replacing_component(&home, "example"));
+      fs::rename(stage.join("example.wasm"), stage.join("example.js")).unwrap();
+      assert!(replacing_component(&home, "example"));
+      assert!(!replacing_component(&home, "other"));
       fs::remove_dir_all(home).unwrap();
    }
 

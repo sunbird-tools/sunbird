@@ -2945,6 +2945,10 @@ fn uncover(closing: &ActiveModal) -> Option<ActiveModal> {
    }
 }
 
+pub fn page_is_active(id: u64) -> bool {
+   matches!(&active_modal().active, Some(ActiveModal::Page { id: current, .. }) if *current == id)
+}
+
 /// GPUI reports the body's new scroll range one frame after its content changes.
 static BODY_CHANGED: AtomicBool = AtomicBool::new(false);
 

@@ -1087,6 +1087,17 @@ pub(crate) mod win32 {
 
 #[cfg(windows)]
 impl Image<'static> {
+   /// View one PE module retained for the process lifetime.
+   ///
+   /// # Safety
+   ///
+   /// The handle must belong to this process and stay mapped. Only inspect
+   /// sections that cannot change during the scan.
+   pub unsafe fn retained_module(module: *mut c_void) -> Option<Self> {
+      // SAFETY: the caller retains this module in the current process.
+      unsafe { Self::from_hmodule(win32::GetCurrentProcess(), module) }
+   }
+
    /// Every loaded PE module in the current process.
    ///
    /// # Safety
@@ -1405,9 +1416,38 @@ impl Image<'static> {
       prefix: &[u8],
       detour: usize,
    ) -> Result<usize, crate::Error> {
+      // SAFETY: the decoder still requires an internal call.
+      unsafe { self.redirect_call(site, prefix, detour, None) }
+   }
+
+   /// Redirect only this call through a resolved Windows import.
+   ///
+   /// # Safety
+   ///
+   /// The import and replacement must have identical ABIs. The site and
+   /// import slot must be stable and the caller must not yet be running.
+   #[cfg(all(windows, x86_desktop))]
+   pub unsafe fn hook_import_call(
+      &self,
+      site: usize,
+      expected: usize,
+      detour: usize,
+   ) -> Result<usize, crate::Error> {
+      // SAFETY: forwarded from the caller.
+      unsafe { self.redirect_call(site, &[], detour, Some(expected)) }
+   }
+
+   #[cfg(x86_desktop)]
+   unsafe fn redirect_call(
+      &self,
+      site: usize,
+      prefix: &[u8],
+      detour: usize,
+      import: Option<usize>,
+   ) -> Result<usize, crate::Error> {
       let mut pending = Vec::new();
       // SAFETY: forwarded from the caller.
-      let result = unsafe { self.hook_call_tracked(site, prefix, detour, &mut pending) };
+      let result = unsafe { self.redirect_call_tracked(site, prefix, detour, import, &mut pending) };
       for page in pending {
          // SAFETY: still in the caller's write scope.
          let _ = unsafe { page.retry() };
@@ -1429,6 +1469,19 @@ impl Image<'static> {
       detour: usize,
       pending: &mut Vec<PageProtection>,
    ) -> Result<usize, crate::Error> {
+      // SAFETY: forwarded from the caller. Only internal calls are allowed here.
+      unsafe { self.redirect_call_tracked(site, prefix, detour, None, pending) }
+   }
+
+   #[cfg(x86_desktop)]
+   unsafe fn redirect_call_tracked(
+      &self,
+      site: usize,
+      prefix: &[u8],
+      detour: usize,
+      import: Option<usize>,
+      pending: &mut Vec<PageProtection>,
+   ) -> Result<usize, crate::Error> {
       /// `call rel32`.
       const CALL: u8 = 0xE8;
       const CALL_LEN: usize = 5;
@@ -1448,8 +1501,18 @@ impl Image<'static> {
          .read(site, 6)
          .or_else(|| self.read(site, CALL_LEN))
          .ok_or(crate::Error::Unmapped { addr: site })?;
-      let (len, target) = match call {
-         [CALL, ..] | [0xFF, 0x15, ..] => {
+      let (len, target) = match (import, call) {
+         (Some(target), [0xFF, 0x15, a, b, c, d]) => {
+            let disp = i32::from_le_bytes([*a, *b, *c, *d]);
+            let resolved = (site + 6)
+               .checked_add_signed(disp as isize)
+               .and_then(|slot| self.read_usize(slot));
+            if target == 0 || resolved != Some(target) {
+               return Err(refuse("unexpected import"));
+            }
+            (6, target)
+         },
+         (None, [CALL, ..] | [0xFF, 0x15, ..]) => {
             crate::x86::call_target(self, call, site).ok_or_else(|| refuse("not a call"))?
          },
          _ => return Err(refuse("not a call rel32 or through a slot")),
