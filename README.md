@@ -87,6 +87,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`message-latency`](plugins/message-latency) | Marks messages that took long to send with a clock in their header |
 | [`message-logger`](https://github.com/sunbird-tools/plugins/tree/main/message-logger) | Keeps deleted messages and edit history |
 | [`no-reply-mention`](plugins/no-reply-mention) | Your replies start without pinging the person you reply to. The @ switch over the message box turns the ping on for one reply |
+| [`picture-in-picture`](plugins/picture-in-picture) | Keeps a video or sound from chat playing in a small floating player when you scroll past it or switch channels (Windows x86-64, off by default) |
 | [`preview-message`](plugins/preview-message) | Adds a button by the message box that shows how the message you are typing will look, as your other plugins would send it, without sending it |
 | [`quick-delete`](plugins/quick-delete) | Adds a message action that deletes your message without asking to confirm |
 | [`reply-timestamp`](plugins/reply-timestamp) | Shows when the message a reply answers was sent, at the end of the line above the reply (Windows and Linux, off by default) |

@@ -188,6 +188,9 @@ names! {
       YoutubeEmbedAds = "youtube-embed-ads",
       /// Retry refused embeds on `youtube-nocookie.com` on x86-64 Windows and Linux.
       YoutubeEmbedUnblock = "youtube-embed-unblock",
+      /// Videos and sounds in chat keep playing in Discord's own floating player once scrolled
+      /// away or left, which it ships turned off. Windows x86-64 only.
+      MediaPip = "media-pip",
       /// Wheel scrolling in the message and DM lists goes as far per line as in Settings,
       /// following Discord's zoom. Linux only.
       WheelLineHeight = "wheel-line-height",

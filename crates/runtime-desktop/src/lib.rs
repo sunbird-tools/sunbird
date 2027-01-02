@@ -100,6 +100,8 @@ mod looks;
 pub mod mana_theme;
 mod managed;
 mod markup;
+#[cfg(all(windows, x86_desktop))]
+mod media_pip;
 mod members;
 mod message;
 #[cfg(all(windows, x86_desktop))] mod message_alerts;
@@ -733,6 +735,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("sound_volume", || sound_volume::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("jump_gate", || jump_gate::install(&ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("media_pip", || media_pip::install(&image, &ix));
    feature("custom_sounds", || custom_sounds::install(&image, &ix));
    #[cfg(windows)]
    feature("idle_timeout", idle_timeout::windows::install);
@@ -1563,6 +1567,7 @@ impl Platform for Desktop {
          Tweak::NoF1 => Hold::NoF1,
          Tweak::YoutubeEmbedAds => Hold::YoutubeEmbedAds,
          Tweak::YoutubeEmbedUnblock => Hold::YoutubeEmbedUnblock,
+         Tweak::MediaPip => Hold::MediaPip,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

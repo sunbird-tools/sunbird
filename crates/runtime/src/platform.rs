@@ -265,6 +265,10 @@ pub enum Tweak {
    /// A `YouTube` embed the video's owner keeps off other sites reopens on
    /// `youtube-nocookie.com`. x86-64 Windows and Linux only.
    YoutubeEmbedUnblock,
+   /// Videos and sounds in chat keep playing in Discord's own floating player
+   /// once scrolled away or left, which it ships turned off. Windows x86-64
+   /// only.
+   MediaPip,
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
    /// The bars of a voice message that plays are as tall as each pitch is loud.
@@ -384,6 +388,7 @@ impl FromStr for Tweak {
          "unlock-stream-quality" => Self::UnlockStreamQuality,
          "youtube-embed-ads" => Self::YoutubeEmbedAds,
          "youtube-embed-unblock" => Self::YoutubeEmbedUnblock,
+         "media-pip" => Self::MediaPip,
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
