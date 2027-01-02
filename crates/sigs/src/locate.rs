@@ -6,6 +6,8 @@ pub mod abi;
 #[cfg(desktop_locators)]
 pub mod autocomplete;
 #[cfg(desktop_locators)]
+pub mod avatar_zoom;
+#[cfg(desktop_locators)]
 pub mod badge;
 #[cfg(desktop_locators)]
 pub mod call_idle;
@@ -1083,6 +1085,20 @@ pub const LOCATORS: &[Locator] = &[
       run:      |ix| {
          on_profiles_target(ix, || {
             embed_script::embed_script(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "avatar zoom",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            if ix.text(avatar_zoom::SLIDER).is_empty() {
+               return Ok("this build has an older zoom slider".to_owned());
+            }
+            avatar_zoom::avatar_zoom(ix)
+               .map(|found| format!("range {:#x} limit {:#x}", found.range, found.limit))
          })
       },
    },

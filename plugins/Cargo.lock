@@ -918,6 +918,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "unlocked-avatar-zoom"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "unsuppress-embeds"
 version = "1.0.1"
 dependencies = [

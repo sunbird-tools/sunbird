@@ -11,6 +11,8 @@ mod app_icon;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod autoscroll;
 mod avatar_viewer;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod avatar_zoom;
 mod backdrop;
 mod badges;
 mod builtins;
@@ -630,6 +632,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("completions", || completions::install(&image, &ix));
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    feature("embed_script", || embed_script::install(&image, &ix));
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   feature("avatar_zoom", || avatar_zoom::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("clients", || clients::install(&image, &ix));
    feature("user_settings", || user_settings::install(&ix));
@@ -1563,6 +1567,7 @@ impl Platform for Desktop {
          Tweak::NoF1 => Hold::NoF1,
          Tweak::YoutubeEmbedAds => Hold::YoutubeEmbedAds,
          Tweak::YoutubeEmbedUnblock => Hold::YoutubeEmbedUnblock,
+         Tweak::AvatarZoom(value) => Hold::AvatarZoom(value),
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

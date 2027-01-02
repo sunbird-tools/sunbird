@@ -265,6 +265,9 @@ pub enum Tweak {
    /// A `YouTube` embed the video's owner keeps off other sites reopens on
    /// `youtube-nocookie.com`. x86-64 Windows and Linux only.
    YoutubeEmbedUnblock,
+   /// The avatar crop tool zooms up to this percentage in place of 200. x86-64
+   /// Windows and Linux only.
+   AvatarZoom(u16),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
    /// The bars of a voice message that plays are as tall as each pitch is loud.
@@ -354,6 +357,7 @@ const SOUND_VOLUME: &str = "sound-volume-";
 /// The name of [`Tweak::SilenceAlert`] before its message's id.
 const SILENCE_ALERT: &str = "silence-alert-";
 const IDLE_TIMEOUT: &str = "idle-timeout-";
+const AVATAR_ZOOM: &str = "avatar-zoom-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
@@ -418,6 +422,9 @@ impl FromStr for Tweak {
             }
             if let Some(message) = name.strip_prefix(SILENCE_ALERT) {
                return message.parse().map(Self::SilenceAlert).map_err(drop);
+            }
+            if let Some(percent) = name.strip_prefix(AVATAR_ZOOM) {
+               return percent.parse().map(Self::AvatarZoom).map_err(drop);
             }
             if let Some(minutes) = name.strip_prefix(IDLE_TIMEOUT) {
                return minutes.parse().map(Self::IdleTimeout).map_err(drop);

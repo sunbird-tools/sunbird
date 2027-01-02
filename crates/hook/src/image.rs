@@ -1513,6 +1513,29 @@ impl Image<'static> {
       };
       install(pending).inspect_err(|_| free_exec(island, code.len()))
    }
+
+   /// `len` fresh read-write-execute bytes below this module, at the highest
+   /// address where `fits` holds, as for data that code in the module loads
+   /// RIP-relative. Nothing frees them.
+   #[cfg(x86_desktop)]
+   #[must_use]
+   pub fn alloc_in_reach(&self, len: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
+      /// Windows hands out memory at this granularity.
+      const STEP: usize = 0x1_0000;
+      const REACH: usize = 0x7000_0000;
+      let low = self.segments.iter().map(|segment| segment.addr).min()? & !(STEP - 1);
+      (1..REACH / STEP)
+         .filter_map(|k| low.checked_sub(k * STEP))
+         .take_while(|&at| fits(at))
+         .find_map(|at| {
+            let got = alloc_exec(at, len)?;
+            if fits(got) {
+               return Some(got);
+            }
+            free_exec(got, len);
+            None
+         })
+   }
 }
 
 #[cfg(any(x86_desktop, arm64_desktop))]

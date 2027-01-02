@@ -289,6 +289,14 @@ pub fn quick_reactions(count: u8) -> String {
    format!("quick-reactions-{count}")
 }
 
+/// The `tweaks.take` name that lets the avatar crop tool zoom up to `percent`
+/// (200 to 1000) on Desktop, in place of 200. The highest any plugin holds
+/// wins. x86-64 Windows and Linux only.
+#[must_use]
+pub fn avatar_zoom(percent: u16) -> String {
+   format!("avatar-zoom-{percent}")
+}
+
 /// The `tweaks.take` name that plays Discord's own sounds (notifications,
 /// calls, mutes, not voice or video) at `percent` (0 to 100) of their volume
 /// on Desktop. The lowest any plugin holds wins.

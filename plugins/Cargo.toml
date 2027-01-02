@@ -96,6 +96,7 @@ members  = [
   "translate",
   "typing-indicator",
   "unindent",
+  "unlocked-avatar-zoom",
   "unsuppress-embeds",
   "valid-user",
   "view-icons",
