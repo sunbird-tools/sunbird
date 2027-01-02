@@ -157,6 +157,8 @@ mod timestamps;
 mod titlebar;
 mod toolbar;
 #[cfg(all(windows, x86_desktop))] mod typing_dots;
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+mod upload_click;
 mod user_link;
 mod user_panel;
 mod user_settings;
@@ -1563,6 +1565,7 @@ impl Platform for Desktop {
          Tweak::NoF1 => Hold::NoF1,
          Tweak::YoutubeEmbedAds => Hold::YoutubeEmbedAds,
          Tweak::YoutubeEmbedUnblock => Hold::YoutubeEmbedUnblock,
+         Tweak::UploadClick => Hold::UploadClick,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

@@ -94,6 +94,9 @@ pub enum Hold {
    /// Refused `YouTube` embeds reopen on `youtube-nocookie.com`
    /// ([`crate::embed_script`]).
    YoutubeEmbedUnblock,
+   /// A click on the message box's + button opens the file picker, and a right
+   /// click its menu ([`crate::upload_click`]).
+   UploadClick,
 }
 
 struct Held {
@@ -151,6 +154,7 @@ impl Hold {
          Self::VoiceSpectrum | Self::VoiceWave => "voice messages",
          Self::YoutubeEmbedAds => "YouTube embed ads",
          Self::YoutubeEmbedUnblock => "refused YouTube embeds",
+         Self::UploadClick => "upload button",
       }
    }
 }
@@ -304,6 +308,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => crate::embed_script::hooked(),
       #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
       Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => false,
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      Hold::UploadClick => crate::upload_click::ready(),
+      #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
+      Hold::UploadClick => false,
    };
    note(owner, &hold, taken);
    if !taken {
@@ -399,7 +407,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_)
          | Hold::YoutubeEmbedAds
-         | Hold::YoutubeEmbedUnblock => {},
+         | Hold::YoutubeEmbedUnblock
+         | Hold::UploadClick => {},
       }
       false
    });
@@ -537,4 +546,6 @@ fn apply(held: &[Held]) {
          .iter()
          .any(|entry| entry.hold == Hold::YoutubeEmbedUnblock),
    );
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   crate::upload_click::enable(held.iter().any(|entry| entry.hold == Hold::UploadClick));
 }

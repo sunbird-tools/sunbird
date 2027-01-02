@@ -265,6 +265,9 @@ pub enum Tweak {
    /// A `YouTube` embed the video's owner keeps off other sites reopens on
    /// `youtube-nocookie.com`. x86-64 Windows and Linux only.
    YoutubeEmbedUnblock,
+   /// A click on the message box's + button opens the file picker, and a right
+   /// click its menu. x86-64 Windows and Linux only.
+   UploadClick,
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
    /// The bars of a voice message that plays are as tall as each pitch is loud.
@@ -384,6 +387,7 @@ impl FromStr for Tweak {
          "unlock-stream-quality" => Self::UnlockStreamQuality,
          "youtube-embed-ads" => Self::YoutubeEmbedAds,
          "youtube-embed-unblock" => Self::YoutubeEmbedUnblock,
+         "upload-click" => Self::UploadClick,
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,

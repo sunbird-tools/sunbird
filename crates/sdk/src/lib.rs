@@ -188,6 +188,9 @@ names! {
       YoutubeEmbedAds = "youtube-embed-ads",
       /// Retry refused embeds on `youtube-nocookie.com` on x86-64 Windows and Linux.
       YoutubeEmbedUnblock = "youtube-embed-unblock",
+      /// A click on the message box's + button opens the file picker, and a right
+      /// click its menu. x86-64 Windows and Linux only.
+      UploadClick = "upload-click",
       /// Wheel scrolling in the message and DM lists goes as far per line as in Settings,
       /// following Discord's zoom. Linux only.
       WheelLineHeight = "wheel-line-height",
