@@ -1435,6 +1435,30 @@ impl App {
       RECORDER.before_answer(self.session.delivery(frame(Event::MessageUpdate, json)));
    }
 
+   /// Runs the slash command `name` with `typed` after it to its end while
+   /// Discord answers the next request.
+   pub fn command_before_reply(&self, name: &'static str, typed: &'static str) {
+      RECORDER.before_answer(Box::new(move || {
+         let open = RECORDER.discord(|discord| discord.open());
+         drop(commands::run(name, Input::Typed(typed), open));
+      }));
+   }
+
+   /// Brings the account `user` to the front while Discord answers the next
+   /// request.
+   pub fn switch_before_reply(&self, user: u64) {
+      RECORDER.before_answer(Box::new(move || RECORDER.accounts(user, true)));
+   }
+
+   /// Brings the account `user` to the front. The plugin is told once it
+   /// stayed there for a second.
+   pub fn switch_to(&self, user: u64) {
+      // The runtime tells a switch from the account it last read in front.
+      let _ = phoenix_runtime::account::current_user();
+      RECORDER.accounts(user, true);
+      phoenix_runtime::account::nudge_now();
+   }
+
    /// The row the plugin added to the message menu.
    ///
    /// # Panics

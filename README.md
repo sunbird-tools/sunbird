@@ -105,6 +105,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | Plugin | What it does |
 |---|---|
 | [`auto-dnd-while-playing`](plugins/auto-dnd-while-playing) | Sets you to Do Not Disturb, or another status, while Discord shows you playing a game, and back after (Desktop, off by default) |
+| [`discord-quests`](plugins/discord-quests) | Opens a read-only board of your quests, with progress, rewards, and deadlines |
 | [`global-badges`](plugins/global-badges) | Shows user badges from other Discord client mods on profiles |
 | [`member-count`](plugins/member-count) | Shows how many members a server has, and how many are online, in its tooltip in the server list (Desktop) |
 | [`permissions-viewer`](https://github.com/sunbird-tools/plugins/tree/main/permissions-viewer) | Shows someone's roles and permissions on a server and in a channel |
