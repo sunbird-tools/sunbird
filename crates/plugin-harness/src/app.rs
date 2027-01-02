@@ -734,6 +734,8 @@ pub enum Event {
    ChannelCreate,
    VoiceStateUpdateBatch,
    VoiceServerUpdate,
+   CallCreate,
+   CallDelete,
    StreamCreate,
    StreamDelete,
    MessageCreate,
@@ -741,7 +743,10 @@ pub enum Event {
    MessageUpdate,
    MessageDelete,
    MessageDeleteBulk,
+   GuildCreate,
+   GuildDelete,
    GuildMemberUpdate,
+   PassiveUpdateV2,
    VoiceStateUpdate,
 }
 
@@ -753,6 +758,8 @@ impl Event {
          Self::ChannelCreate => "CHANNEL_CREATE",
          Self::VoiceStateUpdateBatch => "VOICE_STATE_UPDATE_BATCH",
          Self::VoiceServerUpdate => "VOICE_SERVER_UPDATE",
+         Self::CallCreate => "CALL_CREATE",
+         Self::CallDelete => "CALL_DELETE",
          Self::StreamCreate => "STREAM_CREATE",
          Self::StreamDelete => "STREAM_DELETE",
          Self::MessageCreate => "MESSAGE_CREATE",
@@ -760,7 +767,10 @@ impl Event {
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
+         Self::GuildCreate => "GUILD_CREATE",
+         Self::GuildDelete => "GUILD_DELETE",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
+         Self::PassiveUpdateV2 => "PASSIVE_UPDATE_V2",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
    }
