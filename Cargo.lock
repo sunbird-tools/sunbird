@@ -1300,12 +1300,14 @@ dependencies = [
  "phoenix-sigs",
  "phoenix-themes",
  "phoenix-ui-desktop",
+ "png",
  "rquickjs",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tar",
  "windows-sys",
+ "zip",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ use crate::{
          self,
          Theme,
       },
+      files::dialog,
       imports::{
          flush,
          next_id,
@@ -105,6 +106,18 @@ impl appearance::Host for Guest {
       self.look(&crate::Look::Fonts { main, mono })
    }
 
+   fn set_emoji(&mut self) -> Result<Option<(Resource<Look>, u32)>, appearance::LookError> {
+      let id = next_id();
+      let Some(count) = platform()?.set_emoji(id, &self.plugin.name)? else {
+         return Ok(None);
+      };
+      let look = self
+         .table
+         .push(Look(id))
+         .map_err(|err| appearance::LookError::Failed(err.to_string()))?;
+      Ok(Some((look, count)))
+   }
+
    fn set_timestamps(
       &mut self,
       formats: appearance::TimestampFormats,
@@ -138,6 +151,17 @@ impl appearance::HostLook for Guest {
 }
 
 impl<T: Send> appearance::HostWithStore<T> for HasSelf<Guest> {
+   async fn import_emoji(
+      accessor: &Accessor<T, Self>,
+   ) -> Result<Option<u32>, appearance::LookError> {
+      let picked = dialog(accessor, (), |plugin, active| {
+         Ok(platform().and_then(|platform| Ok(platform.import_emoji(plugin, active)?)))
+      });
+      picked
+         .await
+         .map_err(|()| appearance::LookError::Failed("Another file dialog is open".to_owned()))?
+   }
+
    async fn import_font(accessor: &Accessor<T, Self>) -> Result<bool, appearance::LookError> {
       let plugin = owner(accessor);
       let name = plugin.name.clone();

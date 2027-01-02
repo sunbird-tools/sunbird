@@ -2019,6 +2019,24 @@ impl App {
       tweaks
    }
 
+   /// Scripts the next emoji ZIP picker. Unscripted picks cancel.
+   pub fn pick_emoji(&self, result: Result<u32, phoenix_runtime::LookError>) {
+      RECORDER.pick_emoji(result);
+   }
+
+   /// How often the plugin had Discord restarted.
+   #[must_use]
+   pub fn restart_requests(&self) -> usize {
+      let calls = self.session.trace();
+      calls.iter().filter(|call| *call == "restart").count()
+   }
+
+   /// How many pictures the active emoji look supplies, if any.
+   #[must_use]
+   pub fn emoji_count(&self) -> Option<u32> {
+      RECORDER.emoji_count()
+   }
+
    /// Has the client refuse `tweak` from here on, as a build does whose hook
    /// was not found.
    pub fn lack(&self, tweak: Tweak) {

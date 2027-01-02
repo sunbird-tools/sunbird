@@ -29,6 +29,7 @@ members  = [
   "double-click-voice-channel",
   "edit-users",
   "emoji-spam",
+  "emoji-style",
   "example",
   "fake-profile-themes",
   "favorite-anything",

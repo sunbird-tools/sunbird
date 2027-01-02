@@ -50,6 +50,8 @@ pub mod elements;
 #[cfg(desktop_locators)]
 pub mod embed_script;
 #[cfg(desktop_locators)]
+pub mod emoji_art;
+#[cfg(desktop_locators)]
 pub mod mouse_input;
 #[cfg(desktop_locators)]
 pub mod paint;
@@ -1696,6 +1698,21 @@ pub const LOCATORS: &[Locator] = &[
          message::message_row(ix)
             .and_then(|row| message::message_body(ix, row.func))
             .map(|body| format!("{body:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "emoji art",
+      families: DESKTOP,
+      run:      |ix| {
+         let art = emoji_art::locate(ix)?;
+         hookable(ix, art.func)?;
+         Ok(format!(
+            "{:#x} ({} names, {} sheets)",
+            art.func,
+            art.count,
+            art.sheets.len()
+         ))
       },
    },
    #[cfg(desktop_locators)]

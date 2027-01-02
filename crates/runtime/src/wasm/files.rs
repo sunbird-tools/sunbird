@@ -247,7 +247,9 @@ pub(crate) fn download(
    })
 }
 
-async fn dialog<T, R: Send + 'static, E: Copy + Send + 'static>(
+/// Runs a dialog off the UI thread, and tells it whether the session that asked
+/// is still the plugin's.
+pub(super) async fn dialog<T, R: Send + 'static, E: Copy + Send + 'static>(
    accessor: &Accessor<T, HasSelf<Guest>>,
    busy: E,
    run: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<R, E> + Send + 'static,

@@ -519,7 +519,12 @@ impl Pick {
 /// Opens the native OS file picker for one file matching `pick`.
 #[must_use]
 pub fn pick_path(pick: &Pick) -> Option<PathBuf> {
-   Os::pick_path(pick, None).ok().flatten()
+   try_pick_path(pick).ok().flatten()
+}
+
+/// Like [`pick_path`], with a picker that didn't open told apart from a cancel.
+pub fn try_pick_path(pick: &Pick) -> Result<Option<PathBuf>, Error> {
+   Os::pick_path(pick, None)
 }
 
 /// Asks where to save a new file. Blocks until the user chooses or cancels.

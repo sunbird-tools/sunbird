@@ -50,6 +50,7 @@ mod edits;
 #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 mod embed_script;
 mod emoji;
+mod emoji_art;
 #[cfg(x86_desktop)]
 mod favorite_media;
 #[cfg(x86_desktop)]
@@ -679,6 +680,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("server_list", || server_list::install(&image, &ix));
    feature("dm_list", || dm_list::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
+   feature("emoji_art", || emoji_art::install(&image, &ix));
    feature("timestamps", || timestamps::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("zoom", || headers::locate_zoom(&ix));
@@ -1793,6 +1795,7 @@ impl Platform for Desktop {
 
    fn drop_look(&self, id: u64) {
       looks::release(&looks::Owner::Wasm(id));
+      emoji_art::release(id);
       timestamps::release(id);
    }
 
@@ -1821,6 +1824,18 @@ impl Platform for Desktop {
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
       phoenix_ui_desktop::save_path(suggested).map_err(|_| UiRefusal::Failed)
+   }
+
+   fn import_emoji(
+      &self,
+      plugin: &str,
+      active: &dyn Fn() -> bool,
+   ) -> Result<Option<u32>, LookError> {
+      emoji_art::import(plugin, active).map_err(LookError::Failed)
+   }
+
+   fn set_emoji(&self, id: u64, plugin: &str) -> Result<Option<u32>, LookError> {
+      emoji_art::set(id, plugin).map_err(LookError::Failed)
    }
 
    fn font_families(&self) -> Result<Vec<String>, LookError> {

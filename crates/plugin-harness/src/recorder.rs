@@ -164,6 +164,9 @@ struct State {
    /// What sites other than Discord answer, by the start of the URL.
    web:          Vec<(String, Response)>,
    voice_status: BTreeMap<u64, String>,
+   emoji_pick:   Option<Result<u32, LookError>>,
+   emoji_pack:   BTreeMap<String, u32>,
+   emoji_look:   Option<(u64, u32)>,
    front:    u64,
    switch:   Option<u64>,
    parallel: bool,
@@ -358,6 +361,9 @@ impl Recorder {
             hidden:   Vec::new(),
             web:          Vec::new(),
             voice_status: BTreeMap::new(),
+            emoji_pick:   None,
+            emoji_pack:   BTreeMap::new(),
+            emoji_look:   None,
             front:    ACCOUNT,
             switch:   None,
             parallel: false,
@@ -547,6 +553,14 @@ impl Recorder {
 
    pub fn raw_requests(&self) -> Vec<RawRequest> {
       self.with(|state| state.raw.clone())
+   }
+
+   pub fn pick_emoji(&self, result: Result<u32, LookError>) {
+      self.with(|state| state.emoji_pick = Some(result));
+   }
+
+   pub fn emoji_count(&self) -> Option<u32> {
+      self.with(|state| state.emoji_look.map(|(_, count)| count))
    }
 
    pub fn pick_sound(&self, result: Result<bool, UiRefusal>) {
@@ -1202,7 +1216,12 @@ impl Platform for Recorder {
    fn drop_look(&self, id: u64) {
       record(format!("drop_look {id:?}"));
       self.free(&format!("look {id}"));
-      self.with(|state| state.looks.retain(|(known, _)| *known != id));
+      self.with(|state| {
+         state.looks.retain(|(known, _)| *known != id);
+         if state.emoji_look.is_some_and(|(owner, _)| owner == id) {
+            state.emoji_look = None;
+         }
+      });
    }
 
    fn action_removed(&self, action: &WasmAction) {
@@ -1513,6 +1532,34 @@ impl Platform for Recorder {
    fn font_families(&self) -> Result<Vec<String>, LookError> {
       self.asked("font_families".to_owned(), Host::desktop_look)?;
       Ok(FONTS.map(str::to_owned).into())
+   }
+
+   fn import_emoji(
+      &self,
+      plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<u32>, LookError> {
+      self.asked(format!("import_emoji {plugin:?}"), Host::desktop_look)?;
+      self.with(|state| {
+         let count = state.emoji_pick.take().transpose()?;
+         if let Some(count) = count {
+            state.emoji_pack.insert(plugin.to_owned(), count);
+         }
+         Ok(count)
+      })
+   }
+
+   fn set_emoji(&self, id: u64, plugin: &str) -> Result<Option<u32>, LookError> {
+      self.asked(format!("set_emoji {id} {plugin:?}"), Host::desktop_look)?;
+      let count = self.with(|state| {
+         let count = *state.emoji_pack.get(plugin)?;
+         state.emoji_look = Some((id, count));
+         Some(count)
+      });
+      if count.is_some() {
+         self.keep(format!("look {id}"));
+      }
+      Ok(count)
    }
 
    fn import_font(&self, plugin: &str) -> Result<bool, LookError> {

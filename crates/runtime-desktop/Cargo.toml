@@ -16,9 +16,11 @@ phoenix-runtime    = { features = [ "sqlite" ], workspace = true }
 phoenix-sigs       = { workspace = true }
 phoenix-themes     = { workspace = true }
 phoenix-ui-desktop = { workspace = true }
+png                = { workspace = true }
 rquickjs           = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
+zip                = { features = [ "deflate-flate2-zlib-rs" ], workspace = true }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 brotli-decompressor = "6"

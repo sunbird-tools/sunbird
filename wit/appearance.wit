@@ -1,6 +1,6 @@
 package sunbird:plugin@0.1.0;
 
-/// Discord's colors and fonts. Desktop has themes and fonts, phones replace the default face.
+/// Discord's colors, fonts, timestamps and standard emoji. Phones replace the default face.
 interface appearance {
    variant look-error {
       not-on-this-platform,
@@ -38,7 +38,7 @@ interface appearance {
       tooltip: option<string>,
    }
 
-   /// Colors, fonts or timestamps a plugin set. Dropping it brings Discord's back, unless
+   /// Colors, fonts, timestamps or emoji a plugin set. Dropping it brings Discord's back, unless
    /// something newer replaced them first.
    resource look;
 
@@ -55,6 +55,12 @@ interface appearance {
    /// screen change when Discord next builds their rows. `<t:..>` timestamps in message text
    /// stay as they are.
    set-timestamps: func(formats: timestamp-formats) -> result<look, look-error>;
+   /// Desktop only. Ask for a ZIP of SVG or PNG files named by code points,
+   /// keep a copy for this plugin and return the number matched. None on cancel.
+   import-emoji: async func() -> result<option<u32>, look-error>;
+   /// Use this plugin's imported pictures for standard emoji. None if it has
+   /// not imported a pack. Already drawn emoji keep their art until restart.
+   set-emoji: func() -> result<option<tuple<look, u32>>, look-error>;
    /// Asks the user for a TTF or OTF file. False when they cancel.
    import-font: async func() -> result<bool, look-error>;
    /// Text already on screen keeps its face until Discord restarts.

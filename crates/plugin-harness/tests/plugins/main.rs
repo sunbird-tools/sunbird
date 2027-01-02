@@ -34,6 +34,7 @@ mod disable_call_idle;
 mod double_click_voice_channel;
 mod edit_users;
 mod emoji_spam;
+mod emoji_style;
 mod example;
 mod fake_profile_themes;
 mod favorite_anything;
