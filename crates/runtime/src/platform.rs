@@ -901,6 +901,7 @@ pub enum PageKind {
       placeholder: String,
       search:      bool,
       multiline:   bool,
+      revision:    u64,
    },
    Scroll {
       max_height: Option<u32>,
@@ -1039,6 +1040,7 @@ pub enum PageEvent {
    Pressed(u32),
    Toggled(u32, bool),
    Typed(u32, String),
+   Submitted(u32, String),
    Picked {
       node:     u32,
       color:    u32,

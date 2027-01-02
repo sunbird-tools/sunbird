@@ -145,16 +145,17 @@ pub unsafe fn focus(window: *mut u8, entity: u64) -> bool {
    id.is_some()
 }
 
-/// Whether Enter swaps with Ctrl+Enter in `window`: the tweak is held and a
-/// message box showing no suggestions has its focus.
+/// Reads the focused `FocusId` from `window`, returning `None` when nothing is
+/// focused or `RichTextFocus` was not located.
 ///
 /// # Safety
 ///
-/// `window` is the live `&mut Window` a key is being dispatched to.
-pub unsafe fn swaps(window: *const c_void) -> bool {
-   let Some(layout) = FOCUS.get().filter(|_| ON.load(Ordering::Acquire)) else {
-      return false;
-   };
+/// `window` is a live `&mut Window` on the GPUI thread.
+pub unsafe fn focused_id(window: *const c_void) -> Option<[u32; 2]> {
+   let layout = FOCUS.get()?;
+   if window.is_null() {
+      return None;
+   }
    // SAFETY: the caller's live `Window`, whose `Option<FocusId>` sits at
    // `focused` with a zero first half for `None`.
    let id = unsafe {
@@ -164,14 +165,53 @@ pub unsafe fn swaps(window: *const c_void) -> bool {
          .cast::<FocusId>()
          .read_unaligned()
    };
-   if id[0] == 0 {
-      return false;
+   (id[0] != 0).then_some(id)
+}
+
+/// Reads a live `RichTextState`'s own `FocusId` from its `FocusHandle` field.
+///
+/// # Safety
+///
+/// `state` is a live `*const RichTextState` (or null).
+pub unsafe fn state_focus_id(state: *const u8) -> Option<[u32; 2]> {
+   let layout = FOCUS.get()?;
+   if state.is_null() {
+      return None;
    }
-   let entity = EDITORS
+   // SAFETY: `state` is a live `RichTextState` whose `FocusHandle` starts with
+   // its `FocusId` at `layout.handle`.
+   let id = unsafe { state.add(layout.handle).cast::<FocusId>().read_unaligned() };
+   (id[0] != 0).then_some(id)
+}
+
+/// Returns the GPUI entity id of the currently focused rich-text editor in
+/// `window`, if the caret observer has seen it.
+///
+/// # Safety
+///
+/// `window` is a live `&mut Window` on the GPUI thread.
+pub unsafe fn focused_entity(window: *const c_void) -> Option<u64> {
+   // SAFETY: forwarded from caller.
+   let id = unsafe { focused_id(window) }?;
+   EDITORS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .iter()
-      .find_map(|&(known, entity)| (known == id).then_some(entity));
+      .find_map(|&(known, entity)| (known == id).then_some(entity))
+}
+
+/// Whether Enter swaps with Ctrl+Enter in `window`: the tweak is held and a
+/// message box showing no suggestions has its focus.
+///
+/// # Safety
+///
+/// `window` is the live `&mut Window` a key is being dispatched to.
+pub unsafe fn swaps(window: *const c_void) -> bool {
+   if !ON.load(Ordering::Acquire) {
+      return false;
+   }
+   // SAFETY: forwarded from caller.
+   let entity = unsafe { focused_entity(window) };
    entity.is_some_and(|entity| {
       MESSAGE_BOXES
          .lock()

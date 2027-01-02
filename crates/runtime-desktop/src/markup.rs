@@ -71,22 +71,67 @@ pub fn prepare(text: &str, message_id: u64) -> Option<Arc<Prepared>> {
    }))
 }
 
-/// `text` prepared for a plugin's dialog, which has no message or server.
-/// Dialogs redraw every frame, so each text is parsed and its names read once.
+/// `text` prepared for a plugin's dialog or floating panel, using the active
+/// server context so nicknames and role mentions resolve with their real names
+/// and colors. Redrawn every frame, so each `(server, text)` pair is cached.
 pub fn prepare_dialog(text: &str) -> Option<Arc<Prepared>> {
-   static PREPARED: Mutex<Vec<(String, Arc<Prepared>)>> = Mutex::new(Vec::new());
+   static PREPARED: Mutex<Vec<(Server, String, Arc<Prepared>)>> = Mutex::new(Vec::new());
+   if text.trim().is_empty() {
+      return None;
+   }
+   let server = active_server();
    let mut held = PREPARED.lock().unwrap_or_else(PoisonError::into_inner);
-   if let Some((_, prepared)) = held.iter().find(|(held, _)| held == text) {
+   if let Some((_, _, prepared)) = held.iter().find(|(s, t, _)| *s == server && t == text) {
       return Some(Arc::clone(prepared));
    }
-   let prepared = prepare(text, 0)?;
-   // ponytail: emptied whole at 64 texts, an LRU if dialogs ever hold more.
-   if held.len() >= 64 {
+   let markup = markup::parse(text);
+   let names = markup::names_for(&markup, 0, server);
+   let prepared = Arc::new(Prepared {
+      markup,
+      names,
+      source_hash: SPOILER_HASH.hash_one(text),
+   });
+   if held.len() >= 128 {
       held.clear();
    }
-   held.push((text.to_owned(), Arc::clone(&prepared)));
+   held.push((server, text.to_owned(), Arc::clone(&prepared)));
    drop(held);
    Some(prepared)
+}
+
+/// The currently active server on screen, for dialogs and floating panels.
+fn active_server() -> Server {
+   #[derive(serde::Deserialize)]
+   struct Selected {
+      channel_id: String,
+   }
+   let Some(database) = phoenix_runtime::state()
+      .and_then(|state| phoenix_runtime::store::database(&state.files_dir()).ok())
+   else {
+      return Server::Unknown;
+   };
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   let drawn = crate::composer::input::drawn_channel();
+   #[cfg(not(any(x86_desktop, arm64_desktop)))]
+   let drawn = None::<u64>;
+   let channel = drawn.or_else(|| {
+      phoenix_runtime::store::meta(&database, "selected")
+         .ok()
+         .flatten()
+         .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
+         .and_then(|selected| selected.channel_id.parse().ok())
+   });
+   let Some(channel) = channel else {
+      return Server::Unknown;
+   };
+   crate::here_guild::guild(&database, channel).map_or(Server::Direct, Server::In)
+}
+
+/// The guild holding `channel`, or `None` for DMs / uncached channels.
+pub fn channel_guild_for_link(channel: u64) -> Option<u64> {
+   let database = phoenix_runtime::state()
+      .and_then(|state| phoenix_runtime::store::database(&state.files_dir()).ok())?;
+   crate::here_guild::guild(&database, channel)
 }
 
 /// The server of message `id` from the row that drew it last.
@@ -153,23 +198,34 @@ pub fn reveal(key: u64) {
 /// The colors markup draws with, as GPUI `[h, s, l, a]`.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
-   pub text:             [f32; 4],
-   pub muted:            [f32; 4],
-   pub link:             [f32; 4],
-   pub mention_fg:       [f32; 4],
-   pub mention_bg:       [f32; 4],
-   pub code_bg:          [f32; 4],
-   pub border:           [f32; 4],
-   pub quote:            [f32; 4],
-   pub spoiler_hidden:   [f32; 4],
-   pub spoiler_revealed: [f32; 4],
+   pub text:                 [f32; 4],
+   pub muted:                [f32; 4],
+   pub link:                 [f32; 4],
+   pub mention_fg:           [f32; 4],
+   pub mention_bg:           [f32; 4],
+   pub mention_hover_bg:     [f32; 4],
+   pub mention_hover_fg:     [f32; 4],
+   pub code_bg:              [f32; 4],
+   pub border:               [f32; 4],
+   pub quote:                [f32; 4],
+   pub spoiler_hidden:       [f32; 4],
+   pub spoiler_hidden_hover: [f32; 4],
+   pub spoiler_revealed:     [f32; 4],
+}
+
+static CACHED_PALETTE: Mutex<Option<(Instant, Palette)>> = Mutex::new(None);
+
+/// Clears the cached markup palette immediately when Discord's theme changes
+/// (Light, Dark, Ash, Darker, Onyx, Nitro, or Custom Themes) so mentions,
+/// links, code blocks, quotes, and spoilers repaint in sync on the same frame.
+pub fn invalidate_palette() {
+   *CACHED_PALETTE.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 /// Discord's palette for markup, read again at most once a second since a
 /// token read copies the theme's table.
 pub fn palette() -> Palette {
-   static CACHED: Mutex<Option<(Instant, Palette)>> = Mutex::new(None);
-   let mut cached = CACHED.lock().unwrap_or_else(PoisonError::into_inner);
+   let mut cached = CACHED_PALETTE.lock().unwrap_or_else(PoisonError::into_inner);
    if let Some((at, palette)) = *cached
       && at.elapsed() < Duration::from_secs(1)
    {
@@ -191,10 +247,16 @@ pub fn palette() -> Palette {
       link: pick(&["text-link"], accent),
       mention_fg: pick(&["mention-foreground"], text),
       mention_bg: pick(&["mention-background"], [accent[0], accent[1], accent[2], 0.3]),
+      mention_hover_bg: pick(&["background-brand"], accent),
+      mention_hover_fg: [0.0, 0.0, 1.0, 1.0],
       code_bg: pick(&["background-code"], color_to_hsla(base.bg_code, None)),
       border: color_to_hsla(base.border, None),
       quote: pick(&["border-strong", "border-normal"], [muted[0], muted[1], muted[2], 0.5]),
       spoiler_hidden: pick(&["spoiler-hidden-background"], color_to_hsla(base.bg_code, None)),
+      spoiler_hidden_hover: pick(
+         &["spoiler-hidden-background-hover", "background-mod-strong"],
+         color_to_hsla(base.bg_code, Some(0.85)),
+      ),
       spoiler_revealed: pick(
          &["spoiler-revealed-background"],
          color_to_hsla(base.bg_code, Some(0.6)),

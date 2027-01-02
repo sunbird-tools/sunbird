@@ -1230,7 +1230,12 @@ struct PageFieldState {
    /// coming back, not a new one to write.
    reported: VecDeque<String>,
    /// A value a panel update set, written on the box's next frame.
-   write:    Option<String>,
+   write:     Option<String>,
+   /// Last programmatic `set-input` revision applied for tree inputs.
+   input_rev: u64,
+   /// Submit callback for panel multiline composers where bare Enter sends and
+   /// Shift+Enter inserts a newline.
+   on_submit: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 /// Reports kept per box. An echo further behind than this is written.
@@ -1256,6 +1261,31 @@ pub fn follow_page_fields(sections: &[ModalSection]) {
          field.write = Some(initial.clone());
       }
    }
+}
+
+/// Syncs programmatic `set-input` updates from a WASM node tree into any open
+/// GPUI text box entities under `page`, without clobbering user edits.
+pub fn follow_tree_fields(page: u64, root: &PageNode) {
+   fn walk(page: u64, node: &PageNode, fields: &mut HashMap<String, PageFieldState>) {
+      if let PageKind::Input { text, revision, .. } = &node.kind {
+         let id = format!("sunbird-tree-{page}-{}", node.key);
+         if let Some(field) = fields.get_mut(&id) {
+            if *revision != field.input_rev {
+               field.input_rev = *revision;
+               text.clone_into(&mut field.given);
+               field.reported.clear();
+               field.write = Some(text.clone());
+            } else if follows(&mut field.given, &mut field.reported, text) {
+               field.write = Some(text.clone());
+            }
+         }
+      }
+      for child in &node.children {
+         walk(page, child, fields);
+      }
+   }
+   let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+   walk(page, root, &mut fields);
 }
 
 /// Whether `value` from the plugin is new text for its box, rather than the
@@ -1763,6 +1793,8 @@ fn ensure_page_field(
                written: None,
                given: old.given,
                reported: old.reported,
+               input_rev: old.input_rev,
+               on_submit: old.on_submit,
             }
          },
          None => {
@@ -1775,6 +1807,8 @@ fn ensure_page_field(
                given: String::new(),
                reported: VecDeque::new(),
                write: None,
+               input_rev: 0,
+               on_submit: None,
             }
          },
       }
@@ -2538,6 +2572,70 @@ unsafe extern "C" fn modal_button_callback(
    });
 }
 
+/// How [`handle_panel_input_enter`] wants GPUI key dispatch to treat an Enter
+/// key-down while a panel composer text box may have focus.
+#[cfg_attr(
+   not(any(x86_desktop, target_os = "macos")),
+   expect(dead_code, reason = "only the GPUI key dispatch hook intercepts panel Enter")
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelEnter {
+   /// Focus is not on a panel multiline composer: leave the key untouched.
+   PassThrough,
+   /// Shift+Enter in a panel multiline composer: clear `shift` so Mana's
+   /// `TextArea` inserts a newline.
+   InsertNewline,
+   /// Bare Enter in a panel multiline composer: submitted (unless held) and
+   /// must be dropped so no newline is inserted.
+   Consumed,
+}
+
+/// Handles Enter / Shift+Enter when a floating or docked panel's multiline
+/// `TextArea` currently has GPUI focus: bare Enter submits (`PageEvent::Submitted`)
+/// and Shift+Enter inserts a newline, matching Discord's native chat composer.
+///
+/// # Safety
+///
+/// `window` and `app` are the live `&mut Window` and `&mut App` on the GPUI
+/// thread during key dispatch.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub unsafe fn handle_panel_input_enter(
+   window: *const c_void,
+   app: *mut c_void,
+   shift: bool,
+   held: bool,
+) -> PanelEnter {
+   // SAFETY: live `window` from GPUI key dispatch.
+   let Some(focused) = (unsafe { crate::ctrl_enter::focused_id(window) }) else {
+      return PanelEnter::PassThrough;
+   };
+   let matched = {
+      let fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      fields.iter().find_map(|(key, field)| {
+         let on_submit = field.on_submit.as_ref()?;
+         if !field.multiline || crate::floating_panels::is_minimized_field_key(key) {
+            return None;
+         }
+         // SAFETY: `app` is live and `field.entity` is a hosted page field.
+         let focus = unsafe { page_editor_focus(app, &field.entity) };
+         (focus == Some(focused))
+            .then(|| (field.entity, Arc::clone(on_submit), field.seen.clone()))
+      })
+   };
+   let Some((entity, on_submit, fallback)) = matched else {
+      return PanelEnter::PassThrough;
+   };
+   if shift {
+      return PanelEnter::InsertNewline;
+   }
+   if !held {
+      // SAFETY: `app` is live and `entity` is a live `RichTextState`.
+      let text = unsafe { read_field_text(app, &entity) }.unwrap_or(fallback);
+      page_work(move || on_submit(text));
+   }
+   PanelEnter::Consumed
+}
+
 /// Runs the open modal's main action for Enter, as its primary button would:
 /// a field modal's submit, or a page's primary footer button. Pages holding a
 /// multiline field keep Enter for new lines. Returns whether it ran.
@@ -3242,6 +3340,39 @@ pub fn refresh_overlays() {
    force_redraw();
 }
 
+/// Invalidates Discord's main `Workspace` view (`app-body`) alongside overlays
+/// so workspace-docked sidebars displace or release Discord's layout in sync.
+pub fn refresh_workspace_and_overlays() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   {
+      if crate::redraw::has_target(crate::redraw::Target::Workspace) {
+         crate::redraw::invalidate_or_fallback(&[
+            crate::redraw::Target::Workspace,
+            crate::redraw::Target::Overlays,
+         ]);
+      } else {
+         crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Overlays]);
+         crate::accessories::invalidate_discord_windows();
+      }
+   }
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   force_redraw();
+}
+
+/// Invalidates Discord's main `Workspace` view when a docked sidebar resizes.
+pub fn refresh_workspace() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   {
+      if crate::redraw::has_target(crate::redraw::Target::Workspace) {
+         crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Workspace]);
+      } else {
+         crate::accessories::invalidate_discord_windows();
+      }
+   }
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   force_redraw();
+}
+
 /// Forces every visible GPUI window in this process to re-render, from any
 /// thread.
 pub fn force_redraw() {
@@ -3591,6 +3722,33 @@ unsafe fn field_ptr(app: *mut c_void, entity: &RawEntity) -> *mut c_void {
          entity.id_hi,
       )
    }
+}
+
+/// The editor owns focus. The containing `FieldState` holds its entity ID.
+#[cfg(any(x86_desktop, target_os = "macos"))]
+unsafe fn page_editor_focus(app: *mut c_void, entity: &RawEntity) -> Option<[u32; 2]> {
+   let tf = FIELD_SYM.get()?;
+   let editor_id = tf.layout.editor_id?;
+   // SAFETY: `entity` is a hosted field in the caller's live GPUI app.
+   let field = unsafe { field_ptr(app, entity) };
+   if field.is_null() || field as usize == 1 {
+      return None;
+   }
+   // SAFETY: the field locator verified that `text_get` reads the inner
+   // RichTextState's entity ID at this offset and resolves it in this map.
+   let editor = unsafe {
+      let [lo, hi] = field
+         .cast::<u8>()
+         .add(editor_id)
+         .cast::<[u32; 2]>()
+         .read_unaligned();
+      (tf.entity_map_get)(app.cast::<u8>().add(tf.layout.app_entities).cast(), lo, hi)
+   };
+   if editor.is_null() || editor as usize == 1 {
+      return None;
+   }
+   // SAFETY: the lookup returned a live RichTextState, as used by text_get.
+   unsafe { crate::ctrl_enter::state_focus_id(editor.cast()) }
 }
 
 /// Whether the field still has a pending value waiting to be displayed.
@@ -4245,6 +4403,8 @@ const EDITOR_ROWS: u8 = 30;
 const CODE_PLACEHOLDER: &str = "// Plugin JavaScript source...";
 /// Rows of a multiline setting's field.
 const SETTING_ROWS: u8 = 8;
+/// Rows of a multiline composer field inside a floating panel or sidebar.
+const PANEL_COMPOSER_ROWS: u8 = 2;
 
 fn set_mono_font(s: &Style, font_px: f32, line_px: f32) {
    s.length(s.at.font_size, gpui::at_zoom(font_px));
@@ -4339,17 +4499,93 @@ fn mono_div(mut any: RawAnyElement, argb: u32) -> Option<RawDiv> {
    Some(d)
 }
 
-/// A plugin's image from `url`, `width` by `height` pixels.
-fn image_div(url: &str, width: u32, height: u32) -> Option<RawDiv> {
+const IMAGE_POOL_LIMIT: usize = 512;
+static IMAGE_URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static IMAGE_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(image_press as *const c_void);
+
+fn intern_image_url(url: &str) -> Option<usize> {
+   let mut pool = IMAGE_URLS.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(pos) = pool.iter().position(|existing| existing == url) {
+      return Some(pos + 1);
+   }
+   if pool.len() >= IMAGE_POOL_LIMIT {
+      return None;
+   }
+   pool.push(url.to_owned());
+   Some(pool.len())
+}
+
+unsafe fn image_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase != PHASE_BUBBLE || !hovered(hitbox, window) {
+         return;
+      }
+      if !crate::double_click::primary_press(event.cast()) {
+         return;
+      }
+      let Some(pos) = data.addr().checked_sub(1) else {
+         return;
+      };
+      let url = IMAGE_URLS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .get(pos)
+         .cloned();
+      if let Some(url) = url
+         && crate::avatar_viewer::open(&url).is_err()
+      {
+         crate::open_external_url(url);
+      }
+   });
+}
+
+/// A plugin's image from `url`, `width` by `height` pixels. When `clickable`
+/// is true and `url` is HTTPS, pressing it opens Discord's native media viewer.
+fn image_div(
+   url: &str,
+   width: u32,
+   height: u32,
+   clickable: bool,
+   scope: Option<&str>,
+) -> Option<RawDiv> {
    let px = |len: u32| f32::from(u16::try_from(len).unwrap_or(u16::MAX));
    let radius = match url.strip_prefix("https://cdn.discordapp.com/") {
       Some(path) if width == height && path.starts_with("icons/") => px(width) * 0.3,
       Some(path) if width == height && path.contains("avatars/") => px(width) * 0.5,
-      _ => 0.0,
+      _ => 6.0,
    };
    let mut image = gpui::image_any(url, px(width), px(height), radius)?;
    let mut wrap = gpui::raw_div()?;
-   gpui::push_any(&mut wrap, &mut image).then_some(wrap)
+   if !gpui::push_any(&mut wrap, &mut image) {
+      return None;
+   }
+   if clickable
+      && url.starts_with("https://")
+      && width >= 48
+      && height >= 48
+      && let Some(idx) = intern_image_url(url)
+   {
+      gpui::pointing(&mut wrap);
+      #[cfg(x86_desktop)]
+      if gpui::supports_hover_style() {
+         let hid = format!("sb-img-{idx}");
+         gpui::hover_style(&mut wrap, &hid, |s| {
+            s.float(s.at.opacity, 0.88);
+         });
+      }
+      let _ = scope;
+      crate::floating_panels::leave_press_to_control(&mut wrap);
+      let data = ptr::with_exposed_provenance_mut::<u8>(idx);
+      let _ = listen_mouse_down(&mut wrap, data, &IMAGE_PRESS_VTBL);
+   }
+   Some(wrap)
 }
 
 /// `text` in `argb`, or without a color of its own when `None`, which takes
@@ -4361,6 +4597,7 @@ fn plain_text_div(text: &str, argb: Option<u32>, font_px: f32) -> Option<RawDiv>
 fn plain_div(mut any: RawAnyElement, argb: Option<u32>, font_px: f32) -> Option<RawDiv> {
    let mut d = gpui::raw_div()?;
    gpui::style_div(&mut d, |s| {
+      s.shared_string(s.at.font_family, SharedString::from_static("gg sans"));
       s.length(s.at.font_size, gpui::at_zoom(font_px));
       s.length(s.at.line_height, gpui::at_zoom(font_px + 5.0));
       if let Some(argb) = argb {
@@ -4627,21 +4864,31 @@ fn numbered_code_box(
    Some(box_div)
 }
 
+/// How a page body is hosted, governing multiline field height and full-height
+/// flex expansion for docked sidebars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyMode {
+   Modal,
+   Panel,
+   DockedSidebar,
+}
+
 /// [`build_page_body`] for a caller outside a modal, such as a floating
-/// panel, with `page` from [`page_outside_modal`].
+/// panel or right-docked sidebar, with `page` from [`page_outside_modal`].
 ///
 /// # Safety
 ///
 /// Called during a GPUI render with its live `window` and `app` pointers.
-pub unsafe fn draw_page_body(
+pub unsafe fn draw_page_body_mode(
    spec: &PageModalSpec,
    page: u64,
    width: BodyWidth,
+   mode: BodyMode,
    window: *mut c_void,
    app: *mut c_void,
 ) -> Option<RawDiv> {
    let _scope = scope_actions(page);
-   build_page_body(MODAL_SYM.get()?, spec, page, width, window, app, true)
+   build_page_body(MODAL_SYM.get()?, spec, page, width, mode, window, app, true)
 }
 
 /// `root`'s nodes drawn outside a body, in a floating panel's header,
@@ -4669,6 +4916,7 @@ pub unsafe fn draw_page_nodes(
       app,
       compact: true,
       interactive: true,
+      mode: BodyMode::Panel,
       listing: Listing::Off,
    }
    .build(root)
@@ -4678,19 +4926,37 @@ pub unsafe fn draw_page_nodes(
 /// page, and a track is named by the section it is in.
 const HEADER_SECTION: usize = usize::MAX;
 
-#[expect(clippy::too_many_lines, reason = "one arm per section kind")]
+#[expect(
+   clippy::too_many_lines,
+   clippy::too_many_arguments,
+   reason = "one arm per section kind"
+)]
 fn build_page_body(
    msym: &ModalSymbols,
    spec: &PageModalSpec,
    page: u64,
    // How wide the body is drawn, which a slider's track maps a drag to.
    width: BodyWidth,
+   mode: BodyMode,
    window: *mut c_void,
    app: *mut c_void,
    interactive: bool,
 ) -> Option<RawDiv> {
-   let mut body = gpui::v_stack(14.0)?;
-   gpui::style_div(&mut body, |s| s.length(s.at.size[0], W_FULL));
+   let fill_height = mode == BodyMode::DockedSidebar;
+   let mut body = gpui::v_stack(if fill_height { 0.0 } else { 14.0 })?;
+   gpui::style_div(&mut body, |s| {
+      s.length(s.at.size[0], W_FULL);
+      if fill_height {
+         s.length(s.at.min_size[1], gpui_px(0.0));
+         s.float(s.at.flex_shrink, 1.0);
+         if let Some(grow) = s.at.flex_grow {
+            s.length(s.at.size[1], gpui_px(0.0));
+            s.float(grow, 1.0);
+         } else {
+            s.length(s.at.size[1], W_FULL);
+         }
+      }
+   });
    let mut settings_start = None;
    for (sec_idx, section) in spec.sections.iter().enumerate() {
       if settings_start.is_some_and(|first| sec_idx > first) {
@@ -4755,13 +5021,17 @@ fn build_page_body(
                };
                let size = b.size.unwrap_or(BtnSize::Small);
                let drawn = b.icon.as_ref().and_then(|icon| {
+                  let hover_id = format!("sunbird-modal-btn-{sec_idx}-{btn_idx}");
                   icon_button(
-                     &b.label,
-                     Some(icon),
-                     style,
-                     Some(size),
-                     false,
-                     false,
+                     &IconButton {
+                        hover_id: Some(&hover_id),
+                        label:    &b.label,
+                        icon:     Some(icon),
+                        style,
+                        size:     Some(size),
+                        active:   false,
+                        disabled: false,
+                     },
                      Arc::clone(&b.on_press),
                   )
                });
@@ -4954,8 +5224,10 @@ fn build_page_body(
                id,
                initial,
                placeholder: "",
-               multiline: *multiline,
+               multiline_rows: multiline.then_some((SETTING_ROWS, SETTING_ROWS)),
+               revision: 0,
                on_change,
+               on_submit: None,
             };
             let block = if settings_start.is_some() {
                let input = field_block(
@@ -4986,9 +5258,22 @@ fn build_page_body(
                app,
                compact: false,
                interactive,
+               mode,
                listing: Listing::Off,
             };
-            if let Some(div) = tree.build(root) {
+            if let Some(mut div) = tree.build(root) {
+               if fill_height {
+                  gpui::style_div(&mut div, |s| {
+                     s.length(s.at.min_size[1], gpui_px(0.0));
+                     s.float(s.at.flex_shrink, 1.0);
+                     if let Some(grow) = s.at.flex_grow {
+                        s.length(s.at.size[1], gpui_px(0.0));
+                        s.float(grow, 1.0);
+                     } else {
+                        s.length(s.at.size[1], W_FULL);
+                     }
+                  });
+               }
                body = push_section(body, div, frame);
             }
          },
@@ -5213,6 +5498,12 @@ impl Select<'_> {
          let press = at.map_or(self.toggle, |at| &options[at].2);
          let action = register_modal_action(ModalAction::PageButton(Arc::clone(press)));
          gpui::pointing(&mut div);
+         #[cfg(x86_desktop)]
+         if gpui::supports_hover_style() {
+            let hover_bg = theme_color("background-mod-subtle", 0.10);
+            let hid = format!("sb-sel-{}-{}", self.id, at.unwrap_or(usize::MAX));
+            gpui::hover_style(&mut div, &hid, |s| s.solid_background(hover_bg));
+         }
          if !listen_mouse_down(&mut div, (action + 1) as *mut u8, &MODAL_PRESS_VTBL)
             && !SELECT_UNPRESSABLE.swap(true, Ordering::Relaxed)
          {
@@ -5307,9 +5598,10 @@ struct Tree<'a> {
    /// controls sit on: a button is drawn like those instead.
    compact:     bool,
    interactive: bool,
+   mode:        BodyMode,
    /// Which part of a dialog the node is in, when that is laid out as one of
    /// Vencord's.
-   listing:  Listing,
+   listing:     Listing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5326,97 +5618,156 @@ enum Listing {
 /// whose line Discord's button is half again as tall as. None when nothing
 /// can be drawn, and then the caller draws Discord's own button instead. A
 /// disabled one takes no press.
-fn icon_button(
-   label: &str,
-   icon: Option<&IconSpec>,
-   style: ButtonStyle,
-   size: Option<BtnSize>,
-   active: bool,
+struct IconButton<'a> {
+   hover_id: Option<&'a str>,
+   label:    &'a str,
+   icon:     Option<&'a IconSpec>,
+   style:    ButtonStyle,
+   size:     Option<BtnSize>,
+   active:   bool,
    disabled: bool,
-   on_press: OnPress,
-) -> Option<RawDiv> {
-   if !gpui::supports_push_any() {
-      return None;
-   }
-   let path = icon.and_then(crate::icons::path);
-   let pal = crate::mana_theme::sunbird_palette();
-   let filled = size.is_some() && (active || matches!(style, ButtonStyle::Primary));
-   let color = |color| crate::mana_theme::color_to_hsla(color, None);
-   let text = match style {
-      ButtonStyle::Danger if !filled => color(pal.danger),
-      ButtonStyle::Primary if size.is_none() => color(pal.accent),
-      // On the accent, Discord's own primary label is white.
-      _ if filled => [0.0, 0.0, 1.0, 1.0],
-      _ if size.is_none() => color(pal.text_muted),
-      _ => color(pal.text),
+}
+
+fn style_icon_button(
+   row: &mut RawDiv,
+   btn: &IconButton<'_>,
+   icon_only: bool,
+   accent_fill: bool,
+   pal: &crate::mana_theme::SunbirdPalette,
+) {
+   const JUSTIFY_CENTER: u8 = 4;
+   let (pad_x, pad_y) = match (btn.size, icon_only) {
+      (_, true) => (0.0, 0.0),
+      (None, false) => (6.0, 0.0),
+      (Some(BtnSize::Small), false) => (10.0, 5.0),
+      (Some(BtnSize::Medium), false) => (14.0, 8.0),
    };
-   let mut row = gpui::h_row(6.0, false)?;
-   let icon_only = path.is_some() && (matches!(style, ButtonStyle::Icon) || label.is_empty());
-   // The row is ours rather than Mana's, so each size carries its own.
-   let (pad_x, pad_y, glyph_px, label_px) = match (size, icon_only) {
-      (None, _) => (4.0, 0.0, 16.0, 15.0),
-      (Some(BtnSize::Small), false) => (12.0, 6.0, 16.0, 13.0),
-      (Some(BtnSize::Small), true) => (8.0, 6.0, 16.0, 13.0),
-      (Some(BtnSize::Medium), false) => (16.0, 9.0, 18.0, 14.0),
-      (Some(BtnSize::Medium), true) => (10.0, 9.0, 18.0, 14.0),
-   };
-   // A panel's header keeps one size.
-   let zoom = if size.is_some() {
-      crate::headers::zoom_px(1.0)
-   } else {
-      1.0
-   };
-   gpui::style_div(&mut row, |s| {
-      if size.is_some() && style == ButtonStyle::Pill && path.is_none() {
-         const JUSTIFY_CENTER: u8 = 4;
-         s.pad_xy(8.0, 0.0);
-         s.length(s.at.min_size[0], gpui_px(30.0));
-         s.length(s.at.size[1], gpui_px(30.0));
+   let is_pill = btn.style == ButtonStyle::Pill;
+   let is_primary = btn.style == ButtonStyle::Primary;
+   gpui::style_div(row, |s| {
+      s.set(s.at.align_items, ALIGN_CENTER);
+      if icon_only {
+         let box_px = match btn.size {
+            None => 26.0,
+            Some(BtnSize::Small) if is_primary => 32.0,
+            Some(BtnSize::Small) => 28.0,
+            Some(BtnSize::Medium) => 34.0,
+         };
+         s.length(s.at.size[0], gpui_px(box_px));
+         s.length(s.at.size[1], gpui_px(box_px));
+         s.set(s.at.justify_content, JUSTIFY_CENTER);
+      } else if btn.size.is_some() && is_pill {
+         s.pad_xy(9.0, 0.0);
+         s.length(s.at.min_size[0], gpui_px(26.0));
+         s.length(s.at.size[1], gpui_px(26.0));
          s.set(s.at.justify_content, JUSTIFY_CENTER);
       } else {
          s.pad_xy(pad_x, pad_y);
       }
       s.float(s.at.flex_shrink, 0.0);
-      if disabled {
-         s.float(s.at.opacity, 0.5);
+      if btn.disabled {
+         s.float(s.at.opacity, 0.45);
       }
-      if size.is_none() {
-         return;
-      }
-      s.lengths(
-         &s.at.corner_radii,
-         gpui_px(if matches!(style, ButtonStyle::Pill) { 999.0 } else { 6.0 }),
-      );
-      if filled {
-         s.solid_background(color(pal.accent));
-      } else if !matches!(style, ButtonStyle::Ghost | ButtonStyle::Icon) {
-         // Not `bg_code`: a panel's card is already that, and a button
-         // the same colour as what it sits on reads as no button at all.
-         s.solid_background(crate::mana_theme::color_to_hsla(pal.border, Some(0.45)));
+      s.lengths(&s.at.corner_radii, gpui_px(6.0));
+      if accent_fill {
+         s.solid_background(crate::mana_theme::color_to_hsla(pal.accent, None));
+      } else if is_pill && btn.size.is_some() {
+         if btn.active {
+            s.solid_background(theme_color("background-mod-strong", 0.16));
+            s.lengths(&s.at.border_widths, gpui_px(1.0));
+            s.hsla(s.at.border_color, theme_color("border-subtle", 0.14));
+         } else {
+            s.lengths(&s.at.border_widths, gpui_px(1.0));
+            s.hsla(s.at.border_color, theme_color("border-subtle", 0.08));
+         }
+      } else if btn.size.is_some() && !matches!(btn.style, ButtonStyle::Ghost | ButtonStyle::Icon) {
+         s.solid_background(theme_color("background-mod-normal", 0.10));
          s.lengths(&s.at.border_widths, gpui_px(1.0));
-         s.hsla(
-            s.at.border_color,
-            crate::mana_theme::color_to_hsla(pal.border, Some(0.85)),
-         );
+         s.hsla(s.at.border_color, theme_color("border-subtle", 0.12));
       }
    });
+}
+
+fn icon_button(btn: &IconButton<'_>, on_press: OnPress) -> Option<RawDiv> {
+   if !gpui::supports_push_any() {
+      return None;
+   }
+   let path = btn.icon.and_then(crate::icons::path);
+   let pal = crate::mana_theme::sunbird_palette();
+   let is_pill = btn.style == ButtonStyle::Pill;
+   let is_icon = btn.style == ButtonStyle::Icon;
+   let is_primary = btn.style == ButtonStyle::Primary;
+   let accent_fill = btn.size.is_some() && (is_primary || (btn.active && !is_pill));
+   let color = |c| crate::mana_theme::color_to_hsla(c, None);
+   let text = match btn.style {
+      ButtonStyle::Danger if !accent_fill => color(pal.danger),
+      ButtonStyle::Primary if btn.size.is_none() => color(pal.accent),
+      _ if accent_fill => crate::mana_theme::read_token("button-filled-brand-text")
+         .map_or([0.0, 0.0, 1.0, 1.0], color),
+      ButtonStyle::Pill if btn.active => color(pal.text),
+      ButtonStyle::Pill => color(pal.text_muted),
+      ButtonStyle::Icon => color(pal.icon),
+      _ if btn.size.is_none() => color(pal.icon),
+      _ => color(pal.text),
+   };
+   let mut row = gpui::h_row(5.0, false)?;
+   let icon_only = path.is_some() && (is_icon || btn.label.is_empty());
+   let (glyph_px, label_px) = match (btn.size, icon_only) {
+      (None, _) => (16.0, 13.0),
+      (Some(BtnSize::Small), false) => (15.0, 12.5),
+      (Some(BtnSize::Small), true) => (16.0, 12.5),
+      (Some(BtnSize::Medium), _) => (18.0, 14.0),
+   };
+   style_icon_button(&mut row, btn, icon_only, accent_fill, &pal);
+   #[cfg(x86_desktop)]
+   if !btn.disabled
+      && let Some(hid) = btn.hover_id
+      && gpui::supports_hover_style()
+   {
+      if accent_fill {
+         let base = if btn.style == ButtonStyle::Danger {
+            color(pal.danger)
+         } else {
+            color(pal.accent)
+         };
+         let hover_bg = [base[0], base[1], (base[2] - 0.06).max(0.0), base[3]];
+         gpui::hover_style(&mut row, hid, |s| s.solid_background(hover_bg));
+      } else {
+         let hover_bg = if btn.style == ButtonStyle::Danger {
+            let d = color(pal.danger);
+            [d[0], d[1], d[2], 0.14]
+         } else if is_pill && btn.active {
+            theme_color("background-mod-strong", 0.20)
+         } else {
+            theme_color("background-mod-subtle", 0.09)
+         };
+         let brighten_text = is_pill && !btn.active;
+         let text_hover = color(pal.text);
+         gpui::hover_style(&mut row, hid, |s| {
+            s.solid_background(hover_bg);
+            if brighten_text {
+               s.hsla(s.at.text_color, text_hover);
+            }
+         });
+      }
+   }
    match path {
       Some(path) => {
-         let mut glyph = gpui::svg_any(path, gpui_px(glyph_px * zoom), text)?;
+         let mut glyph = gpui::svg_any(path, gpui_px(glyph_px), text)?;
          if !gpui::push_any(&mut row, &mut glyph) {
             return None;
          }
       },
-      None if size.is_some() && style != ButtonStyle::Pill => return None,
+      None if btn.size.is_some() && !is_pill => return None,
       None => {},
    }
-   if !icon_only && let Some(line) = gpui::text_line(label, text, label_px * zoom, Some(500.0)) {
+   if !icon_only && let Some(line) = gpui::text_line(btn.label, text, label_px, Some(500.0)) {
       row = gpui::push_div(row, line);
    }
    // Its own press: a panel that drags anywhere would otherwise follow the
    // pointer while one of its buttons is held.
    crate::floating_panels::leave_press_to_control(&mut row);
-   if disabled {
+   if btn.disabled {
       return Some(row);
    }
    let action = register_modal_action(ModalAction::PageButton(on_press));
@@ -5477,7 +5828,10 @@ impl Tree<'_> {
          s.length(s.at.inset[1], gpui_px(64.0));
          s.lengths(&s.at.padding, gpui_px(2.0));
          s.lengths(&s.at.corner_radii, gpui_px(8.0));
-         s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_surface, Some(1.0)));
+         s.solid_background(crate::mana_theme::color_to_hsla(
+            crate::mana_theme::gradient_tinted(pal.bg_surface),
+            Some(1.0),
+         ));
          s.lengths(&s.at.border_widths, gpui_px(1.0));
          s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(pal.text, Some(0.08)));
       });
@@ -5511,7 +5865,7 @@ impl Tree<'_> {
       let wrap = self.build(image)?;
       let mut ring = gpui::raw_div()?;
       let mut dot = gpui::raw_div()?;
-      let bg = crate::mana_theme::sunbird_palette().bg_surface;
+      let bg = crate::mana_theme::gradient_tinted(crate::mana_theme::sunbird_palette().bg_surface);
       gpui::style_div(&mut ring, |s| {
          s.set(s.at.position, POSITION_ABSOLUTE);
          s.lengths(&[s.at.inset[1], s.at.inset[2]], gpui_px(-1.0));
@@ -5546,11 +5900,54 @@ impl Tree<'_> {
             Some(self.children(row, node))
          },
          PageKind::Column { gap, align } => {
+            // A short column made entirely of ghost buttons is the shape used
+            // by composer action menus. Render it with Discord's menu surface
+            // and full-width rows instead of the plain page column treatment.
+            let menu_rows = node.children.len() >= 2
+               && node.children.iter().all(|child| {
+                  matches!(
+                     child.kind,
+                     PageKind::Button {
+                        style: ButtonStyle::Ghost,
+                        ..
+                     }
+                  )
+               });
+            if menu_rows {
+               let mut card = gpui::v_stack(0.0)?;
+               gpui::style_div(&mut card, |s| {
+                  s.length(s.at.size[0], gpui_px(220.0));
+                  s.lengths(&s.at.padding, gpui_px(8.0));
+                  s.lengths(&s.at.corner_radii, gpui_px(8.0));
+                  s.solid_background(crate::mana_theme::color_to_hsla(
+                     crate::mana_theme::sunbird_palette().bg_surface,
+                     Some(1.0),
+                  ));
+                  s.lengths(&s.at.border_widths, gpui_px(1.0));
+                  s.hsla(s.at.border_color, theme_color("border-subtle", 0.12));
+               });
+               for child in &node.children {
+                  if let PageKind::Button {
+                     label,
+                     active,
+                     disabled,
+                     ..
+                  } = &child.kind
+                     && let Some(row) = self.list_row(child, label, *active, *disabled)
+                  {
+                     card = gpui::push_div(card, row);
+                  }
+               }
+               return Some(card);
+            }
             let mut column = gpui::v_stack(gap.px())?;
             gpui::style_div(&mut column, |s| {
                s.length(s.at.size[0], W_FULL);
                // Let text wrap in the space left by a row's trailing controls.
                s.length(s.at.min_size[0], gpui_px(0.0));
+               if self.mode == BodyMode::DockedSidebar {
+                  s.float(s.at.flex_shrink, 0.0);
+               }
                s.set(s.at.align_items, align_items(*align));
             });
             Some(self.children(column, node))
@@ -5560,9 +5957,22 @@ impl Tree<'_> {
             columns,
          } => {
             let mut scroll = gpui::v_stack(8.0)?;
+            let flex_fill = *max_height == Some(0);
             gpui::style_div(&mut scroll, |s| {
                s.length(s.at.size[0], W_FULL);
-               if let Some(height) = max_height {
+               if flex_fill {
+                  s.length(s.at.min_size[1], gpui_px(0.0));
+                  s.float(s.at.flex_shrink, 1.0);
+                  if let Some(grow) = s.at.flex_grow {
+                     s.length(s.at.size[1], gpui_px(0.0));
+                     s.float(grow, 1.0);
+                  } else {
+                     let fallback = crate::floating_panels::window_height()
+                        .map_or(420.0, |h| (h - 460.0).max(200.0));
+                     s.length(s.at.max_size[1], gpui_px(fallback));
+                  }
+                  s.set(s.at.overflow_y, OVERFLOW_SCROLL);
+               } else if let Some(height) = max_height {
                   let height = f32::from(u16::try_from(*height).unwrap_or(u16::MAX));
                   s.length(s.at.max_size[1], gpui_px(height));
                   s.set(s.at.overflow_y, OVERFLOW_SCROLL);
@@ -5602,25 +6012,30 @@ impl Tree<'_> {
             {
                return self.bare_icon(node, icon, label, *disabled);
             }
+            let node_id = self.id(node);
+            let hover_id = format!("{node_id}-h");
             let drawn = (self.compact || icon.is_some() || *style == ButtonStyle::Pill)
                .then(|| {
                   let on_event = Arc::clone(self.on_event);
                   let key = node.key;
                   icon_button(
-                     label,
-                     icon.as_ref(),
-                     *style,
-                     (!self.compact).then_some(BtnSize::Small),
-                     *active,
-                     *disabled,
+                     &IconButton {
+                        hover_id: Some(&hover_id),
+                        label,
+                        icon:     icon.as_ref(),
+                        style:    *style,
+                        size:     (!self.compact).then_some(BtnSize::Small),
+                        active:   *active,
+                        disabled: *disabled,
+                     },
                      Arc::new(move || on_event(PageEvent::Pressed(key))),
                   )
                })
                .flatten();
             if let Some(cell) = drawn {
-               if *style == ButtonStyle::Icon && !label.is_empty() && !self.compact {
+               if *style == ButtonStyle::Icon && !label.is_empty() {
                   let mut wrap = gpui::raw_div()?;
-                  let mut tip = crate::composer::buttons::with_tooltip(cell, &self.id(node), label)?;
+                  let mut tip = crate::composer::buttons::with_tooltip(cell, &node_id, label)?;
                   return gpui::push_any(&mut wrap, &mut tip).then_some(wrap);
                }
                return Some(cell);
@@ -5631,8 +6046,9 @@ impl Tree<'_> {
             text,
             placeholder,
             multiline,
+            revision,
             ..
-         } => self.input(node, text, placeholder, *multiline),
+         } => self.input(node, text, placeholder, *multiline, *revision),
          PageKind::Toggle { label, on } => {
             let on_event = Arc::clone(self.on_event);
             let key = node.key;
@@ -5679,8 +6095,10 @@ impl Tree<'_> {
             });
             Some(line)
          },
-         PageKind::Icon(IconSpec::Url(url)) => image_div(url, 20, 20),
-         PageKind::Image { url, width, height } => image_div(url, *width, *height),
+         PageKind::Icon(IconSpec::Url(url)) => image_div(url, 20, 20, false, None),
+         PageKind::Image { url, width, height } => {
+            image_div(url, *width, *height, true, Some(&self.id(node)))
+         },
          PageKind::Select { entries, selected } => self.select(node, entries, selected.as_deref()),
          PageKind::Tabs { entries, selected } => self.tabs(node, entries, selected.as_deref()),
          PageKind::Panes { width, height } => self.panes(node, *width, *height),
@@ -5741,7 +6159,9 @@ impl Tree<'_> {
          },
          #[cfg(x86_desktop)]
          PageKind::HoverRow => self.hover_row(node),
-         PageKind::Markup(text) => gpui::markup_div(&*crate::markup::prepare_dialog(text)?),
+         PageKind::Markup(text) => {
+            gpui::markup_div(&*crate::markup::prepare_dialog(text)?, &self.id(node))
+         },
          PageKind::ServerIcon { guild, size } => crate::server_icon::div(*guild, *size),
          PageKind::Slider {
             min,
@@ -5756,37 +6176,7 @@ impl Tree<'_> {
             step,
             low,
             high,
-         } => {
-            let scale = crate::slider::Scale {
-               min:  *min,
-               max:  *max,
-               step: *step,
-            };
-            let on_event = Arc::clone(self.on_event);
-            let key = node.key;
-            let on_slide: crate::slider::OnSlide = Arc::new(move |low, high| {
-               on_event(PageEvent::Dragged {
-                  node: key,
-                  low,
-                  high,
-                  scale: scale.bits(),
-               });
-            });
-            slider_row(&SliderRow {
-               page: self.page,
-               section: self.section,
-               node: key,
-               title: None,
-               readout: None,
-               values: (*low, *high),
-               shape: scale.shape(true),
-               scale,
-               // The body's width in pixels, so a drag maps to exactly what
-               // was drawn whatever the parent does.
-               width:    BodyWidth::Fitted(self.width.px()),
-               on_slide: &on_slide,
-            })
-         },
+         } => self.range(node, [*min, *max, *step], (*low, *high)),
          PageKind::Progress { value, label } => {
             let mut bar = gpui::hosted::progress(&self.id(node), *value, label)?;
             let mut wrap = gpui::raw_div()?;
@@ -5795,6 +6185,34 @@ impl Tree<'_> {
          },
          _ => None,
       }
+   }
+
+   fn range(&self, node: &PageNode, [min, max, step]: [f32; 3], values: (f32, f32)) -> Option<RawDiv> {
+      let scale = crate::slider::Scale { min, max, step };
+      let on_event = Arc::clone(self.on_event);
+      let key = node.key;
+      let on_slide: crate::slider::OnSlide = Arc::new(move |low, high| {
+         on_event(PageEvent::Dragged {
+            node: key,
+            low,
+            high,
+            scale: scale.bits(),
+         });
+      });
+      slider_row(&SliderRow {
+         page: self.page,
+         section: self.section,
+         node: key,
+         title: None,
+         readout: None,
+         values,
+         shape: scale.shape(true),
+         scale,
+         // The body's width in pixels, so a drag maps to exactly what
+         // was drawn whatever the parent does.
+         width:    BodyWidth::Fitted(self.width.px()),
+         on_slide: &on_slide,
+      })
    }
 
    fn picker(&self, node: &PageNode, color: u32, revision: u64) -> Option<RawDiv> {
@@ -6191,10 +6609,16 @@ impl Tree<'_> {
       let pal = crate::mana_theme::sunbird_palette();
       let color = |color, alpha| crate::mana_theme::color_to_hsla(color, alpha);
       let text = if active { color(pal.text, None) } else { color(pal.text_muted, None) };
-      let mut row = gpui::h_row(8.0, false)?;
       let listed = self.listing == Listing::List;
+      let spread = !listed
+         && node.children.len() == 2
+         && matches!(node.children[0].kind, PageKind::Row { .. })
+         && matches!(node.children[1].kind, PageKind::Text { .. });
+      let mut row = gpui::h_row(8.0, spread)?;
       gpui::style_div(&mut row, |s| {
          s.length(s.at.size[0], W_FULL);
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.set(s.at.align_items, ALIGN_CENTER);
          if listed {
             s.lengths(&s.at.padding, gpui_px(8.0));
             s.lengths(&s.at.corner_radii, gpui_px(5.0));
@@ -6215,20 +6639,32 @@ impl Tree<'_> {
          }
       });
       #[cfg(x86_desktop)]
-      if !active && gpui::supports_hover_style() {
+      if !active && !disabled && gpui::supports_hover_style() {
          let hover = if listed {
             theme_color("background-mod-subtle", 0.08)
          } else {
             over_dialog(0.08)
          };
-         gpui::hover_style(&mut row, &self.id(node), |s| s.solid_background(hover));
+         let hover_text = color(pal.text, None);
+         gpui::hover_style(&mut row, &self.id(node), |s| {
+            s.solid_background(hover);
+            s.hsla(s.at.text_color, hover_text);
+         });
       }
-      if !node.children.is_empty() {
+      if node.children.is_empty() {
+         if let PageKind::Button { icon: Some(icon), .. } = &node.kind
+            && let Some(path) = crate::icons::path(icon)
+            && let Some(mut glyph) = gpui::svg_any(path, gpui_px(18.0), color(pal.text_muted, None))
+         {
+            gpui::push_any(&mut row, &mut glyph);
+         }
+         if let Some(line) =
+            gpui::text_line(label, text, crate::headers::zoom_px(14.0), Some(500.0))
+         {
+            row = gpui::push_div(row, line);
+         }
+      } else {
          row = self.children(row, node);
-      } else if let Some(line) =
-         gpui::text_line(label, text, crate::headers::zoom_px(14.0), Some(500.0))
-      {
-         row = gpui::push_div(row, line);
       }
       crate::floating_panels::leave_press_to_control(&mut row);
       if disabled {
@@ -6271,6 +6707,7 @@ impl Tree<'_> {
          }
       }));
       let mut wrap = gpui::raw_div()?;
+      gpui::style_div(&mut wrap, |s| s.float(s.at.flex_shrink, 0.0));
       // A press on a button is the button's, not the card's or the header's
       // under it: a panel that drags anywhere would otherwise move while
       // one is being pressed.
@@ -6284,25 +6721,43 @@ impl Tree<'_> {
       text: &str,
       placeholder: &str,
       multiline: bool,
+      revision: u64,
    ) -> Option<RawDiv> {
       let on_event = Arc::clone(self.on_event);
       let key = node.key;
       let on_change: Arc<dyn Fn(String) + Send + Sync> =
          Arc::new(move |text| on_event(PageEvent::Typed(key, text)));
+      let on_submit: Option<Arc<dyn Fn(String) + Send + Sync>> =
+         (multiline && matches!(self.mode, BodyMode::DockedSidebar | BodyMode::Panel)).then(|| {
+            let on_event = Arc::clone(self.on_event);
+            Arc::new(move |text| on_event(PageEvent::Submitted(key, text)))
+               as Arc<dyn Fn(String) + Send + Sync>
+         });
       let id = self.id(node);
+      let rows = multiline.then_some(match self.mode {
+         BodyMode::Modal => (SETTING_ROWS, SETTING_ROWS),
+         BodyMode::Panel => (PANEL_COMPOSER_ROWS, PANEL_COMPOSER_ROWS),
+         BodyMode::DockedSidebar => (1, 4),
+      });
       let field = PageFieldSpec {
          id: &id,
          initial: text,
          // A GPUI field keeps its placeholder as a static `SharedString`.
          placeholder: gpui::intern_str(placeholder),
-         multiline,
+         multiline_rows: rows,
+         revision,
          on_change: &on_change,
+         on_submit: on_submit.as_ref(),
       };
       // SAFETY: called while the overlay renders on the GPUI main thread,
       // with that frame's live `window` and `app`.
       let mut element = unsafe { page_field(self.window, self.app, &field) }?;
       let mut wrap = gpui::raw_div()?;
-      gpui::style_div(&mut wrap, |s| s.length(s.at.size[0], W_FULL));
+      gpui::style_div(&mut wrap, |s| {
+         s.length(s.at.size[0], W_FULL);
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.float(s.at.flex_shrink, 1.0);
+      });
       crate::floating_panels::leave_press_to_control(&mut wrap);
       gpui::push_any(&mut wrap, &mut element).then_some(wrap)
    }
@@ -6323,8 +6778,23 @@ impl Tree<'_> {
             gpui::style_div(&mut outer, |s| s.length(s.at.size[0], W_FULL));
             return Some(push_code_box(outer, code, &id, self.page, u64::from(node.key)));
          },
+         TextStyle::Heading if self.mode == BodyMode::DockedSidebar => {
+            let pal = crate::mana_theme::sunbird_palette();
+            let hsla = argb.map_or_else(
+               || crate::mana_theme::color_to_hsla(pal.text, None),
+               argb_to_hsla,
+            );
+            let mut block = gpui::v_stack(2.0)?;
+            for line in text.lines() {
+               block = gpui::push_div(block, gpui::text_line(line, hsla, 15.0, Some(600.0))?);
+            }
+            return Some(block);
+         },
          TextStyle::Heading => (17.0, argb),
          TextStyle::Label => (12.0, argb.or_else(|| Some(col_muted()))),
+         TextStyle::Muted if self.mode == BodyMode::DockedSidebar => {
+            (12.5, argb.or_else(|| Some(col_muted())))
+         },
          TextStyle::Muted => (13.5, argb.or_else(|| Some(col_muted()))),
          TextStyle::Body if self.listing != Listing::Off => (16.0, argb),
          TextStyle::Body => (13.5, argb),
@@ -6349,11 +6819,13 @@ const fn align_items(align: Align) -> u8 {
 
 /// What [`page_field`] draws and reports to.
 struct PageFieldSpec<'a> {
-   id:          &'a str,
-   initial:     &'a str,
-   placeholder: &'static str,
-   multiline:   bool,
-   on_change:   &'a Arc<dyn Fn(String) + Send + Sync>,
+   id:             &'a str,
+   initial:        &'a str,
+   placeholder:    &'static str,
+   multiline_rows: Option<(u8, u8)>,
+   revision:       u64,
+   on_change:      &'a Arc<dyn Fn(String) + Send + Sync>,
+   on_submit:      Option<&'a Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 /// The width a track takes for itself in a Discord-sized card
@@ -6587,6 +7059,13 @@ fn thumb(
       s.solid_background(crate::mana_theme::color_to_hsla(pal.text, None));
    });
    gpui::pointing(&mut div);
+   #[cfg(x86_desktop)]
+   if gpui::supports_hover_style() {
+      let accent = crate::mana_theme::color_to_hsla(pal.accent, None);
+      gpui::hover_style(&mut div, &format!("sb-thumb-{}", action % 64), |s| {
+         s.solid_background(accent);
+      });
+   }
    // The action's id plus one, as page presses do, since zero is the null a
    // listener is never given.
    if !listen_mouse_down(&mut div, action.wrapping_add(1) as *mut u8, &THUMB_PRESS_VTBL) {
@@ -6685,18 +7164,22 @@ unsafe fn page_field(
       id,
       initial,
       placeholder,
-      multiline,
+      multiline_rows,
+      revision,
       on_change,
+      on_submit,
    } = *spec;
    let tf = FIELD_SYM.get()?;
-   ensure_page_field(app, window, id, multiline, placeholder)?;
+   ensure_page_field(app, window, id, multiline_rows.is_some(), placeholder)?;
 
    let (entity, fill) = {
       let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
       let field = fields.get_mut(id)?;
+      field.on_submit = on_submit.map(Arc::clone);
       let fill = if field.refill {
          field.refill = false;
          field.write = None;
+         field.input_rev = revision;
          initial.clone_into(&mut field.given);
          field.reported.clear();
          Some(initial.to_owned())
@@ -6764,8 +7247,8 @@ unsafe fn page_field(
    }
 
    // SAFETY: `entity` is a live `Entity<FieldState>` mapped in this GPUI app,
-   // and `multiline` matches the field's section shape.
-   Some(unsafe { field_element(tf, entity, multiline.then_some(SETTING_ROWS), placeholder) })
+   // and `multiline_rows` matches the field's section shape.
+   Some(unsafe { field_element(tf, entity, multiline_rows, placeholder) })
 }
 
 /// A hosted `TextArea` `rows` lines tall, or a `TextInput` without `rows`,
@@ -6774,18 +7257,18 @@ unsafe fn page_field(
 unsafe fn field_element(
    tf: &TextFieldSymbols,
    entity: RawEntity,
-   rows: Option<u8>,
+   rows: Option<(u8, u8)>,
    placeholder: &'static str,
 ) -> RawAnyElement {
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
-   if let Some(lines) = rows {
+   if let Some((min_lines, max_lines)) = rows {
       let mut ta = RawTextArea::zeroed();
       // SAFETY: `entity` is a live handle and `ta` is a zeroed local the
       // constructor writes an initialised `RawTextArea` into.
       unsafe { (tf.text_area_new)(&raw mut ta, &raw const entity) };
       if let Some(rows) = tf.layout.text_area_rows {
-         ta.put(rows, [1u8, lines]);
-         ta.put(rows + 2, [1u8, lines]);
+         ta.put(rows, [1u8, min_lines]);
+         ta.put(rows + 2, [1u8, max_lines]);
       }
       // The constructor leaves the slot `None`, so nothing is dropped.
       if let Placeholders::Elements { text_area, .. } = tf.layout.placeholders {
@@ -6852,6 +7335,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             &spec,
             page,
             BodyWidth::Fitted(PAGE_WIDTH),
+            BodyMode::Modal,
             window,
             app,
             interactive,
@@ -6962,6 +7446,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             &spec,
             instance_id,
             BodyWidth::Fitted(PAGE_WIDTH),
+            BodyMode::Modal,
             window,
             app,
             interactive,
@@ -7004,7 +7489,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                // Unset, Mana shows a few lines; fix it at a page of code.
                // SAFETY: `ent` is the live editor field's entity.
                let mut ta_any =
-                  unsafe { field_element(tf, ent, Some(EDITOR_ROWS), CODE_PLACEHOLDER) };
+                  unsafe { field_element(tf, ent, Some((EDITOR_ROWS, EDITOR_ROWS)), CODE_PLACEHOLDER) };
                if let Some(mut wrap) = gpui::v_stack(4.0) {
                   gpui::style_div(&mut wrap, |s| {
                      s.length(s.at.size[0], W_FULL);
@@ -7207,6 +7692,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       return None;
    }
    if interactive {
+      gpui::occlude_mouse(&mut scrim);
       on_mouse_down(&mut scrim, &SCRIM_PRESS_VTBL);
       on_mouse_down(&mut card, &CARD_PRESS_VTBL);
    }

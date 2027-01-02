@@ -2,7 +2,12 @@
 //! row (`set-devmode`) and the `TesterUpdates` sign-in button, which call them
 //! in a fixed order on every desktop build.
 
-use std::collections::HashMap;
+use std::collections::{
+   BTreeSet,
+   HashMap,
+   HashSet,
+   VecDeque,
+};
 
 pub mod composer_input;
 
@@ -149,6 +154,265 @@ pub fn hover_style(
       slot:    *slot,
       default: boxed_init(ix, init, layout.style.bytes).ok(),
    })
+}
+
+/// Offset of `Interactivity::hitbox_behavior` (`gpui::HitboxBehavior`).
+///
+/// `Interactivity::prepaint` asks `should_insert_hitbox(&self, &style)`
+/// whether the element needs a hitbox, then loads `self.hitbox_behavior` as a
+/// byte for `Window::insert_hitbox`. When `should_insert_hitbox` is inlined,
+/// falls back to the unique byte field written with both `BlockMouse` (`1`)
+/// and `BlockMouseExceptScroll` (`2`) right after `Div::interactivity`.
+pub fn hitbox_behavior(
+   ix: &Index<'_>,
+   gpui: &Gpui,
+   layout: &crate::locate::gpui_layout::GpuiLayout,
+) -> Found<usize> {
+   hitbox_behavior_from_prepaint(ix, gpui, layout)
+      .or_else(|err| hitbox_behavior_from_setters(ix, &layout.div).map_err(|_| err))
+}
+
+fn hitbox_behavior_from_prepaint(
+   ix: &Index<'_>,
+   gpui: &Gpui,
+   layout: &crate::locate::gpui_layout::GpuiLayout,
+) -> Found<usize> {
+   const MAX_DEPTH: u8 = 12;
+   const MAX_VISITED: usize = 512;
+   const MAX_FUNC_SIZE: usize = 0x4000;
+
+   let [arg0, arg1] = [0, 1].map(|index| ix.isa.arg(index));
+   let (arg0, arg1) = (arg0.ok_or("no arg0 register")?, arg1.ok_or("no arg1 register")?);
+   let cursor = isize::try_from(layout.style.mouse_cursor).map_err(|err| err.to_string())?;
+   let interactivity_size = layout.div.interactivity_size;
+
+   let mut entry = gpui.div_into_any;
+   for _ in 0..4 {
+      let steps = ix.func(entry)?.steps();
+      if let [Step { op: Op::Jump(target), .. }] = steps.as_slice() {
+         entry = *target;
+      } else {
+         break;
+      }
+   }
+
+   let mut queue = VecDeque::new();
+   let mut seen = HashSet::new();
+   for step in ix.func(entry)?.flat_steps() {
+      let Op::Addr { target, .. } = step.op else {
+         continue;
+      };
+      if ix.image.is_code(target) {
+         continue;
+      }
+      let Some(drop_fn) = ix.image.read_usize(target) else {
+         continue;
+      };
+      if !ix.image.is_code(drop_fn) {
+         continue;
+      }
+      let methods: Vec<usize> = (0x18..=0x40)
+         .step_by(8)
+         .filter_map(|off| ix.image.read_usize(target + off))
+         .filter(|&addr| ix.image.is_code(addr))
+         .collect();
+      if methods.len() >= 4 {
+         for method in methods {
+            if seen.insert(method) {
+               queue.push_back((method, 0u8));
+            }
+         }
+      }
+   }
+
+   let mut found = Vec::new();
+   while let Some((addr, depth)) = queue.pop_front() {
+      let Ok(func) = ix.func(addr) else {
+         continue;
+      };
+      if func.size() > MAX_FUNC_SIZE {
+         continue;
+      }
+      let steps = func.flat_steps();
+      for (at, step) in steps.iter().enumerate() {
+         let Some(callee) = func.callee(step) else {
+            continue;
+         };
+         if let Some(offsets) =
+            should_insert_hitbox_offsets(ix, callee, arg0, arg1, cursor, interactivity_size)
+         {
+            let after = &steps[at + 1..steps.len().min(at + 28)];
+            for (idx, next) in after.iter().enumerate() {
+               if let Op::Load { offset, size: 1, .. } = next.op
+                  && let Ok(off) = usize::try_from(offset)
+                  && offsets.contains(&off)
+                  && after[idx + 1..after.len().min(idx + 12)]
+                     .iter()
+                     .any(|step| matches!(step.op, Op::Call(_)))
+               {
+                  found.push(off);
+               }
+            }
+         }
+         if depth < MAX_DEPTH && seen.len() < MAX_VISITED && seen.insert(callee) {
+            queue.push_back((callee, depth + 1));
+         }
+      }
+   }
+   found.sort_unstable();
+   found.dedup();
+   crate::one("Interactivity hitbox_behavior", &found)
+}
+
+fn should_insert_hitbox_offsets(
+   ix: &Index<'_>,
+   callee: usize,
+   arg0: Reg,
+   arg1: Reg,
+   cursor: isize,
+   interactivity_size: usize,
+) -> Option<Vec<usize>> {
+   let leaf = ix.func(callee).ok()?;
+   if leaf.size() > 0x400 || !leaf.calls().is_empty() {
+      return None;
+   }
+   let steps = leaf.steps();
+   let checks_cursor = steps.iter().any(|step| match step.op {
+      Op::CmpMem { base, offset, size: 1, value: 0xff }
+      | Op::Load { base, offset, size: 1, .. } => base == arg1 && offset == cursor,
+      _ => false,
+   });
+   if !checks_cursor {
+      return None;
+   }
+   let mut offsets = Vec::new();
+   for (idx, step) in steps.iter().enumerate() {
+      let candidate = match step.op {
+         Op::CmpMem { base, offset, size: 1, value: 0 } if base == arg0 => {
+            usize::try_from(offset).ok()
+         },
+         Op::Load { reg, base, offset, size: 1 } if base == arg0 => {
+            let tested = steps[idx + 1..steps.len().min(idx + 4)].iter().any(|next| {
+               matches!(next.op, Op::Cmp { reg: r, value: 0 } | Op::Test { lhs: r, .. } if r == reg)
+                  || matches!(next.op, Op::Branch(_))
+            });
+            tested.then(|| usize::try_from(offset).ok()).flatten()
+         },
+         _ => None,
+      };
+      if let Some(off) = candidate.filter(|&off| off < interactivity_size) {
+         offsets.push(off);
+      }
+   }
+   (!offsets.is_empty()).then_some(offsets)
+}
+
+fn hitbox_behavior_from_setters(
+   ix: &Index<'_>,
+   div: &crate::locate::gpui_layout::DivLayout,
+) -> Found<usize> {
+   const ARENA_PANIC: &[u8] = b"attempted to dereference an ArenaRef after its Arena was cleared";
+   const AFTER: usize = 8;
+
+   let first = ix.isa.arg(0).ok_or("no arg0 register")?;
+   let ret = ix.isa.ret();
+   let reads = |steps: &[Step]| {
+      matches!(steps[0].op, Op::Load { reg, base, offset, size: 8 }
+         if reg == ret
+            && base == first
+            && usize::try_from(offset) == Ok(div.interactivity))
+         && steps[1..]
+            .iter()
+            .find(|step| {
+               !matches!(step.op, Op::LoadPair {
+                  regs: [29, 30],
+                  base: 31,
+                  ..
+               })
+            })
+            .is_some_and(|step| step.op == Op::Ret)
+   };
+   let accessors = ix
+      .text(ARENA_PANIC)
+      .into_iter()
+      .flat_map(|hit| ix.loaders(hit..hit + 1))
+      .filter(|func| {
+         let steps = func.steps();
+         steps.len() <= 24 && (0..steps.len()).any(|at| reads(&steps[at..]))
+      })
+      .map(|func| func.start)
+      .collect::<BTreeSet<_>>();
+
+   let mut seen_bits = HashMap::<usize, u8>::new();
+   for site in accessors
+      .into_iter()
+      .flat_map(|accessor| ix.call_sites(accessor))
+   {
+      let Some(parent) = ix.function(site) else {
+         continue;
+      };
+      let steps = parent.steps();
+      let mut inter_reg = Some(ret);
+      let mut imms = HashMap::<Reg, u64>::new();
+      for step in steps
+         .iter()
+         .skip_while(|step| step.at != site)
+         .skip(1)
+         .take(AFTER)
+      {
+         match step.op {
+            Op::Call(_) | Op::Jump(_) | Op::Ret => break,
+            Op::Move { dst, src } => {
+               if inter_reg == Some(src) {
+                  inter_reg = Some(dst);
+               } else if inter_reg == Some(dst) {
+                  inter_reg = None;
+               }
+               if let Some(v) = imms.get(&src).copied() {
+                  imms.insert(dst, v);
+               } else {
+                  imms.remove(&dst);
+               }
+            },
+            Op::Imm { reg, value } => {
+               if inter_reg == Some(reg) {
+                  inter_reg = None;
+               }
+               imms.insert(reg, value);
+            },
+            Op::Store { value, base, offset, size: 1 } if inter_reg == Some(base) => {
+               let val = match value {
+                  Value::Imm(v) => Some(v),
+                  Value::Reg(r) => imms.get(&r).copied(),
+               };
+               if let Some(off) = usize::try_from(offset)
+                  .ok()
+                  .filter(|&off| off < div.interactivity_size)
+               {
+                  match val {
+                     Some(1) => *seen_bits.entry(off).or_default() |= 1,
+                     Some(2) => *seen_bits.entry(off).or_default() |= 2,
+                     _ => {},
+                  }
+               }
+            },
+            _ => {
+               if let Some(reg) = inter_reg
+                  && reg < 32
+                  && step.writes & (1u32 << reg) != 0
+               {
+                  inter_reg = None;
+               }
+               imms.retain(|&reg, _| reg >= 32 || step.writes & (1u32 << reg) == 0);
+            },
+         }
+      }
+   }
+   let found: Vec<usize> = seen_bits
+      .into_iter()
+      .filter_map(|(off, bits)| (bits == 3).then_some(off))
+      .collect();
+   crate::one("Interactivity hitbox_behavior setter", &found)
 }
 
 fn hover_cursor_test(ix: &Index<'_>, steps: &[Step], style: isize, cursor: isize) -> Option<usize> {

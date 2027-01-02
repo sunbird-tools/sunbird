@@ -534,6 +534,8 @@ struct GpuiSymbols {
    /// inlined.
    #[cfg(x86_desktop)]
    hover_style:      Option<(usize, Option<StyleDefaultFn>)>,
+   /// `Interactivity` offset of `gpui::HitboxBehavior`.
+   hitbox_behavior:  Option<usize>,
    layout:           GpuiLayout,
 }
 
@@ -1142,20 +1144,12 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
       Ok((callable, layout, gpui.div_into_any))
    });
    #[cfg(x86_desktop)]
-   let hover_style = found.as_ref().ok().and_then(|(gpui, layout, _)| {
-      match crate::located::get("gpui::hover_style", || locate::gpui::hover_style(ix, gpui, layout)) {
-         Ok(hover) => {
-            // SAFETY: the locator found the constructor with its return slot first.
-            let init = hover
-               .default
-               .map(|init| unsafe { std::mem::transmute::<usize, StyleDefaultFn>(init) });
-            Some((hover.slot, init))
-         },
-         Err(err) => {
-            log::warn!("desktop gpui: {err}, leaving hover styling off");
-            None
-         },
-      }
+   let hover_style = found
+      .as_ref()
+      .ok()
+      .and_then(|(gpui, layout, _)| locate_hover_style(ix, gpui, layout));
+   let hitbox_behavior = found.as_ref().ok().and_then(|(gpui, layout, raw)| {
+      locate_hitbox_behavior(ix, &Gpui { div_into_any: *raw, ..*gpui }, layout)
    });
    let (
       Gpui {
@@ -1212,6 +1206,7 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
          alloc_or_oom:     std::mem::transmute::<usize, AllocOrOomFn>(alloc_or_oom),
          #[cfg(x86_desktop)]
          hover_style,
+         hitbox_behavior,
          layout:           found_layout,
       }
    };
@@ -1223,6 +1218,43 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
    );
    log::info!("desktop gpui: {found_layout:x?}");
    true
+}
+
+#[cfg(x86_desktop)]
+fn locate_hover_style(
+   ix: &crate::located::LazyIndex<'_>,
+   gpui: &Gpui,
+   layout: &GpuiLayout,
+) -> Option<(usize, Option<StyleDefaultFn>)> {
+   match crate::located::get("gpui::hover_style", || locate::gpui::hover_style(ix, gpui, layout)) {
+      Ok(hover) => {
+         // SAFETY: the locator found the constructor with its return slot first.
+         let init = hover
+            .default
+            .map(|init| unsafe { std::mem::transmute::<usize, StyleDefaultFn>(init) });
+         Some((hover.slot, init))
+      },
+      Err(err) => {
+         log::warn!("desktop gpui: {err}, leaving hover styling off");
+         None
+      },
+   }
+}
+
+fn locate_hitbox_behavior(
+   ix: &crate::located::LazyIndex<'_>,
+   gpui: &Gpui,
+   layout: &GpuiLayout,
+) -> Option<usize> {
+   match crate::located::get("gpui::hitbox_behavior", || {
+      locate::gpui::hitbox_behavior(ix, gpui, layout)
+   }) {
+      Ok(offset) => Some(offset),
+      Err(err) => {
+         log::warn!("desktop gpui: {err}, leaving mouse occlusion off");
+         None
+      },
+   }
 }
 
 /// `div.f(..)` for a `Div` builder taking and returning it by value.
@@ -2027,6 +2059,37 @@ pub fn hover_style(div: &mut RawDiv, id: &str, f: impl FnOnce(&Style)) -> bool {
    true
 }
 
+/// `gpui::HitboxBehavior::BlockMouse`: stops GPUI's hit test at this div so
+/// hover, scroll, cursor, and mouse events never reach elements drawn behind it.
+const HITBOX_BLOCK_MOUSE: u8 = 1;
+
+/// Marks `div`'s hitbox as occluding (`Div::occlude` /
+/// `HitboxBehavior::BlockMouse`), keeping hover, scroll, and clicks from
+/// passing through to elements underneath while still letting `div` and its
+/// children receive events normally.
+pub fn occlude_mouse(div: &mut RawDiv) -> bool {
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   let Some(offset) = sym.hitbox_behavior else {
+      return false;
+   };
+   // SAFETY: the live Div owns its boxed Interactivity at `div.interactivity`,
+   // and `hitbox_behavior` was located within `interactivity_size`.
+   unsafe {
+      let inter = div
+         .as_mut_ptr()
+         .add(sym.layout.div.interactivity)
+         .cast::<*mut u8>()
+         .read_unaligned();
+      if inter.is_null() {
+         return false;
+      }
+      inter.add(offset).write(HITBOX_BLOCK_MOUSE);
+   }
+   true
+}
+
 pub fn v_stack(gap_px: f32) -> Option<RawDiv> {
    let sym = SYMBOLS.get()?;
    Some(Builder::new(sym).v_stack(gap_px))
@@ -2229,9 +2292,11 @@ pub fn text_line(
 }
 
 /// `prepared` drawn like a message's text, in Discord's text color.
-pub fn markup_div(prepared: &crate::markup::Prepared) -> Option<RawDiv> {
+/// `scope` must uniquely identify the rendered markup container so hover IDs
+/// stay independent across sibling markup blocks.
+pub fn markup_div(prepared: &crate::markup::Prepared, scope: &str) -> Option<RawDiv> {
    let b = Builder::new(SYMBOLS.get()?);
-   Some(markup::draw(&b, prepared, 0, Some(crate::markup::palette().text)))
+   Some(markup::draw(&b, prepared, 0, scope, Some(crate::markup::palette().text)))
 }
 
 pub fn write_any(div: RawDiv, sret: *mut RawAnyElement) {
@@ -2410,7 +2475,7 @@ pub fn wrap_with_accessories(
    }
 
    // The timestamp leaves room for one icon. Text needs its own line.
-   let hovered = mark_layer(&b, marks);
+   let hovered = mark_layer(&b, message, marks);
    let under = header
       .iter()
       .chain(marks.iter().filter(|mark| under_content(mark, hovered.is_some())))
@@ -2432,12 +2497,13 @@ pub fn wrap_with_accessories(
       if !under.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));
       }
-      for line in lines {
+      for (acc_idx, line) in lines.iter().enumerate() {
          let hsla = line.color.map_or(muted, argb_to_hsla);
+         let scope = format!("m-{message}-{acc_idx}");
          let markup = line
             .markup
             .as_ref()
-            .map(|markup| markup::draw(&b, markup, message, line.color.map(argb_to_hsla)));
+            .map(|markup| markup::draw(&b, markup, message, &scope, line.color.map(argb_to_hsla)));
          if line.owner.is_some()
             && let Some(icons) = icon_row(&b, &line.icons, hsla, 12.0)
          {
@@ -2499,7 +2565,7 @@ const fn under_content(mark: &Piece, hovered: bool) -> bool {
 
 /// A single icon to the left of the timestamp on rows without a header.
 #[cfg(x86_desktop)]
-fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
+fn mark_layer(b: &Builder, message: u64, marks: &[Piece]) -> Option<RawDiv> {
    /// Set once a layer took no hover style, after which none is tried.
    static BROKEN: OnceLock<()> = OnceLock::new();
 
@@ -2519,7 +2585,9 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
       s.length(s.at.padding[0], gpui_rems(MARK_TOP));
       s.float(s.at.opacity, 0.0);
    });
-   if !hover_style(&mut layer, "sunbird-message-mark", |s| s.float(s.at.opacity, 1.0)) {
+   if !hover_style(&mut layer, &format!("sunbird-message-mark-{}", message % 256), |s| {
+      s.float(s.at.opacity, 1.0);
+   }) {
       // ponytail: leaks this Div, then stops trying.
       let _ = BROKEN.set(());
       log::warn!("message marks: no native hover style, so they draw under the content");
@@ -2530,7 +2598,7 @@ fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
 }
 
 #[cfg(not(x86_desktop))]
-const fn mark_layer(_b: &Builder, _marks: &[Piece]) -> Option<RawDiv> {
+const fn mark_layer(_b: &Builder, _message: u64, _marks: &[Piece]) -> Option<RawDiv> {
    None
 }
 

@@ -15,6 +15,7 @@ use std::{
       PoisonError,
       atomic::{
          AtomicBool,
+         AtomicU32,
          Ordering,
       },
    },
@@ -57,25 +58,57 @@ const BORDER: f32 = 1.0;
 /// How much room an expanded card keeps under its corner, which a card low in
 /// the window is moved up for, since a sliver of body is still worth scrolling.
 const MIN_CARD: f32 = 120.0;
+/// Default height of Discord's titlebar (`app-title`) above `app-body`,
+/// updated dynamically from `app-title`'s layout when available.
+const TITLEBAR_DOCK: f32 = 32.0;
+/// Height of Discord's native channel / side-panel header bar so a docked
+/// sidebar's top divider aligns flush across the whole window.
+const DOCK_HEADER_HEIGHT: f32 = 48.0;
+/// Discord's native UI font family (inherited by every element in our panels).
+const UI_FONT: &str = "gg sans";
+/// Fallback top inset when `app-body` workspace displacement is unavailable.
+const CHANNEL_HEADER_BOTTOM: f32 = 82.0;
+/// Fallback bottom clearance when `app-body` workspace displacement is unavailable.
+const COMPOSER_CLEARANCE: f32 = 68.0;
+/// Subtle inset margin used only in fallback overlay mode.
+const DOCK_MARGIN: f32 = 6.0;
+/// Minimum width left visible for Discord's main workspace beside a docked
+/// right sidebar, so channels, chat, and screen shares stay usable.
+const DOCK_KEEP_DISCORD: f32 = 360.0;
+/// Default minimum width of a docked right sidebar when resized by dragging its
+/// left border.
+const DOCK_MIN_WIDTH: f32 = 360.0;
+/// Width of the left-edge resize hit strip on a docked right sidebar.
+const RESIZE_HANDLE_W: f32 = 6.0;
 const POSITION_ABSOLUTE: u8 = 1;
 const ALIGN_CENTER: u8 = 4;
+
+/// A panel opts into native full-height right-docked sidebar layout by setting
+/// `at` to a negative X coordinate at `y == 0.0` (which user drags can never
+/// produce since floating corners always clamp to `x >= 0, y >= TITLEBAR`).
+fn is_docked_right(at: (f32, f32)) -> bool {
+   at.0 < 0.0 && at.1 == 0.0
+}
 
 /// One floating panel. `spec` is replaced whole on an update, the way a page
 /// modal is, so a plugin redraws by sending its sections again.
 struct FloatingPanel {
-   id:        u64,
+   id:          u64,
    /// The plugin that opened it, so unloading one takes its panels with it.
-   owner:     String,
-   spec:      PageModalSpec,
-   /// Window-relative top-left corner, in pixels.
-   at:        (f32, f32),
-   minimized: bool,
-   chrome:    Chrome,
+   owner:       String,
+   spec:        PageModalSpec,
+   /// Window-relative top-left corner, in pixels (or `(-1.0, 0.0)` when
+   /// right-docked as a full-height sidebar).
+   at:          (f32, f32),
+   /// User-resized width override while docked to the right edge.
+   dock_width:  Option<f32>,
+   minimized:   bool,
+   chrome:      Chrome,
    /// What the plugin draws in the header, if anything.
-   header:    Option<Arc<HeaderExtra>>,
+   header:      Option<Arc<HeaderExtra>>,
    /// Run when its own cross closed it, for a caller with no JS handler of
    /// its own, like a wasm plugin's page.
-   on_close:  Option<Arc<dyn Fn() + Send + Sync>>,
+   on_close:    Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// What a plugin draws in a panel's header, before the collapse and close
@@ -90,12 +123,21 @@ pub struct HeaderExtra {
 
 /// A panel as one frame draws it, taken under the lock and used after it.
 struct Drawn {
-   id:        u64,
-   spec:      PageModalSpec,
-   at:        (f32, f32),
-   minimized: bool,
-   chrome:    Chrome,
-   header:    Option<Arc<HeaderExtra>>,
+   id:           u64,
+   spec:         PageModalSpec,
+   at:           (f32, f32),
+   docked_right: bool,
+   dock_width:   f32,
+   minimized:    bool,
+   chrome:       Chrome,
+   header:       Option<Arc<HeaderExtra>>,
+}
+
+/// An active horizontal drag on a docked sidebar's left resize handle.
+struct ResizeDrag {
+   panel:       u64,
+   grab:        phoenix_ui_desktop::Pointer,
+   start_width: f32,
 }
 
 /// A drag in progress: which panel, where the pointer was when it started,
@@ -144,11 +186,124 @@ fn a_press_alone_keeps_the_requested_panel_corner() {
    assert_eq!(drag.target(start), Some(drag.from));
 }
 
+/// Element ID prefix assigned to a right-docked sidebar's positioning frame.
+const DOCK_FRAME_PREFIX: &str = "sunbird-dock-frame-";
+
 static FLOATING_PANELS: Mutex<Vec<FloatingPanel>> = Mutex::new(Vec::new());
 static DRAG: Mutex<Option<Drag>> = Mutex::new(None);
+static RESIZE_DRAG: Mutex<Option<ResizeDrag>> = Mutex::new(None);
 static SIZE_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Width (in GPUI px) reserved on the right edge of Discord's `app-body` while
+/// a docked right sidebar is open and expanded, or `0.0` when none is docked.
+static DOCK_RESERVE_WIDTH: AtomicU32 = AtomicU32::new(0);
+/// Live height of Discord's `app-title` bar above `app-body`.
+static TITLEBAR_HEIGHT: AtomicU32 = AtomicU32::new(TITLEBAR_DOCK.to_bits());
 #[cfg(target_os = "macos")]
 static FRAME_SIZE: Mutex<Option<(f32, f32)>> = Mutex::new(None);
+
+/// Width (in GPUI px) to reserve on `app-body`'s right margin so Discord's
+/// content (screen shares, voice chat, channels, member list) flexes beside
+/// the docked sidebar instead of sitting underneath it.
+pub fn dock_reserve_width() -> Option<f32> {
+   let width = f32::from_bits(DOCK_RESERVE_WIDTH.load(Ordering::Acquire));
+   (width.is_finite() && width > 1.0).then_some(width)
+}
+
+/// Records the live height of Discord's `app-title` bar so a docked right
+/// sidebar starts flush beneath the titlebar on every platform/zoom.
+pub fn record_titlebar_height(px: f32) {
+   if !px.is_finite() || !(16.0..=80.0).contains(&px) {
+      return;
+   }
+   let rounded = px.round();
+   let prev = f32::from_bits(TITLEBAR_HEIGHT.load(Ordering::Relaxed));
+   if (prev - rounded).abs() > 0.5 {
+      TITLEBAR_HEIGHT.store(rounded.to_bits(), Ordering::Relaxed);
+      crate::modal::refresh_overlays();
+   }
+}
+
+fn dock_top() -> f32 {
+   let height = f32::from_bits(TITLEBAR_HEIGHT.load(Ordering::Relaxed));
+   if height.is_finite() && (16.0..=80.0).contains(&height) {
+      height
+   } else {
+      TITLEBAR_DOCK
+   }
+}
+
+/// Maximum right-edge dock width shared across rendering, resizing, and
+/// workspace reservation.
+const DOCK_MAX_WIDTH: f32 = 1600.0;
+
+fn dock_width_bounds(chrome: &Chrome) -> (f32, f32) {
+   let max_w = chrome
+      .max_width
+      .unwrap_or(960.0)
+      .clamp(260.0, DOCK_MAX_WIDTH);
+   let avail = window_size().map_or(max_w, |(w, _)| (w - DOCK_KEEP_DISCORD).max(260.0));
+   let upper = max_w.min(avail);
+   let min_w = chrome
+      .min_width
+      .unwrap_or_else(|| DOCK_MIN_WIDTH.min(upper))
+      .clamp(260.0, upper);
+   (min_w, upper)
+}
+
+/// Whether `field_key` belongs to a currently minimized panel so keyboard
+/// handlers do not submit hidden composers.
+pub fn is_minimized_field_key(field_key: &str) -> bool {
+   let Some(rest) = field_key.strip_prefix("sunbird-panel-") else {
+      return false;
+   };
+   let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+   let Ok(id) = rest[..digits_len].parse::<u64>() else {
+      return false;
+   };
+   panels().iter().any(|p| p.id == id && p.minimized)
+}
+
+/// Computes the right-edge workspace width to reserve for all visible
+/// expanded docked sidebars, storing it atomically and returning whether it
+/// changed.
+fn store_dock_reserve(width: f32) -> bool {
+   let sanitized = if width.is_finite() && width > 1.0 && width <= DOCK_MAX_WIDTH {
+      width.round()
+   } else {
+      0.0
+   };
+   let bits = sanitized.to_bits();
+   DOCK_RESERVE_WIDTH.swap(bits, Ordering::AcqRel) != bits
+}
+
+/// Syncs `DOCK_RESERVE_WIDTH` with the current open panels and refreshes both
+/// `Workspace` (`app-body`) and overlays when workspace reservation changes.
+fn sync_dock_tracking() {
+   let reserve = panels()
+      .iter()
+      .filter(|panel| is_docked_right(panel.at) && !panel.minimized)
+      .map(effective_dock_width)
+      .fold(0.0_f32, f32::max);
+   if store_dock_reserve(reserve) {
+      crate::mana_theme::request_apply();
+      crate::modal::refresh_workspace_and_overlays();
+   }
+}
+
+#[test]
+fn dock_reserve_and_titlebar_height_sanitize_values() {
+   let _ = store_dock_reserve(440.4);
+   assert_eq!(dock_reserve_width(), Some(440.0));
+   assert!(!store_dock_reserve(440.2));
+
+   assert!(store_dock_reserve(0.0));
+   assert_eq!(dock_reserve_width(), None);
+   assert!(!store_dock_reserve(f32::NAN));
+   assert!(!store_dock_reserve(-20.0));
+   assert!(!store_dock_reserve(5000.0));
+
+   assert!((dock_top() - TITLEBAR_DOCK).abs() < 1e-3);
+}
 /// Whether the press being dispatched landed on a control inside a card. A
 /// card that drags anywhere hears a press after the control under the
 /// pointer does, since the bubble phase runs innermost first, so a mark left
@@ -176,6 +331,10 @@ fn panels() -> MutexGuard<'static, Vec<FloatingPanel>> {
 
 fn drag() -> MutexGuard<'static, Option<Drag>> {
    DRAG.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn resize_drag() -> MutexGuard<'static, Option<ResizeDrag>> {
+   RESIZE_DRAG.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Leaves a press on `div` to the control it holds: without this a panel set
@@ -268,11 +427,13 @@ pub fn open(id: u64, owner: &str, spec: PageModalSpec, look: Look) {
       owner: owner.to_owned(),
       spec,
       at: look.at,
+      dock_width: None,
       minimized: look.minimized,
       chrome: look.chrome,
       header: look.header,
       on_close: look.on_close,
    });
+   sync_dock_tracking();
    crate::modal::refresh_overlays();
 }
 
@@ -301,20 +462,29 @@ pub fn set_header(id: u64, header: Option<Arc<HeaderExtra>>) -> bool {
 }
 
 pub fn set_chrome(id: u64, chrome: Chrome) -> bool {
-   with_panel(id, |panel| panel.chrome = chrome).is_some()
+   let ok = with_panel(id, |panel| panel.chrome = chrome).is_some();
+   if ok {
+      sync_dock_tracking();
+   }
+   ok
 }
 
 /// Sets `id`'s chrome, minimized state and, given a finite one, its corner
 /// in one change, so the close cross cannot land between them.
 pub fn restyle(id: u64, chrome: Chrome, minimized: bool, at: Option<(f32, f32)>) -> bool {
-   with_panel(id, |panel| {
+   let ok = with_panel(id, |panel| {
       panel.chrome = chrome;
+      panel.dock_width = None;
       panel.minimized = minimized;
       if let Some(at) = at.filter(|at| at.0.is_finite() && at.1.is_finite()) {
          panel.at = at;
       }
    })
-   .is_some()
+   .is_some();
+   if ok {
+      sync_dock_tracking();
+   }
+   ok
 }
 
 pub fn chrome(id: u64) -> Option<Chrome> {
@@ -322,14 +492,23 @@ pub fn chrome(id: u64) -> Option<Chrome> {
 }
 
 pub fn set_minimized(id: u64, minimized: bool) -> bool {
-   with_panel(id, |panel| panel.minimized = minimized).is_some()
+   let ok = with_panel(id, |panel| panel.minimized = minimized).is_some();
+   if ok {
+      sync_dock_tracking();
+   }
+   ok
 }
 
 /// Moves `id` to `at`, kept as asked and drawn inside the window, so a
 /// window made wide enough puts it there. A corner that is not finite is
 /// refused, since no clamp places it.
 pub fn move_to(id: u64, at: (f32, f32)) -> bool {
-   at.0.is_finite() && at.1.is_finite() && with_panel(id, |panel| panel.at = at).is_some()
+   let ok =
+      at.0.is_finite() && at.1.is_finite() && with_panel(id, |panel| panel.at = at).is_some();
+   if ok {
+      sync_dock_tracking();
+   }
+   ok
 }
 
 pub fn close(id: u64) -> bool {
@@ -340,7 +519,9 @@ pub fn close(id: u64) -> bool {
    let panel = panels.remove(at);
    drop(panels);
    drag().take_if(|drag| drag.panel == id);
+   resize_drag().take_if(|drag| drag.panel == id);
    recycle(id, panel.owner.is_empty());
+   sync_dock_tracking();
    crate::modal::refresh_overlays();
    true
 }
@@ -373,9 +554,11 @@ pub fn close_owner(owner: &str) {
    drop(panels);
    if !gone.is_empty() {
       drag().take_if(|drag| gone.contains(&drag.panel));
+      resize_drag().take_if(|drag| gone.contains(&drag.panel));
       for id in gone {
          recycle(id, owner.is_empty());
       }
+      sync_dock_tracking();
       crate::modal::refresh_overlays();
    }
 }
@@ -410,8 +593,48 @@ fn bounded_width(chrome: &Chrome, px: f32) -> f32 {
 /// the right, [`TITLEBAR`] at the top, which Discord's window drag owns, and
 /// [`MIN_CARD`] (or [`KEEP_VISIBLE`] minimized) at the bottom. Before the window
 /// size is known only the titlebar strip holds it.
+/// Effective width for a workspace-docked sidebar, honoring `dock_width`,
+/// chrome bounds, and leaving Discord's main workspace usable.
+fn effective_dock_width(panel: &FloatingPanel) -> f32 {
+   let requested = panel.dock_width.unwrap_or(match panel.chrome.width {
+      PanelWidth::Fixed(px) => px,
+      PanelWidth::Standard | PanelWidth::Fit => 440.0,
+   });
+   let (min_w, max_w) = dock_width_bounds(&panel.chrome);
+   requested.clamp(min_w, max_w).round()
+}
+
+/// Whether `spec` uses an internal flex-filling scroll container (`max_height == Some(0)`).
+fn has_flex_scroll(spec: &PageModalSpec) -> bool {
+   fn walk(node: &PageNode) -> bool {
+      if matches!(node.kind, phoenix_runtime::PageKind::Scroll { max_height: Some(0), .. }) {
+         return true;
+      }
+      node.children.iter().any(walk)
+   }
+   spec.sections.iter().any(|section| {
+      matches!(section, crate::modal::ModalSection::Tree { root, .. } if walk(root))
+   })
+}
+
 fn clamp(at: (f32, f32), panel: &FloatingPanel) -> (f32, f32) {
    let (width, height) = window_size().unwrap_or((f32::MAX, f32::MAX));
+   if is_docked_right(at) {
+      if panel.minimized {
+         let x = if width.is_finite() && width < 1e9 {
+            (width - MINIMIZED_WIDTH - 16.0).max(0.0)
+         } else {
+            24.0
+         };
+         let y = if height.is_finite() && height < 1e9 {
+            (height - 52.0).max(TITLEBAR)
+         } else {
+            TITLEBAR
+         };
+         return (x, y);
+      }
+      return (0.0, TITLEBAR);
+   }
    let below = if panel.minimized {
       KEEP_VISIBLE
    } else {
@@ -466,6 +689,10 @@ fn body_cap(panel: &Drawn) -> f32 {
 /// What the body spans, which is only a slider's business: it maps pointer
 /// travel to the track.
 fn body_width(panel: &Drawn) -> crate::modal::BodyWidth {
+   if panel.docked_right {
+      let inner = (panel.dock_width - 28.0).max(1.0);
+      return crate::modal::BodyWidth::Known(inner);
+   }
    // Through the card's bounds, so a `maxWidth` that narrows the card
    // narrows a track inside it by as much and a drag lands where it was
    // drawn.
@@ -477,6 +704,30 @@ fn body_width(panel: &Drawn) -> crate::modal::BodyWidth {
       // it is laid out, so a track inside one takes a width of its own.
       PanelWidth::Fit => crate::modal::BodyWidth::Fitted(inner(WIDTH)),
    }
+}
+
+/// Advances a docked sidebar's left-edge horizontal resize drag.
+fn step_resize() -> bool {
+   let mut resize = resize_drag();
+   let Some(live) = resize.as_ref() else {
+      return false;
+   };
+   let pointer = live.grab.during_drag();
+   let held = pointer.is_some_and(|at| at.primary_down);
+   let (panel, grab_x, start_width) = (live.panel, live.grab.x, live.start_width);
+   if !held {
+      *resize = None;
+   }
+   drop(resize);
+   if let Some(at) = pointer {
+      let delta_x = grab_x - at.x;
+      let mut panels = panels();
+      if let Some(found) = panels.iter_mut().find(|p| p.id == panel) {
+         let (min_w, max_w) = dock_width_bounds(&found.chrome);
+         found.dock_width = Some((start_width + delta_x).clamp(min_w, max_w).round());
+      }
+   }
+   held
 }
 
 /// Advances a drag from the pointer, and reports whether one is still live so
@@ -524,9 +775,10 @@ fn step_drag() -> bool {
    false
 }
 
-/// Whether a card is being dragged, for the pump that keeps frames coming.
+/// Whether a card is being dragged or resized, for the pump that keeps frames
+/// coming.
 pub fn dragging() -> bool {
-   drag().is_some()
+   drag().is_some() || resize_drag().is_some()
 }
 
 /// Whether this build can draw a panel at all: the overlay its card is
@@ -550,10 +802,34 @@ pub fn holds(id: u64) -> bool {
 /// so the thumb cancels this one and this one refuses while a thumb is held.
 pub fn cancel_drag() {
    *drag() = None;
+   *resize_drag() = None;
+}
+
+fn begin_resize(panel: u64) {
+   if crate::slider::sliding() {
+      return;
+   }
+   let Some(pointer) = phoenix_ui_desktop::pointer() else {
+      return;
+   };
+   let Some(start_width) = read_panel(panel, effective_dock_width) else {
+      return;
+   };
+   *resize_drag() = Some(ResizeDrag {
+      panel,
+      grab: pointer,
+      start_width,
+   });
+   crate::modal::refresh_overlays();
 }
 
 /// Starts dragging `panel` from where the pointer is now.
 fn begin_drag(panel: u64) {
+   // A docked right sidebar stays pinned to the window's right edge rather
+   // than floating away on an accidental header drag.
+   if read_panel(panel, |found| is_docked_right(found.at)).unwrap_or(false) {
+      return;
+   }
    // A slider's thumb cancels this drag from its own press, but the card
    // hears that press after it does, so it has to refuse as well or the
    // panel would follow the pointer with the thumb.
@@ -591,6 +867,7 @@ fn toggle_minimized(panel: u64) {
    found.minimized = !found.minimized;
    let now = found.minimized;
    drop(panels);
+   sync_dock_tracking();
    crate::modal::refresh_overlays();
    // On the page worker with every other report, so a plugin's redraw of
    // this panel cannot run beside one a press started.
@@ -611,23 +888,40 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       *FRAME_SIZE.lock().unwrap_or_else(PoisonError::into_inner) =
          phoenix_ui_desktop::window_size();
    }
-   let dragging = step_drag();
+   let dragging = step_drag() | step_resize();
    let drawn: Vec<Drawn> = panels()
       .iter()
       .map(|panel| {
+         let docked_right = is_docked_right(panel.at);
          Drawn {
-            id:        panel.id,
-            spec:      panel.spec.clone(),
+            id: panel.id,
+            spec: panel.spec.clone(),
             // Only the drawing is held inside the window; the corner stays
             // where a drag or the plugin put it, so a window made wide
             // again puts the panel back out where it was left.
-            at:        clamp(panel.at, panel),
+            at: clamp(panel.at, panel),
+            docked_right,
+            dock_width: if docked_right {
+               effective_dock_width(panel)
+            } else {
+               WIDTH
+            },
             minimized: panel.minimized,
-            chrome:    panel.chrome,
-            header:    panel.header.clone(),
+            chrome: panel.chrome,
+            header: panel.header.clone(),
          }
       })
       .collect();
+   let reserve = drawn
+      .iter()
+      .filter(|panel| panel.docked_right && !panel.minimized)
+      .map(|panel| panel.dock_width)
+      .fold(0.0_f32, f32::max);
+   let reserve_changed = store_dock_reserve(reserve);
+   let hook_changed = crate::elements::sync_dock();
+   if reserve_changed || hook_changed {
+      crate::modal::refresh_workspace();
+   }
    // A close that lands between this snapshot and the draw below leaves a
    // table the draw registers into again, so each frame drops the tables of
    // panels the list no longer holds.
@@ -663,6 +957,7 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          s.set(s.at.position, POSITION_ABSOLUTE);
          s.lengths(&s.at.inset, gpui_px(0.0));
       });
+      gpui::occlude_mouse(&mut backdrop);
       if crate::modal::listen_mouse_down(&mut backdrop, id as *mut u8, &OUTSIDE_VTBL) {
          stack = gpui::push_div(stack, backdrop);
       }
@@ -672,10 +967,15 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       // a press from the frame before still runs its own.
       crate::modal::begin_panel_actions(panel.id);
       // SAFETY: the render's live window and app, as supplied by the caller.
-      if let Some(card) = unsafe { panel_card(&panel, window, app) }
-         && let Some(frame) = place(card, panel.at)
-      {
-         stack = gpui::push_div(stack, frame);
+      if let Some(card) = unsafe { panel_card(&panel, window, app) } {
+         let frame = if panel.docked_right && !panel.minimized {
+            place_docked_right(panel.id, card)
+         } else {
+            place(card, panel.at)
+         };
+         if let Some(frame) = frame {
+            stack = gpui::push_div(stack, frame);
+         }
       }
    }
    if let Some(menu) = crate::modal::take_panel_menu(window, app) {
@@ -704,6 +1004,142 @@ pub fn place(card: RawDiv, at: (f32, f32)) -> Option<RawDiv> {
    Some(gpui::push_div(frame, card))
 }
 
+/// Anchors `card` as a full-height native right-hand pane directly below
+/// Discord's titlebar while `app-body` reserves the exact same width via
+/// `margin-right` so Discord's screen shares, voice chat, channels, and member
+/// list flex cleanly beside it. Falls back to an inset card when layout hooks
+/// are unavailable.
+fn place_docked_right(id: u64, card: RawDiv) -> Option<RawDiv> {
+   let mut frame = gpui::raw_div()?;
+   let _ = crate::modal::set_div_id(&mut frame, &format!("{DOCK_FRAME_PREFIX}{id}"));
+   let embedded = crate::elements::can_reserve_dock();
+   gpui::style_div(&mut frame, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      if embedded {
+         s.length(s.at.inset[0], gpui_px(dock_top()));
+         s.length(s.at.inset[1], gpui_px(0.0));
+         s.length(s.at.inset[2], gpui_px(0.0));
+      } else {
+         s.length(s.at.inset[0], gpui_px(CHANNEL_HEADER_BOTTOM + DOCK_MARGIN));
+         s.length(s.at.inset[1], gpui_px(DOCK_MARGIN));
+         s.length(s.at.inset[2], gpui_px(COMPOSER_CLEARANCE + DOCK_MARGIN));
+      }
+   });
+   Some(gpui::push_div(frame, card))
+}
+
+/// Interactive left-edge resize grip for a right-docked sidebar.
+fn resize_handle(id: u64, accent: [f32; 4]) -> Option<RawDiv> {
+   let mut grip = gpui::raw_div()?;
+   gpui::style_div(&mut grip, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui_px(0.0));
+      s.length(s.at.inset[2], gpui_px(0.0));
+      s.length(s.at.inset[3], gpui_px(0.0));
+      s.length(s.at.size[0], gpui_px(RESIZE_HANDLE_W));
+      s.length(s.at.border_widths[3], gpui_px(2.0));
+      s.hsla(s.at.border_color, [0.0; 4]);
+   });
+   gpui::pointing(&mut grip);
+   #[cfg(x86_desktop)]
+   if gpui::supports_hover_style() {
+      gpui::hover_style(&mut grip, &format!("sunbird-dock-resize-{id}"), |s| {
+         s.hsla(s.at.border_color, accent);
+      });
+   }
+   #[cfg(not(x86_desktop))]
+   let _ = accent;
+   crate::modal::listen_mouse_down(&mut grip, id as *mut u8, &RESIZE_VTBL).then_some(grip)
+}
+
+fn style_panel_card(
+   card: &mut RawDiv,
+   panel: &Drawn,
+   docked: bool,
+   flex_layout: bool,
+   pal: &crate::mana_theme::SunbirdPalette,
+) {
+   let minimized = panel.minimized;
+   gpui::style_div(card, |s| {
+      // Match Discord's native UI font across every panel element.
+      s.shared_string(s.at.font_family, gpui::SharedString::from_static(UI_FONT));
+      // Its own width, never squeezed into what is left of the window
+      // beside it.
+      s.float(s.at.flex_shrink, 0.0);
+      if docked {
+         let embedded = crate::elements::can_reserve_dock();
+         s.length(s.at.size[0], gpui_px(panel.dock_width));
+         s.length(s.at.size[1], gpui::W_FULL);
+         s.set(s.at.overflow_y, gpui::OVERFLOW_HIDDEN);
+         let dock_border = crate::mana_theme::read_token("border-subtle").map_or_else(
+            || crate::mana_theme::color_to_hsla(pal.border, Some(0.4)),
+            |c| crate::mana_theme::color_to_hsla(c, None),
+         );
+         if embedded {
+            s.lengths(&s.at.padding, gpui_px(0.0));
+            s.lengths(&s.at.corner_radii, gpui_px(0.0));
+            s.length(s.at.border_widths[0], gpui_px(BORDER));
+            s.length(s.at.border_widths[1], gpui_px(0.0));
+            s.length(s.at.border_widths[2], gpui_px(0.0));
+            s.length(s.at.border_widths[3], gpui_px(BORDER));
+         } else {
+            s.lengths(&s.at.padding, gpui_px(12.0));
+            s.lengths(&s.at.corner_radii, gpui_px(8.0));
+            s.lengths(&s.at.border_widths, gpui_px(BORDER));
+         }
+         s.hsla(s.at.border_color, dock_border);
+         let dock_bg = crate::mana_theme::gradient_tinted(
+            crate::mana_theme::read_token("background-base-lower")
+               .or_else(|| crate::mana_theme::read_token("background-base-low"))
+               .unwrap_or(pal.bg_code),
+         );
+         s.solid_background(crate::mana_theme::color_to_hsla(dock_bg, Some(1.0)));
+      } else {
+         if let Some(px) = card_cap(panel).filter(|_| !minimized) {
+            s.length(s.at.max_size[1], gpui_px(px));
+         }
+         if flex_layout {
+            let capped = card_cap(panel).map_or_else(
+               || body_cap(panel),
+               |cap| body_cap(panel).min(cap),
+            );
+            s.length(s.at.size[1], gpui_px(capped.max(320.0)));
+            s.set(s.at.overflow_y, gpui::OVERFLOW_HIDDEN);
+         }
+         if minimized {
+            s.length(s.at.min_size[0], gpui_px(MINIMIZED_WIDTH));
+         } else {
+            match panel.chrome.width {
+               PanelWidth::Standard => s.length(s.at.size[0], gpui_px(WIDTH)),
+               PanelWidth::Fixed(px) => s.length(s.at.size[0], gpui_px(px)),
+               PanelWidth::Fit => (),
+            }
+            if let Some(px) = panel.chrome.min_width {
+               s.length(s.at.min_size[0], gpui_px(px));
+            }
+            if let Some(px) = panel.chrome.max_width {
+               s.length(s.at.max_size[0], gpui_px(px));
+            }
+         }
+         let float_border = crate::mana_theme::read_token("border-subtle").map_or_else(
+            || crate::mana_theme::color_to_hsla(pal.border, Some(0.5)),
+            |c| crate::mana_theme::color_to_hsla(c, None),
+         );
+         let float_bg = crate::mana_theme::gradient_tinted(
+            crate::mana_theme::read_token("background-surface-high")
+               .or_else(|| crate::mana_theme::read_token("background-base-lower"))
+               .unwrap_or(pal.bg_surface),
+         );
+         let float_radius = 8.0 * crate::mana_theme::radius_scale().unwrap_or(1.0);
+         s.lengths(&s.at.padding, gpui_px(if minimized { 8.0 } else { PADDING }));
+         s.lengths(&s.at.corner_radii, gpui_px(float_radius));
+         s.lengths(&s.at.border_widths, gpui_px(BORDER));
+         s.hsla(s.at.border_color, float_border);
+         s.solid_background(crate::mana_theme::color_to_hsla(float_bg, Some(1.0)));
+      }
+   });
+}
+
 /// One panel: a header that drags, a minimize and a close control, and the
 /// page sections below unless it is minimized.
 ///
@@ -711,55 +1147,25 @@ pub fn place(card: RawDiv, at: (f32, f32)) -> Option<RawDiv> {
 ///
 /// Called during a GPUI render with its live `window` and `app` pointers.
 unsafe fn panel_card(panel: &Drawn, window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
-   let (id, minimized) = (panel.id, panel.minimized);
+   let (id, minimized, docked) = (panel.id, panel.minimized, panel.docked_right && !panel.minimized);
    let spec = &panel.spec;
+   let flex_layout = !minimized
+      && ((docked && matches!(panel.chrome.max_height, PanelHeight::Fit)) || has_flex_scroll(spec));
    let pal = crate::mana_theme::sunbird_palette();
-   let mut card = gpui::v_stack(if minimized { 0.0 } else { BODY_GAP })?;
-   gpui::style_div(&mut card, |s| {
-      // Its own width, never squeezed into what is left of the window
-      // beside it.
-      s.float(s.at.flex_shrink, 0.0);
-      if let Some(px) = card_cap(panel).filter(|_| !minimized) {
-         s.length(s.at.max_size[1], gpui_px(px));
-      }
-      // Minimized it hugs its header instead of keeping a body's width.
-      if minimized {
-         s.length(s.at.min_size[0], gpui_px(MINIMIZED_WIDTH));
-      } else {
-         match panel.chrome.width {
-            PanelWidth::Standard => s.length(s.at.size[0], gpui_px(WIDTH)),
-            PanelWidth::Fixed(px) => s.length(s.at.size[0], gpui_px(px)),
-            // No width at all, so the card takes its widest row.
-            PanelWidth::Fit => (),
-         }
-         // Only what the plugin asked for: a panel it never bounded is
-         // never bounded here either.
-         if let Some(px) = panel.chrome.min_width {
-            s.length(s.at.min_size[0], gpui_px(px));
-         }
-         if let Some(px) = panel.chrome.max_width {
-            s.length(s.at.max_size[0], gpui_px(px));
-         }
-      }
-      s.lengths(
-         &s.at.padding,
-         gpui_px(if minimized { 8.0 } else { PADDING }),
-      );
-      s.lengths(&s.at.corner_radii, gpui_px(8.0));
-      s.lengths(&s.at.border_widths, gpui_px(BORDER));
-      s.hsla(
-         s.at.border_color,
-         crate::mana_theme::color_to_hsla(pal.border, Some(0.5)),
-      );
-      s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_code, Some(0.98)));
-   });
+   let embedded_dock = docked && crate::elements::can_reserve_dock();
+   let mut card = gpui::v_stack(if minimized || embedded_dock { 0.0 } else { BODY_GAP })?;
+   style_panel_card(&mut card, panel, docked, flex_layout, &pal);
+   // Block hover, scroll, cursor, and mouse events from passing through the
+   // panel to Discord or another panel underneath, while keeping the panel's
+   // own header, controls, and scrollable body interactive.
+   gpui::occlude_mouse(&mut card);
    // A press anywhere on a panel stays on it: under it lies the chat, or
    // Settings' backdrop, which a fallthrough would close.
    crate::modal::swallow_presses(&mut card);
    // After the swallow: the bubble phase runs an element's listeners back to
    // front, so a drag registered before it would never see the press the
    // swallow stops.
-   let listening = if panel.chrome.drag_anywhere {
+   let listening = if !docked && panel.chrome.drag_anywhere {
       crate::modal::listen_mouse_down(&mut card, id as *mut u8, &DRAG_VTBL)
    } else {
       true
@@ -769,28 +1175,55 @@ unsafe fn panel_card(panel: &Drawn, window: *mut c_void, app: *mut c_void) -> Op
    if !(listening && crate::modal::listen_mouse_down(&mut card, id as *mut u8, &RAISE_VTBL)) {
       log::warn!("desktop panels: the card takes no presses, so it neither drags nor raises");
    }
-   let muted = crate::mana_theme::color_to_argb(pal.text_muted);
+   let icon_argb = crate::mana_theme::color_to_argb(pal.icon);
    let title = crate::mana_theme::color_to_hsla(pal.text, None);
    // SAFETY: the render's live window and app, as supplied by the caller.
-   let head = unsafe { header(panel, &spec.title, muted, title, window, app) }?;
+   let head = unsafe { header(panel, &spec.title, icon_argb, title, window, app) }?;
    card = gpui::push_div(card, head);
    if !minimized {
       let page = crate::modal::page_outside_modal(id);
+      let mode = if flex_layout {
+         crate::modal::BodyMode::DockedSidebar
+      } else {
+         crate::modal::BodyMode::Panel
+      };
       // SAFETY: the render's live window and app, as supplied by the caller.
-      let body =
-         unsafe { crate::modal::draw_page_body(spec, page, body_width(panel), window, app)? };
-      // Every panel's body takes the wheel where the pointer is over it,
-      // which is what side by side panels need. Two that overlap both
-      // scroll, since GPUI hands a scroll to every box under the pointer
-      // and only an occluding hitbox would stop the one behind.
-      let mut body = crate::modal::scrollable(body, &body_id(id), body_cap(panel));
-      gpui::style_div(&mut body, |s| {
-         // The card's cap is what holds a panel inside the window, so the
-         // body is what gives way to it, however tall the header came out.
-         s.length(s.at.min_size[1], gpui_px(0.0));
-         s.float(s.at.flex_shrink, 1.0);
-      });
-      card = gpui::push_div(card, body);
+      let mut body = unsafe {
+         crate::modal::draw_page_body_mode(spec, page, body_width(panel), mode, window, app)?
+      };
+      if flex_layout {
+         if embedded_dock {
+            gpui::style_div(&mut body, |s| s.pad_xy(12.0, 10.0));
+         }
+         if has_flex_scroll(spec) {
+            card = gpui::push_div(card, body);
+         } else {
+            let mut body = crate::modal::scrollable(body, &body_id(id), body_cap(panel));
+            gpui::style_div(&mut body, |s| {
+               s.length(s.at.min_size[1], gpui_px(0.0));
+               s.float(s.at.flex_shrink, 1.0);
+            });
+            card = gpui::push_div(card, body);
+         }
+      } else {
+         // Every panel's body takes the wheel where the pointer is over it, while
+         // the card's occluding hitbox stops scroll and hover from reaching
+         // Discord or overlapping panels behind it.
+         let mut body = crate::modal::scrollable(body, &body_id(id), body_cap(panel));
+         gpui::style_div(&mut body, |s| {
+            // The card's cap is what holds a panel inside the window, so the
+            // body is what gives way to it, however tall the header came out.
+            s.length(s.at.min_size[1], gpui_px(0.0));
+            s.float(s.at.flex_shrink, 1.0);
+         });
+         card = gpui::push_div(card, body);
+      }
+   }
+   if docked {
+      let accent = crate::mana_theme::color_to_hsla(pal.accent, Some(0.8));
+      if let Some(grip) = resize_handle(id, accent) {
+         card = gpui::push_div(card, grip);
+      }
    }
    Some(card)
 }
@@ -811,16 +1244,51 @@ unsafe fn header(
    app: *mut c_void,
 ) -> Option<RawDiv> {
    let id = panel.id;
-   let mut row = gpui::h_row(12.0, true)?;
+   let embedded_dock = panel.docked_right && !panel.minimized && crate::elements::can_reserve_dock();
+   let pal = crate::mana_theme::sunbird_palette();
+   let mut row = gpui::h_row(8.0, true)?;
    gpui::style_div(&mut row, |s| {
       s.set(s.at.align_items, ALIGN_CENTER);
       // A card held under the window's bottom shrinks its body, not the
       // row that drags it.
       s.float(s.at.flex_shrink, 0.0);
+      if embedded_dock {
+         let header_border = crate::mana_theme::read_token("border-subtle").map_or_else(
+            || crate::mana_theme::color_to_hsla(pal.border, Some(0.4)),
+            |c| crate::mana_theme::color_to_hsla(c, None),
+         );
+         s.length(s.at.size[1], gpui_px(DOCK_HEADER_HEIGHT));
+         s.pad_xy(14.0, 0.0);
+         s.length(s.at.border_widths[2], gpui_px(BORDER));
+         s.hsla(s.at.border_color, header_border);
+      }
    });
-   let heading = gpui::text_line(title, title_color, 14.0, Some(600.0))?;
-   row = gpui::push_div(row, heading);
-   let mut controls = gpui::h_row(4.0, false)?;
+   let heading = gpui::text_line(
+      title,
+      title_color,
+      if embedded_dock { 15.0 } else { 14.0 },
+      Some(600.0),
+   )?;
+   if embedded_dock
+      && let Some(path) = crate::icons::path(&phoenix_runtime::IconSpec::Mana("Sparkles".to_owned()))
+      && let Some(mut svg) = gpui::svg_any(
+         path,
+         gpui_px(16.0),
+         crate::mana_theme::color_to_hsla(pal.icon, None),
+      )
+      && let Some(mut title_group) = gpui::h_row(8.0, false)
+   {
+      gpui::style_div(&mut title_group, |s| s.set(s.at.align_items, ALIGN_CENTER));
+      if gpui::push_any(&mut title_group, &mut svg) {
+         title_group = gpui::push_div(title_group, heading);
+         row = gpui::push_div(row, title_group);
+      } else {
+         return None;
+      }
+   } else {
+      row = gpui::push_div(row, heading);
+   }
+   let mut controls = gpui::h_row(2.0, false)?;
    gpui::style_div(&mut controls, |s| s.set(s.at.align_items, ALIGN_CENTER));
    // Before the collapse and close controls, where an old client drew a
    // channel's unread count. Nodes this build cannot draw come back as
@@ -842,15 +1310,35 @@ unsafe fn header(
       }
    }
    if panel.chrome.minimizable {
-      let glyph = if panel.minimized {
-         "\u{25a1}"
+      let (mana_icon, fallback) = if panel.minimized {
+         ("WindowReturn", "\u{25a1}")
       } else {
-         "\u{2013}"
+         ("Minus", "\u{2013}")
       };
-      controls = gpui::push_div(controls, control(glyph, muted, id, &MINIMIZE_VTBL)?);
+      controls = gpui::push_div(
+         controls,
+         control(
+            mana_icon,
+            fallback,
+            muted,
+            id,
+            &format!("sunbird-panel-min-{id}"),
+            &MINIMIZE_VTBL,
+         )?,
+      );
    }
    if panel.chrome.closable {
-      controls = gpui::push_div(controls, control("\u{d7}", muted, id, &CLOSE_VTBL)?);
+      controls = gpui::push_div(
+         controls,
+         control(
+            "XSmall",
+            "\u{d7}",
+            muted,
+            id,
+            &format!("sunbird-panel-close-{id}"),
+            &CLOSE_VTBL,
+         )?,
+      );
    }
    row = gpui::push_div(row, controls);
    // A press on the controls bubbles through the header too; minimize marks
@@ -858,19 +1346,48 @@ unsafe fn header(
    crate::modal::listen_mouse_down(&mut row, id as *mut u8, &DRAG_VTBL).then_some(row)
 }
 
-/// One header control: a glyph that reports to `vtbl` when it is pressed.
-fn control(glyph: &str, argb: u32, id: u64, vtbl: &'static RcFnVtbl) -> Option<RawDiv> {
-   let mut div = gpui::raw_div()?;
+/// One header control: a native Mana SVG icon (falling back to a Unicode glyph)
+/// inside a crisp hoverable hit target that reports to `vtbl` when pressed.
+fn control(
+   mana_icon: &str,
+   glyph: &str,
+   argb: u32,
+   id: u64,
+   hover_id: &str,
+   vtbl: &'static RcFnVtbl,
+) -> Option<RawDiv> {
+   const JUSTIFY_CENTER: u8 = 4;
+   let mut div = gpui::h_row(0.0, false)?;
+   let color = argb_to_hsla(argb);
    gpui::style_div(&mut div, |s| {
+      s.length(s.at.size[0], gpui_px(26.0));
+      s.length(s.at.size[1], gpui_px(26.0));
+      s.set(s.at.align_items, ALIGN_CENTER);
+      s.set(s.at.justify_content, JUSTIFY_CENTER);
+      s.lengths(&s.at.corner_radii, gpui_px(6.0));
       s.length(s.at.font_size, gpui_px(16.0));
       s.length(s.at.line_height, gpui_px(HEADER_LINE));
-      s.hsla(s.at.text_color, argb_to_hsla(argb));
-      s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(4.0));
+      s.hsla(s.at.text_color, color);
    });
+   #[cfg(x86_desktop)]
+   if gpui::supports_hover_style() {
+      let hover_bg = crate::mana_theme::read_token("background-mod-subtle").map_or_else(
+         || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().text, Some(0.09)),
+         |c| crate::mana_theme::color_to_hsla(c, None),
+      );
+      gpui::hover_style(&mut div, hover_id, |s| s.solid_background(hover_bg));
+   }
+   #[cfg(not(x86_desktop))]
+   let _ = hover_id;
    gpui::pointing(&mut div);
-   let mut any = gpui::str_to_any(glyph)?;
-   if !gpui::push_any(&mut div, &mut any) {
-      return None;
+   let pushed = crate::icons::path(&phoenix_runtime::IconSpec::Mana(mana_icon.to_owned()))
+      .and_then(|path| gpui::svg_any(path, gpui_px(16.0), color))
+      .is_some_and(|mut svg| gpui::push_any(&mut div, &mut svg));
+   if !pushed {
+      let mut any = gpui::str_to_any(glyph)?;
+      if !gpui::push_any(&mut div, &mut any) {
+         return None;
+      }
    }
    crate::modal::listen_mouse_down(&mut div, id as *mut u8, vtbl).then_some(div)
 }
@@ -880,9 +1397,29 @@ fn control(glyph: &str, argb: u32, id: u64, vtbl: &'static RcFnVtbl) -> Option<R
 static CONTROL_VTBL: RcFnVtbl = RcFnVtbl::zst(control_press as *const c_void);
 static RAISE_VTBL: RcFnVtbl = RcFnVtbl::zst(raise_press as *const c_void);
 static DRAG_VTBL: RcFnVtbl = RcFnVtbl::zst(drag_press as *const c_void);
+static RESIZE_VTBL: RcFnVtbl = RcFnVtbl::zst(resize_press as *const c_void);
 static CLOSE_VTBL: RcFnVtbl = RcFnVtbl::zst(close_press as *const c_void);
 static OUTSIDE_VTBL: RcFnVtbl = RcFnVtbl::zst(outside_press as *const c_void);
 static MINIMIZE_VTBL: RcFnVtbl = RcFnVtbl::zst(minimize_press as *const c_void);
+
+unsafe fn resize_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE
+         && crate::double_click::primary_press(event.cast())
+         && crate::modal::hovered(hitbox, window)
+      {
+         CONTROL_PRESS.store(true, Ordering::Relaxed);
+         begin_resize(data as u64);
+      }
+   });
+}
 
 /// A press that landed on a control, which the card above it then leaves
 /// alone. Rust ABI like the `Fn::call` slot it fills, as `drag_press` is.

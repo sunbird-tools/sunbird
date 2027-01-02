@@ -265,18 +265,27 @@ struct BaseSnapshot {
    orig_static_colors_ptr: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum InstalledTheme {
+   #[default]
+   Native,
+   SyncedNative,
+   Sunbird,
+}
+
 struct ThemeState {
-   home:              Option<PathBuf>,
-   config:            ThemeConfig,
-   active_spec:       Option<CachedSpec>,
+   home:                Option<PathBuf>,
+   config:              ThemeConfig,
+   active_spec:         Option<CachedSpec>,
    /// Whether an ephemeral JS override (`setCss`) is
    /// currently displayed on screen instead of the persisted `themes.json`
    /// stack.
-   ephemeral_active:  bool,
-   base:              Option<BaseSnapshot>,
-   /// Whether the currently installed `ManaTheme` global is a Sunbird-patched
-   /// copy (so a no-op clear does not overwrite an unmodified Nitro gradient).
-   patched_installed: bool,
+   ephemeral_active:    bool,
+   base:                Option<BaseSnapshot>,
+   /// Which variant of `ManaTheme` is currently installed on screen (so a no-op
+   /// clear does not overwrite an unmodified Nitro gradient, and a native input
+   /// sync flushes once per theme switch).
+   installed:           InstalledTheme,
    /// Most recently installed `SemanticColors` bytes (themed or base), for
    /// live token inspection and Sunbird UI chrome.
    active_colors:     Option<AlignedBuf>,
@@ -285,6 +294,9 @@ struct ThemeState {
    /// handed to Discord via tag 0. Slots are allocated once and never move.
    color_ring:          Vec<Box<[u64]>>,
    ring_next:           usize,
+   /// Ring slot currently referenced by the installed global `ManaTheme`, so
+   /// per-window theme publications never overwrite the live global palette.
+   global_color_slot:   Option<usize>,
    /// Last `--radius-scale` bit pattern flushed on the UI thread, so
    /// radius-only edits still trigger a GPUI window refresh.
    flushed_radius_bits: u32,
@@ -301,11 +313,12 @@ impl Default for ThemeState {
          active_spec:         None,
          ephemeral_active:    false,
          base:                None,
-         patched_installed:   false,
+         installed:           InstalledTheme::Native,
          active_colors:       None,
          active_mode:         ThemeMode::Dark,
          color_ring:          Vec::new(),
          ring_next:           0,
+         global_color_slot:   None,
          flushed_radius_bits: f32::NAN.to_bits(),
          repaint:             false,
       }
@@ -1310,7 +1323,12 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
       "border-normal",
       "button-filled-brand-background",
       "button-filled-brand-text",
-      "chat-input-container-background",
+      "chat-background-default",
+      "chat-border",
+      "chat-text-muted",
+      "input-background-default",
+      "input-border-default",
+      "input-placeholder-text-default",
    ];
 
    let (mode, active) = {
@@ -1428,15 +1446,23 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          return;
       };
       let base_mode = base.base_mode;
-      let (colors, mode, hits, radius) =
+      let (colors, mode, hits, radius, input_synced) =
          build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
       let radius_bits = sync_radius_scale(radius);
       let elements = crate::elements::flush(mode);
       let repaint = radius_bits != state.flushed_radius_bits || elements || state.repaint;
+      let patched_installed = state.installed == InstalledTheme::Sunbird;
+      let need_input_sync = input_synced && state.installed != InstalledTheme::SyncedNative;
+      let leaving_synced_native = !input_synced && state.installed == InstalledTheme::SyncedNative;
       // Avoid replacing an unmodified theme on a no-op clear or a theme whose
       // custom variables matched zero Mana tokens and changed neither radius
       // nor element rules.
-      if hits == 0 && !state.patched_installed && !repaint {
+      if hits == 0
+         && !patched_installed
+         && !repaint
+         && !need_input_sync
+         && !leaving_synced_native
+      {
          refresh_palette_cache(hooks, &colors);
          state.flushed_radius_bits = radius_bits;
          state.active_colors = Some(colors);
@@ -1454,28 +1480,37 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          for word in &mut nudged.words {
             *word ^= 0x0000_0001_0000_0001;
          }
-         let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged);
+         let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged, true);
          state.flushed_radius_bits = radius_bits;
          state.repaint = false;
-         state.patched_installed = true;
-         SUNBIRD_THEMED.store(state.patched_installed, Ordering::Relaxed);
+         state.installed = InstalledTheme::Sunbird;
+         SUNBIRD_THEMED.store(true, Ordering::Relaxed);
          drop(state);
          PENDING_APPLY.store(true, Ordering::Release);
          return install_theme(hooks, app, theme);
       }
       let patched = if hits > 0 {
-         make_patched_theme(hooks, &mut state, &base_raw, &colors)
+         make_patched_theme(hooks, &mut state, &base_raw, &colors, true)
+      } else if input_synced {
+         let orig_grad = base.orig_gradient_tag;
+         make_synced_native_theme(hooks, &mut state, &base_raw, &colors, orig_grad, true)
       } else {
          let orig_grad = base.orig_gradient_tag;
          let orig_static = base.orig_static_colors_ptr;
-         make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_grad, orig_static)
+         make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_grad, orig_static, true)
       };
       refresh_palette_cache(hooks, &colors);
       state.flushed_radius_bits = radius_bits;
       state.active_colors = Some(colors);
       state.active_mode = mode;
-      state.patched_installed = hits > 0;
-      SUNBIRD_THEMED.store(state.patched_installed, Ordering::Relaxed);
+      state.installed = if hits > 0 {
+         InstalledTheme::Sunbird
+      } else if input_synced {
+         InstalledTheme::SyncedNative
+      } else {
+         InstalledTheme::Native
+      };
+      SUNBIRD_THEMED.store(state.installed == InstalledTheme::Sunbird, Ordering::Relaxed);
       drop(state);
       patched
    };
@@ -1581,17 +1616,22 @@ fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
          (colors, mode)
       },
    };
-   let (table, mode, hits, _) =
+   let (table, mode, hits, _, input_synced) =
       build_active_colors(hooks, &base, base_mode, state.active_spec.as_ref());
    // Discord can set a mode here that the global does not have. The window
    // draws in it until a flush copies the global over every window's theme, so
    // the repaint waits for one and does not ask for it.
    state.repaint |= crate::elements::flush(mode);
-   if hits == 0 {
+   if hits == 0 && !input_synced {
       return;
    }
+   let incoming_grad = incoming[hooks.layout.gradient_tag];
    let mut snapshot = snapshot_base_raw(hooks, incoming);
-   let patched = make_patched_theme(hooks, &mut state, &snapshot, &table);
+   let patched = if hits > 0 {
+      make_patched_theme(hooks, &mut state, &snapshot, &table, false)
+   } else {
+      make_synced_native_theme(hooks, &mut state, &snapshot, &table, incoming_grad, false)
+   };
    drop(state);
    // SAFETY: `snapshot` owns the `ThemeRef` and `pre_filter` counts
    // `snapshot_base_raw` added, and `theme` is Discord's owned theme, whose
@@ -1647,8 +1687,8 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
          let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
          state.active_colors = None;
          GRADIENT_TINT.store(0, Ordering::Relaxed);
-         state.patched_installed = false;
-         SUNBIRD_THEMED.store(state.patched_installed, Ordering::Relaxed);
+         state.installed = InstalledTheme::Native;
+         SUNBIRD_THEMED.store(false, Ordering::Relaxed);
          store_palette_cache(SunbirdPalette::default());
          sync_radius_scale(None);
          state.base.take()
@@ -1671,7 +1711,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       .then(|| read_usize(incoming_slice, hooks.layout.colors_ref + 8))
       .filter(|&ptr| ptr != 0);
 
-   let (old_base, patched, again) = {
+   let (old_base, patched, again, switched) = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let own_ptr = is_own_color_ptr(hooks, &state, incoming_slice);
       let running = state.base.is_some();
@@ -1681,7 +1721,11 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
          // Preserve Discord's unmodified base colors and saved `pre_filter`
          // when Discord re-submits a clone of our already-patched `ManaTheme`,
          // refreshing only the remaining non-color fields in `raw`.
+         let keep_grad = state.installed != InstalledTheme::Sunbird;
          let prev = state.base.as_mut().expect("checked is_some");
+         if keep_grad {
+            prev.orig_gradient_tag = incoming_grad;
+         }
          let pf = hooks.layout.pre_filter;
          if read_u64(snapshot_raw.as_bytes(), pf) == u64::MAX {
             snapshot_raw.as_bytes_mut()[pf..pf + 16]
@@ -1717,12 +1761,21 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       );
       // Before the flush, so a change that comes after it keeps its request.
       PENDING_APPLY.store(false, Ordering::Release);
-      let (colors, mode, hits, radius) =
+      let (colors, mode, hits, radius, input_synced) =
          build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
       sync_radius_scale(radius);
       state.repaint |= crate::elements::flush(mode) && running;
       let patched = if hits > 0 {
-         Some(make_patched_theme(hooks, &mut state, &base_raw, &colors))
+         Some(make_patched_theme(hooks, &mut state, &base_raw, &colors, true))
+      } else if input_synced {
+         Some(make_synced_native_theme(
+            hooks,
+            &mut state,
+            &base_raw,
+            &colors,
+            orig_grad,
+            true,
+         ))
       } else if own_ptr {
          Some(make_restored_theme(
             hooks,
@@ -1731,6 +1784,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
             &colors,
             orig_grad,
             orig_static,
+            true,
          ))
       } else {
          None
@@ -1738,14 +1792,20 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       refresh_palette_cache(hooks, &colors);
       state.active_colors = Some(colors);
       state.active_mode = if hits > 0 { mode } else { base_mode };
-      state.patched_installed = hits > 0;
-      SUNBIRD_THEMED.store(state.patched_installed, Ordering::Relaxed);
+      state.installed = if hits > 0 {
+         InstalledTheme::Sunbird
+      } else if input_synced && !switched {
+         InstalledTheme::SyncedNative
+      } else {
+         InstalledTheme::Native
+      };
+      SUNBIRD_THEMED.store(state.installed == InstalledTheme::Sunbird, Ordering::Relaxed);
       // When Discord switches themes while running, as READY's settings sync
       // does on a build's first start, the table installed here leaves
       // Discord's colors on screen until a flush installs it again.
       let again = state.repaint || switched && patched.is_some();
       drop(state);
-      (old, patched, again)
+      (old, patched, again, switched)
    };
 
    if let Some(mut old_raw) = old_base {
@@ -1769,6 +1829,10 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
    }
    if again {
       request_apply();
+   }
+   if switched {
+      crate::markup::invalidate_palette();
+      crate::modal::refresh_overlays();
    }
 }
 
@@ -1872,15 +1936,32 @@ fn make_patched_theme(
    state: &mut ThemeState,
    base_raw: &AlignedBuf,
    colors: &AlignedBuf,
+   is_global: bool,
 ) -> AlignedBuf {
    let mut patched = clone_base_raw(hooks, base_raw);
-   let published = publish_color_table(state, colors);
+   let published = publish_color_table(state, colors, is_global);
    let bytes = patched.as_bytes_mut();
    write_u64(bytes, hooks.layout.colors_ref, 0);
    write_usize(bytes, hooks.layout.colors_ref + 8, published as usize);
    write_u64(bytes, hooks.layout.pre_filter, u64::MAX);
    write_usize(bytes, hooks.layout.pre_filter + 8, 0);
    patched
+}
+
+/// Installs `colors` as a synced native Discord theme: clears `pre_filter` so
+/// `sync_theme` keeps our token overrides, while restoring Discord's native
+/// Nitro/custom gradient tag intact.
+fn make_synced_native_theme(
+   hooks: &Hooks,
+   state: &mut ThemeState,
+   base_raw: &AlignedBuf,
+   colors: &AlignedBuf,
+   orig_gradient_tag: u8,
+   is_global: bool,
+) -> AlignedBuf {
+   let mut themed = make_patched_theme(hooks, state, base_raw, colors, is_global);
+   themed.as_bytes_mut()[hooks.layout.gradient_tag] = orig_gradient_tag;
+   themed
 }
 
 /// Clones `base_raw` and restores Discord's original `pre_filter`, Nitro
@@ -1892,11 +1973,19 @@ fn make_restored_theme(
    colors: &AlignedBuf,
    orig_gradient_tag: u8,
    orig_static_colors_ptr: Option<usize>,
+   is_global: bool,
 ) -> AlignedBuf {
    let mut restored = clone_base_raw(hooks, base_raw);
    bump_pre_filter_arc(hooks, restored.as_bytes());
-   let colors_ptr = orig_static_colors_ptr
-      .unwrap_or_else(|| publish_color_table(state, colors) as usize);
+   let colors_ptr = match orig_static_colors_ptr {
+      Some(ptr) => {
+         if is_global {
+            state.global_color_slot = None;
+         }
+         ptr
+      },
+      None => publish_color_table(state, colors, is_global) as usize,
+   };
    let bytes = restored.as_bytes_mut();
    write_u64(bytes, hooks.layout.colors_ref, 0);
    write_usize(bytes, hooks.layout.colors_ref + 8, colors_ptr);
@@ -1907,12 +1996,19 @@ fn make_restored_theme(
 /// Copies `table` into the next slot of `state.color_ring`, allocating up to
 /// [`COLOR_RING_SLOTS`] stable 8-byte-aligned heap buffers once and reusing
 /// them round-robin so every `set_global` receives a distinct pointer with
-/// zero unbounded heap leak.
-fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf) -> *const u8 {
+/// zero unbounded heap leak. Window publications skip the slot currently
+/// referenced by the installed global theme.
+fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf, is_global: bool) -> *const u8 {
    let words_len = table.words.len();
-   let slot_idx = state.ring_next;
+   let mut slot_idx = state.ring_next;
+   if !is_global && state.global_color_slot == Some(slot_idx) {
+      slot_idx = (slot_idx + 1) % COLOR_RING_SLOTS;
+   }
    state.ring_next = (slot_idx + 1) % COLOR_RING_SLOTS;
-   if slot_idx >= state.color_ring.len() {
+   if is_global {
+      state.global_color_slot = Some(slot_idx);
+   }
+   while state.color_ring.len() <= slot_idx {
       state
          .color_ring
          .push(vec![0u64; words_len].into_boxed_slice());
@@ -1922,18 +2018,57 @@ fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf) -> *const u8 
    slot.as_ptr().cast::<u8>()
 }
 
+/// Mirrors Discord's chat composer tokens (`chat-background-default`,
+/// `chat-border`, `chat-text-muted`) onto Mana's `TextInput`/`TextArea` input
+/// tokens so docked sidebar composers match Discord's native chat bar across
+/// Dark, Light, Ash, Onyx, and custom themes.
+fn sync_native_input_tokens(hooks: &Hooks, table: &mut AlignedBuf) -> bool {
+   const PAIRS: &[(&[&str], &str)] = &[
+      (
+         &["chat-background-default", "chat-input-container-background"],
+         "input-background-default",
+      ),
+      (&["chat-border"], "input-border-default"),
+      (&["chat-text-muted"], "input-placeholder-text-default"),
+   ];
+   let mut changed = false;
+   for &(sources, target) in PAIRS {
+      let mut value = None;
+      for source in sources {
+         if let Some(src_ptr) = lookup_token_mut(hooks.get_mut, table, source) {
+            // SAFETY: `lookup_token_mut` verified `src_ptr` is 4-aligned inside `table`.
+            value = Some(unsafe { src_ptr.read() });
+            break;
+         }
+      }
+      if let Some(word) = value
+         && let Some(dst_ptr) = lookup_token_mut(hooks.get_mut, table, target)
+      {
+         // SAFETY: `lookup_token_mut` verified `dst_ptr` is 4-aligned inside `table`.
+         if unsafe { dst_ptr.read() } != word {
+            // SAFETY: `dst_ptr` is valid and 4-aligned inside `table`.
+            unsafe { dst_ptr.write(word) };
+            changed = true;
+         }
+      }
+   }
+   changed
+}
+
 /// Applies pre-resolved `spec` (if present) onto `base` colors in `base_mode`
 /// via Discord's `get_mut`, returning the mutated table, effective mode, count
-/// of matched Mana tokens, and resolved `--radius-scale`.
+/// of matched Mana tokens, resolved `--radius-scale`, and whether native input
+/// tokens were synced from Discord's chat composer tokens.
 fn build_active_colors(
    hooks: &Hooks,
    base: &AlignedBuf,
    base_mode: ThemeMode,
    spec: Option<&CachedSpec>,
-) -> (AlignedBuf, ThemeMode, usize, Option<f32>) {
+) -> (AlignedBuf, ThemeMode, usize, Option<f32>, bool) {
    let mut table = base.clone();
    let Some(spec) = spec else {
-      return (table, base_mode, 0, None);
+      let synced = sync_native_input_tokens(hooks, &mut table);
+      return (table, base_mode, 0, None, synced);
    };
    let mut resolved = spec.for_mode(base_mode);
    // Its surfaces are translucent for the shader under them, and with none
@@ -1954,7 +2089,7 @@ fn build_active_colors(
          hits += 1;
       }
    }
-   (table, resolved.mode, hits, resolved.radius_scale)
+   (table, resolved.mode, hits, resolved.radius_scale, false)
 }
 
 fn read_u64(buf: &[u8], at: usize) -> u64 {
@@ -2678,5 +2813,146 @@ pub(crate) mod tests {
 
       reset_for_test();
       let _ = std::fs::remove_dir_all(&tmp);
+   }
+
+   #[test]
+   #[expect(
+      clippy::too_many_lines,
+      reason = "end-to-end test covering global install, per-window sync, and runtime theme switches"
+   )]
+   fn native_input_tokens_sync_from_chat_composer_and_keep_gradient() {
+      const COLORS: usize = 32;
+      const GRAD_TAG: u8 = 7;
+      static INSTALLED_PTR: AtomicUsize = AtomicUsize::new(0);
+      static INSTALLED_GRAD: AtomicUsize = AtomicUsize::new(0);
+      static FLUSH_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+      unsafe extern "C" fn set_global(_: *mut c_void, theme: *mut u8) {
+         // SAFETY: `ManaTheme` test buffer with `colors_ref` at 16 and `gradient_tag` at 49.
+         let colors = unsafe { theme.add(24).cast::<usize>().read_unaligned() };
+         let grad = unsafe { *theme.add(49) };
+         INSTALLED_PTR.store(colors, Ordering::Release);
+         INSTALLED_GRAD.store(usize::from(grad), Ordering::Release);
+      }
+      unsafe extern "C" fn sync_pool(_: *const c_void, _: *mut c_void) -> bool {
+         FLUSH_CALLS.fetch_add(1, Ordering::Relaxed);
+         true
+      }
+      unsafe extern "C" fn sync_theme(_: *mut c_void) {}
+      unsafe extern "C" fn drop_in_place(_: *mut u8) {}
+      unsafe extern "C" fn get_mut(table: *mut u8, name: *const u8, len: usize) -> *mut u32 {
+         // SAFETY: token name slice passed by `lookup_token_mut`.
+         let offset = match unsafe { std::slice::from_raw_parts(name, len) } {
+            b"background-base-low" => 0,
+            b"text-default" => 4,
+            b"chat-background-default" => 8,
+            b"chat-border" => 12,
+            b"chat-text-muted" => 16,
+            b"input-background-default" => 20,
+            b"input-border-default" => 24,
+            b"input-placeholder-text-default" => 28,
+            _ => return std::ptr::null_mut(),
+         };
+         table.wrapping_add(offset).cast()
+      }
+
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset_for_test();
+      FLUSH_CALLS.store(0, Ordering::Relaxed);
+      let layout = ManaThemeLayout {
+         theme_ref:        0,
+         colors_ref:       16,
+         pre_filter:       32,
+         arc_theme_colors: 0,
+         arc_colors_data:  0,
+         base_theme:       48,
+         gradient_tag:     49,
+         gradient_none:    0,
+      };
+      let hooks = Hooks {
+         orig_set_global: set_global,
+         sync_pool,
+         sync_theme,
+         drop_in_place,
+         get_mut,
+         size: 56,
+         colors_size: COLORS,
+         layout,
+         gradient: None,
+         dummy_colors: Box::new([0; COLORS / 8]),
+         #[cfg(any(x86_desktop, target_os = "macos"))]
+         raise_version: None,
+      };
+      let make_theme = |table: &[u32; 8]| {
+         let mut words = [0_u64; 7];
+         words[3] = table.as_ptr() as u64;
+         words[4] = u64::MAX;
+         let mut buf = AlignedBuf {
+            words: words.to_vec(),
+            len:   hooks.size,
+         };
+         buf.as_bytes_mut()[49] = GRAD_TAG;
+         buf
+      };
+
+      let dark_table: [u32; 8] = [
+         0x2020_24FF, // background-base-low
+         0xF2F3_F5FF, // text-default
+         0x2223_27FF, // chat-background-default
+         0x9797_9F1F, // chat-border
+         0x7071_7AFF, // chat-text-muted
+         0x0000_001F, // input-background-default (original dark alpha)
+         0x9797_9F3D, // input-border-default
+         0x8F90_97FF, // input-placeholder-text-default
+      ];
+      let mut dark = make_theme(&dark_table);
+      handle_set_global(&hooks, std::ptr::null_mut(), dark.as_mut_ptr(), &mut false);
+      let installed = INSTALLED_PTR.load(Ordering::Acquire) as *const u32;
+      assert_ne!(installed, dark_table.as_ptr());
+      assert_eq!(INSTALLED_GRAD.load(Ordering::Acquire), usize::from(GRAD_TAG));
+      // SAFETY: `installed` points to an 8-word ring slot owned by `STATE`.
+      unsafe {
+         assert_eq!(installed.add(5).read(), dark_table[2]);
+         assert_eq!(installed.add(6).read(), dark_table[3]);
+         assert_eq!(installed.add(7).read(), dark_table[4]);
+      }
+
+      // Per-window `pool_set` theme must also sync and keep its gradient tag.
+      let mut win = make_theme(&dark_table);
+      patch_window_theme(&hooks, win.as_mut_ptr());
+      assert_eq!(win.as_bytes()[49], GRAD_TAG);
+      let win_ptr = super::read_usize(win.as_bytes(), 24) as *const u32;
+      // SAFETY: `win_ptr` points to an 8-word ring slot owned by `STATE`.
+      unsafe {
+         assert_eq!(win_ptr.add(5).read(), dark_table[2]);
+         assert_eq!(win_ptr.add(6).read(), dark_table[3]);
+         assert_eq!(win_ptr.add(7).read(), dark_table[4]);
+      }
+
+      // Runtime theme switch (e.g. Dark -> Light) must flush via `sync_pool`.
+      let light_table: [u32; 8] = [
+         0xFBFB_FBFF,
+         0x1112_14FF,
+         0xFFFF_FFFF,
+         0xD4D5_D8FF,
+         0x5556_60FF,
+         0x0000_0005,
+         0xAFB0_B6FF,
+         0x6263_6DFF,
+      ];
+      let mut light = make_theme(&light_table);
+      handle_set_global(&hooks, std::ptr::null_mut(), light.as_mut_ptr(), &mut false);
+      flush_pending_inner(&hooks, std::ptr::null_mut());
+      assert_eq!(FLUSH_CALLS.load(Ordering::Relaxed), 1);
+      let flushed = INSTALLED_PTR.load(Ordering::Acquire) as *const u32;
+      // SAFETY: `flushed` points to an 8-word ring slot owned by `STATE`.
+      unsafe {
+         assert_eq!(flushed.add(5).read(), light_table[2]);
+         assert_eq!(flushed.add(6).read(), light_table[3]);
+         assert_eq!(flushed.add(7).read(), light_table[4]);
+      }
+
+      STATE.lock().unwrap_or_else(PoisonError::into_inner).base = None;
+      reset_for_test();
    }
 }

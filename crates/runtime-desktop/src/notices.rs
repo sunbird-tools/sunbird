@@ -541,7 +541,10 @@ fn style_toast(s: &gpui::Style, pal: &crate::mana_theme::SunbirdPalette) {
       s.at.border_color,
       crate::mana_theme::color_to_hsla(pal.border, None),
    );
-   s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_toast, None));
+   s.solid_background(crate::mana_theme::color_to_hsla(
+      crate::mana_theme::gradient_tinted(pal.bg_toast),
+      None,
+   ));
 }
 
 fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
@@ -724,8 +727,9 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       s.length(s.at.inset[2], gpui_px(MARGIN));
       s.length(s.at.size[0], gpui_px(width));
    });
-   // A press on a banner stays on it: under Settings lies its backdrop, which
-   // would close Settings, and elsewhere the chat.
+   // A press, hover, or scroll on a banner stays on it: under Settings lies
+   // its backdrop, which would close Settings, and elsewhere the chat.
+   gpui::occlude_mouse(&mut stack);
    crate::modal::swallow_presses(&mut stack);
    if waiting > 0 {
       stack = gpui::push_div(stack, waiting_pill(waiting)?);

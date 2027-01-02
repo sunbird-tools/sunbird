@@ -370,6 +370,7 @@ impl Tree<'_> {
          s.set(s.at.position, POSITION_ABSOLUTE);
          s.lengths(&s.at.inset, gpui_px(0.0));
       });
+      gpui::occlude_mouse(&mut layer);
       on_mouse_down(&mut layer, &MENU_AWAY_VTBL);
       let mut card = menu_card()?;
       gpui::style_div(&mut card, |s| {
@@ -388,6 +389,7 @@ impl Tree<'_> {
             card = gpui::push_div(card, row);
          }
       }
+      gpui::occlude_mouse(&mut card);
       swallow_presses(&mut card);
       Some(gpui::push_div(layer, card))
    }

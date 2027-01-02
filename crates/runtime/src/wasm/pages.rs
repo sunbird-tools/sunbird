@@ -133,6 +133,10 @@ pub struct NodeData {
    /// What the user typed into an input or picked in a select, which
    /// replaces the plugin's text or pick until the plugin sets it again.
    pub(crate) typed:     Option<String>,
+   /// Incremented only on explicit `set-input` calls from the plugin so
+   /// desktop text boxes reliably apply programmatic updates (including
+   /// clearing to empty) without clobbering user typing.
+   pub(crate) input_rev: u64,
    pub(crate) highlight: bool,
    /// From `set-active-color`, as 0xAARRGGBB.
    pub(crate) color:     Option<u32>,
@@ -151,6 +155,7 @@ impl NodeData {
          mounted: None,
          page: None,
          typed: None,
+         input_rev: 0,
          highlight: false,
          color: None,
       }))
@@ -406,6 +411,7 @@ fn kind(data: &NodeData, component: &ui::Component) -> PageKind {
             placeholder: input.placeholder.clone(),
             search:      input.style == ui::InputStyle::Search,
             multiline:   input.multiline,
+            revision:    data.input_rev,
          }
       },
       ui::Component::Scroll(scroll) => {
@@ -664,6 +670,10 @@ pub(crate) fn close(id: u64) {
 }
 
 /// Sends what the user did on page `id` to the plugin that opened it.
+#[expect(
+   clippy::too_many_lines,
+   reason = "dispatches all PageEvent variants to WASM UiEvent"
+)]
 pub fn event(id: u64, event: PageEvent) {
    let found = {
       let mut pages = lock(&PAGES);
@@ -674,6 +684,7 @@ pub fn event(id: u64, event: PageEvent) {
          PageEvent::Pressed(key)
          | PageEvent::Toggled(key, _)
          | PageEvent::Typed(key, _)
+         | PageEvent::Submitted(key, _)
          | PageEvent::Picked { node: key, .. }
          | PageEvent::Dragged { node: key, .. } => page.keys.get(key).and_then(Weak::upgrade),
          PageEvent::Dismissed => Some(Arc::clone(&page.root)),
@@ -709,6 +720,10 @@ pub fn event(id: u64, event: PageEvent) {
             data.typed = Some(text.clone());
          }
          UiEvent::Input(text)
+      },
+      PageEvent::Submitted(_, text) => {
+         data.typed = Some(text.clone());
+         UiEvent::Submit(text)
       },
       PageEvent::Picked {
          color, revision, ..

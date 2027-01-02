@@ -144,6 +144,7 @@ pub enum Item {
 pub struct Span {
    pub item:  Item,
    pub style: Style,
+   pub link:  Option<std::sync::Arc<str>>,
 }
 
 /// How a line is set.
@@ -328,15 +329,17 @@ struct Inline<'a, 'o> {
 }
 
 impl Inline<'_, '_> {
-   fn text(&mut self, text: &str, style: Style) {
+   fn text(&mut self, text: &str, style: Style, link: Option<&std::sync::Arc<str>>) {
       if text.is_empty() {
          return;
       }
       if let Some(Span {
          item: Item::Text(last),
          style: last_style,
+         link: last_link,
       }) = self.out.last_mut()
          && *last_style == style
+         && last_link.as_deref() == link.map(std::sync::Arc::as_ref)
       {
          last.push_str(text);
          return;
@@ -344,19 +347,34 @@ impl Inline<'_, '_> {
       self.out.push(Span {
          item: Item::Text(text.to_owned()),
          style,
+         link: link.cloned(),
       });
    }
 
-   fn item(&mut self, item: Item, style: Style) {
-      self.out.push(Span { item, style });
+   fn item(&mut self, item: Item, style: Style, link: Option<&std::sync::Arc<str>>) {
+      self.out.push(Span {
+         item,
+         style,
+         link: link.cloned(),
+      });
    }
 
    fn run(mut self, style: Style) {
-      self.scan(0, self.text.len(), style);
+      self.scan(0, self.text.len(), style, None);
+   }
+
+   /// Emits `url` with [`Style::LINK`], inheriting an outer link target when present.
+   fn link_text(&mut self, url: &str, style: Style, link: Option<&std::sync::Arc<str>>) {
+      if let Some(inherited) = link {
+         self.text(url, style.with(Style::LINK), Some(inherited));
+      } else {
+         let own = std::sync::Arc::<str>::from(url);
+         self.text(url, style.with(Style::LINK), Some(&own));
+      }
    }
 
    /// Parses `text[from..to]` in `style`.
-   fn scan(&mut self, from: usize, to: usize, style: Style) {
+   fn scan(&mut self, from: usize, to: usize, style: Style, link: Option<&std::sync::Arc<str>>) {
       let text = self.text;
       // Where a search for each mark's closing last failed. One that fails
       // finds nothing from any later start either, so unmatched marks never
@@ -369,7 +387,7 @@ impl Inline<'_, '_> {
             break;
          };
          let rest = &text[at..to];
-         let flush = |this: &mut Self, at: usize| this.text(&text[plain..at], style);
+         let flush = |this: &mut Self, at: usize| this.text(&text[plain..at], style, link);
          match c {
             '\\' => {
                if let Some(next) = rest[1..].chars().next()
@@ -388,7 +406,7 @@ impl Inline<'_, '_> {
                {
                   flush(self, at);
                   let code = rest[ticks..ticks + len].trim();
-                  self.text(code, style.with(Style::CODE));
+                  self.text(code, style.with(Style::CODE), link);
                   at += ticks + len + ticks;
                   plain = at;
                   continue;
@@ -398,8 +416,8 @@ impl Inline<'_, '_> {
                if let Some((len, item)) = token(rest) {
                   flush(self, at);
                   match item {
-                     Token::Item(item) => self.item(item, style),
-                     Token::Link(url) => self.text(url, style.with(Style::LINK)),
+                     Token::Item(item) => self.item(item, style, link),
+                     Token::Link(url) => self.link_text(url, style, link),
                   }
                   at += len;
                   plain = at;
@@ -407,9 +425,10 @@ impl Inline<'_, '_> {
                }
             },
             '[' => {
-               if let Some((label, len)) = masked_link(rest) {
+               if let Some((label, target, len)) = masked_link(rest) {
                   flush(self, at);
-                  self.scan(at + 1, at + 1 + label.len(), style.with(Style::LINK));
+                  let shared = std::sync::Arc::<str>::from(target);
+                  self.scan(at + 1, at + 1 + label.len(), style.with(Style::LINK), Some(&shared));
                   at += len;
                   plain = at;
                   continue;
@@ -419,7 +438,7 @@ impl Inline<'_, '_> {
                for (name, mention) in [("@everyone", Mention::Everyone), ("@here", Mention::Here)] {
                   if rest.starts_with(name) {
                      flush(self, at);
-                     self.item(Item::Mention(mention), style);
+                     self.item(Item::Mention(mention), style, link);
                      at += name.len();
                      plain = at;
                      continue 'scan;
@@ -429,7 +448,7 @@ impl Inline<'_, '_> {
             'h' => {
                if let Some(len) = bare_link(text, at, to) {
                   flush(self, at);
-                  self.text(&text[at..at + len], style.with(Style::LINK));
+                  self.link_text(&text[at..at + len], style, link);
                   at += len;
                   plain = at;
                   continue;
@@ -445,7 +464,7 @@ impl Inline<'_, '_> {
                Some(len) => {
                   flush(self, at);
                   let inner = at + mark.len();
-                  self.scan(inner, inner + len, style.with(adds));
+                  self.scan(inner, inner + len, style.with(adds), link);
                   at = inner + len + mark.len();
                   plain = at;
                   continue 'scan;
@@ -455,7 +474,7 @@ impl Inline<'_, '_> {
          }
          at += c.len_utf8();
       }
-      self.text(&text[plain..to], style);
+      self.text(&text[plain..to], style, link);
    }
 }
 
@@ -520,7 +539,7 @@ fn closing(text: &str, at: usize, to: usize, mark: &str) -> Option<usize> {
 #[must_use]
 pub fn is_link(text: &str) -> bool {
    let len = match text.as_bytes().first() {
-      Some(b'[') => masked_link(text).map(|(_, len)| len),
+      Some(b'[') => masked_link(text).map(|(_, _, len)| len),
       Some(b'<') => {
          token(text).and_then(|(len, token)| matches!(token, Token::Link(_)).then_some(len))
       },
@@ -529,26 +548,52 @@ pub fn is_link(text: &str) -> bool {
    len == Some(text.len())
 }
 
-/// `[label](https://...)`: its label and length.
-fn masked_link(text: &str) -> Option<(&str, usize)> {
+/// `[label](https://...)` or `[label](<https://...>)`: its label, target URL
+/// and length, preserving balanced parentheses in the target.
+fn masked_link(text: &str) -> Option<(&str, &str, usize)> {
    let close = text.find("](")?;
    let label = &text[1..close];
    if label.is_empty() || label.contains(['\n', '[']) {
       return None;
    }
-   let url = &text[close + 2..];
-   let end = url.find(')')?;
-   let target = url[..end].trim_matches(|c| c == '<' || c == '>');
-   if !(target.starts_with("https://") || target.starts_with("http://"))
+   let rest = &text[close + 2..];
+   let (target, consumed) = if let Some(inner) = rest.strip_prefix('<') {
+      let gt = inner.find('>')?;
+      let after = &inner[gt + 1..];
+      if !after.starts_with(')') {
+         return None;
+      }
+      (&inner[..gt], 1 + gt + 2)
+   } else {
+      let mut depth = 0usize;
+      let mut end = None;
+      for (i, ch) in rest.char_indices() {
+         match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+               end = Some(i);
+               break;
+            },
+            ')' => depth -= 1,
+            _ => {},
+         }
+      }
+      let end = end?;
+      (&rest[..end], end + 1)
+   };
+   if !(target.starts_with("https://")
+      || target.starts_with("http://")
+      || target.starts_with("discord://"))
       || target.contains(char::is_whitespace)
    {
       return None;
    }
-   Some((label, close + 2 + end + 1))
+   Some((label, target, close + 2 + consumed))
 }
 
 /// The length of a bare `http(s)://` link at `at`, which must start a word,
-/// without the punctuation that usually ends a sentence after it.
+/// without the punctuation that usually ends a sentence after it, while
+/// preserving balanced parentheses inside the URL.
 fn bare_link(text: &str, at: usize, to: usize) -> Option<usize> {
    let rest = &text[at..to];
    let scheme = if rest.starts_with("https://") {
@@ -562,7 +607,22 @@ fn bare_link(text: &str, at: usize, to: usize) -> Option<usize> {
       return None;
    }
    let end = rest.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(rest.len());
-   let len = rest[..end].trim_end_matches(['.', ',', ':', ';', '!', '?', ')', '"', '\'']).len();
+   let mut slice = &rest[..end];
+   let opens = slice.bytes().filter(|&b| b == b'(').count();
+   let mut closes = slice.bytes().filter(|&b| b == b')').count();
+   loop {
+      let trimmed = slice.trim_end_matches(['.', ',', ':', ';', '!', '?', '"', '\'']);
+      if let Some(without_paren) = trimmed.strip_suffix(')')
+         && closes > opens
+      {
+         closes -= 1;
+         slice = without_paren;
+         continue;
+      }
+      slice = trimmed;
+      break;
+   }
+   let len = slice.len();
    (len > scheme).then_some(len)
 }
 
@@ -735,11 +795,13 @@ fn split_emojis(spans: Vec<Span>) -> Vec<Span> {
                out.push(Span {
                   item:  Item::Text(text[plain..at].to_owned()),
                   style: span.style,
+                  link:  span.link.clone(),
                });
             }
             out.push(Span {
                item:  Item::Emoji(Emoji::Unicode(text[at..at + len].to_owned())),
                style: span.style,
+               link:  span.link.clone(),
             });
             at += len;
             plain = at;
@@ -751,6 +813,7 @@ fn split_emojis(spans: Vec<Span>) -> Vec<Span> {
          out.push(Span {
             item:  Item::Text(text[plain..].to_owned()),
             style: span.style,
+            link:  span.link,
          });
       }
    }
@@ -793,13 +856,14 @@ pub struct Role {
 /// The names mentions show, from one server's view.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names {
-   pub users:    HashMap<u64, String>,
-   pub channels: HashMap<u64, String>,
-   pub roles:    HashMap<u64, Role>,
+   pub users:       HashMap<u64, String>,
+   pub channels:    HashMap<u64, String>,
+   pub dm_channels: HashSet<u64>,
+   pub roles:       HashMap<u64, Role>,
 }
 
 impl Names {
-   /// What `mention` shows, like `@Ada` or `#general`.
+   /// What `mention` shows, like `@Ada`, `#general`, or a server name.
    #[must_use]
    pub fn label(&self, mention: Mention) -> String {
       match mention {
@@ -810,10 +874,12 @@ impl Names {
             )
          },
          Mention::Channel(id) => {
-            format!(
-               "#{}",
-               self.channels.get(&id).map_or("unknown", String::as_str)
-            )
+            let name = self.channels.get(&id).map_or("unknown", String::as_str);
+            if self.dm_channels.contains(&id) {
+               name.to_owned()
+            } else {
+               format!("#{name}")
+            }
          },
          Mention::Role(id) => {
             let name = self.roles.get(&id).map_or("deleted-role", |role| role.name.as_str());
@@ -843,8 +909,6 @@ impl Names {
    /// usernames, and role colors.
    #[must_use]
    pub fn read(database: &Path, mentions: &[Mention], guild: Option<u64>) -> Self {
-      /// Channels looked up one by one, at most, per message.
-      const CHANNELS: usize = 8;
       let mut names = Self::default();
       let users = mentions
          .iter()
@@ -927,17 +991,68 @@ impl Names {
             });
          }
       }
-      let sql = "SELECT json_extract(CAST(v AS TEXT), '$.name') FROM channels WHERE k LIKE ? LIMIT 1";
-      for mention in mentions.iter().take(CHANNELS) {
-         if let Mention::Channel(id) = *mention
-            && let Some(name) = rows(database, sql, &[format!("%:{id:020}")])
+      read_channels(database, mentions, &mut names);
+      names
+   }
+}
+
+fn read_channels(database: &Path, mentions: &[Mention], names: &mut Names) {
+   const CHANNELS: usize = 24;
+   let sql = "SELECT CAST(v AS TEXT) FROM channels WHERE k LIKE ? LIMIT 1";
+   for mention in mentions.iter().take(CHANNELS) {
+      let Mention::Channel(id) = *mention else {
+         continue;
+      };
+      let Some(raw) = rows(database, sql, &[format!("%:{id:020}")])
+         .first()
+         .and_then(|row| text(row.first()))
+      else {
+         continue;
+      };
+      let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+         continue;
+      };
+      let ch_type = val.get("type").and_then(serde_json::Value::as_u64).unwrap_or(0);
+      let name = val
+         .get("name")
+         .and_then(serde_json::Value::as_str)
+         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("___hidden___"));
+      if let Some(name) = name {
+         names.channels.insert(id, name.to_owned());
+         if matches!(ch_type, 1 | 3) {
+            names.dm_channels.insert(id);
+         }
+      } else if matches!(ch_type, 1 | 3)
+         && let Some(rids) = val.get("recipient_ids").and_then(serde_json::Value::as_array)
+      {
+         let recips = rids
+            .iter()
+            .filter_map(|v| {
+               v.as_u64()
+                  .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+            })
+            .take(3)
+            .filter_map(|uid| {
+               rows(
+                  database,
+                  "SELECT json_extract(CAST(v AS TEXT), '$.global_name'), \
+                   json_extract(CAST(v AS TEXT), '$.username') FROM users WHERE k = ? LIMIT 1",
+                  &[format!("{uid:020}")],
+               )
                .first()
-               .and_then(|row| text(row.first()))
-         {
-            names.channels.insert(id, name);
+               .and_then(|r| text(r.first()).or_else(|| text(r.get(1))))
+            })
+            .collect::<Vec<String>>();
+         if !recips.is_empty() {
+            let dm_label = if ch_type == 1 && recips.len() == 1 {
+               format!("@{}", recips[0])
+            } else {
+               recips.join(", ")
+            };
+            names.channels.insert(id, dm_label);
+            names.dm_channels.insert(id);
          }
       }
-      names
    }
 }
 
@@ -1347,9 +1462,10 @@ mod tests {
 
    fn names() -> Names {
       Names {
-         users:    HashMap::from([(1, "Ada".to_owned())]),
-         channels: HashMap::from([(2, "general".to_owned())]),
-         roles:    HashMap::from([
+         users:       HashMap::from([(1, "Ada".to_owned())]),
+         channels:    HashMap::from([(2, "general".to_owned()), (5, "@Bob".to_owned())]),
+         dm_channels: HashSet::from([5]),
+         roles:       HashMap::from([
             (3, Role {
                name:  "Mods".to_owned(),
                color: Some(0x00E6_7E22),
@@ -1360,6 +1476,11 @@ mod tests {
             }),
          ]),
       }
+   }
+
+   #[test]
+   fn dm_and_channel_mentions_render_cleanly() {
+      assert_eq!(show("in <#5> with <#2>"), "in @Bob with #general");
    }
 
    const NOW: i64 = 1_765_000_000;
@@ -1379,6 +1500,15 @@ mod tests {
       Span {
          item: Item::Text(text.to_owned()),
          style,
+         link: None,
+      }
+   }
+
+   fn linked(label: &str, url: &str) -> Span {
+      Span {
+         item:  Item::Text(label.to_owned()),
+         style: Style::LINK,
+         link:  Some(std::sync::Arc::from(url)),
       }
    }
 
@@ -1386,6 +1516,7 @@ mod tests {
       Span {
          item,
          style: Style::default(),
+         link: None,
       }
    }
 
@@ -1534,9 +1665,9 @@ mod tests {
    fn other_tokens() {
       assert_eq!(show("</ban user:789>"), "/ban user");
       assert_eq!(show("<id:customize> <id:nope>"), "Channels & Roles <id:nope>");
-      assert_eq!(spans("<https://example.com/a>"), vec![text(
+      assert_eq!(spans("<https://example.com/a>"), vec![linked(
          "https://example.com/a",
-         Style::LINK
+         "https://example.com/a"
       )]);
       assert_eq!(show("a < b > c"), "a < b > c");
    }
@@ -1567,6 +1698,7 @@ mod tests {
          Span {
             item:  Item::Mention(Mention::User(1)),
             style: Style::BOLD,
+            link:  None,
          },
          text(" ", Style::BOLD),
          text("it", Style::BOLD.with(Style::ITALIC)),
@@ -1587,12 +1719,12 @@ mod tests {
    #[test]
    fn links() {
       assert_eq!(spans("[site](https://example.com) [x](y)"), vec![
-         text("site", Style::LINK),
+         linked("site", "https://example.com"),
          text(" [x](y)", Style::default()),
       ]);
       assert_eq!(spans("see https://example.com/a?b=1, ok"), vec![
          text("see ", Style::default()),
-         text("https://example.com/a?b=1", Style::LINK),
+         linked("https://example.com/a?b=1", "https://example.com/a?b=1"),
          text(", ok", Style::default()),
       ]);
       assert_eq!(spans("xhttps://a.b"), vec![text("xhttps://a.b", Style::default())]);

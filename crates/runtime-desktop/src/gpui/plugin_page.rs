@@ -151,7 +151,7 @@ fn page(name: &str, tree: u64) -> Option<PageModalSpec> {
       });
    }
    sections.push(ModalSection::Text {
-      title: Some("About".to_owned()),
+      title: None,
       text:  about(&plugin),
    });
    sections.push(ModalSection::Footer(page_actions(&plugin)));
@@ -187,35 +187,38 @@ fn page(name: &str, tree: u64) -> Option<PageModalSpec> {
 
 /// What the plugin is, reaches, supports on desktop, and last failed with.
 fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
-   let mut about = Vec::new();
+   let mut meta = Vec::new();
    match (&plugin.header.version, &plugin.header.author) {
-      (Some(version), Some(author)) => about.push(format!("v{version} by {author}")),
-      (Some(version), None) => about.push(format!("v{version}")),
-      (None, Some(author)) => about.push(format!("By {author}")),
+      (Some(version), Some(author)) => meta.push(format!("v{version} · {author}")),
+      (Some(version), None) => meta.push(format!("v{version}")),
+      (None, Some(author)) => meta.push(author.clone()),
       (None, None) => {},
    }
-   if plugin.permissions.is_empty() {
-      about.push("No permissions".to_owned());
-   } else {
+   if !plugin.permissions.is_empty() {
       let labels = plugin
          .permissions
          .iter()
-         .map(|permission| permission.label());
-      about.push(format!("Reaches {}", labels.collect::<Vec<_>>().join(", ")));
+         .map(|p| p.label())
+         .collect::<Vec<_>>();
+      meta.push(format!("Permissions: {}", labels.join(", ")));
+   }
+   let mut lines = Vec::new();
+   if !meta.is_empty() {
+      lines.push(meta.join(" · "));
    }
    match DesktopCompat::of(&plugin.name, &plugin.header.platform) {
       DesktopCompat::Full => {},
-      DesktopCompat::Partial => about.push("Partial desktop support".to_owned()),
-      DesktopCompat::Unsupported => about.push("Unsupported on this platform".to_owned()),
+      DesktopCompat::Partial => lines.push("Partial desktop support".to_owned()),
+      DesktopCompat::Unsupported => lines.push("Unsupported on this platform".to_owned()),
    }
    let broken = crate::holds::missing(&plugin.name);
    if plugin.state.is_on() && !broken.is_empty() {
-      about.push(format!("Not working on this Discord build: {}", broken.join(", ")));
+      lines.push(format!("Not working on this Discord build: {}", broken.join(", ")));
    }
    if let Some(err) = plugin.state.error() {
-      about.push(format!("Error: {err}"));
+      lines.push(format!("Error: {err}"));
    }
-   about.join("\n")
+   lines.join("\n")
 }
 
 fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {

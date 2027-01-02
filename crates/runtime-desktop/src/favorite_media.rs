@@ -884,7 +884,7 @@ unsafe fn star_layer(
       s.float(s.at.opacity, 0.0);
    });
    let shown = |s: &gpui::Style| s.float(s.at.opacity, 1.0);
-   if !gpui::hover_style(&mut layer, "sunbird-video-star", shown)
+   if !gpui::hover_style(&mut layer, &format!("sunbird-video-star-{id}"), shown)
       || !gpui::push_any(&mut layer, &mut star)
    {
       // ponytail: leaks this Div and star, then stops trying.

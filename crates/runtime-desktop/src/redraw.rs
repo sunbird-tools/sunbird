@@ -44,6 +44,7 @@ pub enum Target {
    /// The view around the Settings sidebar and the page, which draws the page's
    /// title.
    SettingsPane,
+   Workspace,
    Overlays,
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
    Lens,

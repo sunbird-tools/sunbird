@@ -137,6 +137,10 @@ pub fn picker_after_input(key: &'static [u8; 1], shift: bool) {
    PICKER.set(Some((key, shift)));
 }
 
+#[expect(
+   clippy::too_many_lines,
+   reason = "dispatches GPUI key-down hooks and panel/composer Enter handling"
+)]
 unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool, bool) {
    let original = *ORIGINAL.wait();
    let layout = KEY_DOWN.wait();
@@ -197,6 +201,26 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
          // SAFETY: this call takes ownership of the same input the original would drop.
          unsafe { (DROP_EVENT.wait())(event) };
          return (false, true);
+      }
+      if enter && !ctrl && alt == 0 && !extra_modifier {
+         // SAFETY: live `window` and `app` from GPUI key dispatch.
+         match unsafe { crate::modal::handle_panel_input_enter(window, app, shift == 1, held != 0) }
+         {
+            crate::modal::PanelEnter::Consumed => {
+               // SAFETY: this call takes ownership of the same input the original would drop.
+               unsafe { (DROP_EVENT.wait())(event) };
+               return (false, true);
+            },
+            crate::modal::PanelEnter::InsertNewline => {
+               // Clear `shift` so Mana's multiline `TextArea` inserts a newline
+               // on Shift+Enter just like Discord's native chat composer.
+               // SAFETY: modifier byte of the key-down this call owns.
+               unsafe { event.add(layout.shift).write(0) };
+               // SAFETY: forwards the host's live window, owned event, and app.
+               return unsafe { original(window, event, app) };
+            },
+            crate::modal::PanelEnter::PassThrough => {},
+         }
       }
       // SAFETY: the dispatcher's live window.
       if enter

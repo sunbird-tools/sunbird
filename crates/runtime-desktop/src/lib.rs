@@ -1481,6 +1481,10 @@ impl Platform for Desktop {
    }
 
    fn update_page(&self, id: u64, page: &PageSpec) {
+      modal::follow_tree_fields(id, &page.root);
+      if let Some(header) = &page.header {
+         modal::follow_tree_fields(modal::page_outside_modal(id), header);
+      }
       if floating_panels::holds(id) && floating_panels::update(id, page_modal(id, page, false)) {
          // A panel's header is its own tree, replaced beside the body.
          floating_panels::set_header(id, page_header(id, page));
@@ -2945,29 +2949,6 @@ fn install_update(
    })
 }
 
-fn open_url(url: &str) -> Result<(), phoenix_ui_desktop::Error> {
-   if phoenix_runtime::permissions::app_url(url) {
-      return phoenix_ui_desktop::open_app(url);
-   }
-   // The system handler may belong to a different client. Phoenix forwards
-   // page links on its command line to its running window.
-   if url == "discord://-/channels/@me" || cfg!(windows) && is_page_link(url) {
-      let child = std::env::current_exe()
-         .and_then(|exe| std::process::Command::new(exe).arg(url).spawn())
-         .map_err(|err| phoenix_ui_desktop::Error::Platform { message: err.to_string() })?;
-      // On Unix the child must be reaped. Some builds wait until Discord exits.
-      #[cfg(unix)]
-      std::thread::spawn(move || {
-         let mut child = child;
-         let _ = child.wait();
-      });
-      #[cfg(not(unix))]
-      drop(child);
-      return Ok(());
-   }
-   phoenix_ui_desktop::open_url(url)
-}
-
 /// Whether `url` names a page in Discord, like a message or a profile, and
 /// holds nothing else a command line could take another way.
 fn is_page_link(url: &str) -> bool {
@@ -2979,10 +2960,134 @@ fn is_page_link(url: &str) -> bool {
    })
 }
 
-/// Opens user `id`'s profile, off the UI thread since opening a URL can pump
-/// window messages.
+/// Returns the `discord://` handoff URL when `url` targets an internal Discord
+/// profile, channel, DM, server, or message jump link.
+fn discord_handoff_url(url: &str) -> Option<String> {
+   let trimmed = url.trim();
+   let candidate = if trimmed.starts_with("discord://") {
+      trimmed.to_owned()
+   } else {
+      let mut mapped = None;
+      for host in [
+         "https://discord.com/",
+         "https://ptb.discord.com/",
+         "https://canary.discord.com/",
+         "https://discordapp.com/",
+      ] {
+         if let Some(rest) = trimmed.strip_prefix(host)
+            && (rest.starts_with("channels/") || rest.starts_with("users/"))
+         {
+            mapped = Some(format!("discord://-/{rest}"));
+            break;
+         }
+      }
+      mapped?
+   };
+   is_page_link(&candidate).then_some(candidate)
+}
+
+fn open_url(url: &str) -> Result<(), phoenix_ui_desktop::Error> {
+   // Route discord:// (and discord.com/channels|users) directly to the running
+   // Phoenix instance via its single-instance handoff so clicks open native
+   // profiles, channels, DMs, and servers inside Phoenix instead of launching
+   // an external browser.
+   if let Some(internal) = discord_handoff_url(url) {
+      let child = std::env::current_exe()
+         .and_then(|exe| {
+            let mut cmd = std::process::Command::new(exe);
+            // Avoid re-initializing Sunbird inside the short-lived handoff helper.
+            #[cfg(target_os = "linux")]
+            cmd.env_remove("LD_PRELOAD");
+            cmd.arg(&internal)
+               .stdin(std::process::Stdio::null())
+               .stdout(std::process::Stdio::null())
+               .stderr(std::process::Stdio::null())
+               .spawn()
+         })
+         .map_err(|err| phoenix_ui_desktop::Error::Platform { message: err.to_string() })?;
+      // On Unix the child must be reaped. Some builds wait until Discord exits.
+      #[cfg(unix)]
+      let _ = std::thread::Builder::new()
+         .name("discord-handoff-reaper".to_owned())
+         .spawn(move || {
+            let mut child = child;
+            let _ = child.wait();
+         });
+      #[cfg(not(unix))]
+      drop(child);
+      return Ok(());
+   }
+   if phoenix_runtime::permissions::app_url(url) {
+      return phoenix_ui_desktop::open_app(url);
+   }
+   phoenix_ui_desktop::open_url(url)
+}
+
+/// Opens user `id`'s profile natively inside Phoenix, off the UI thread.
 pub fn open_profile(id: u64) {
-   std::thread::spawn(move || open_url(&format!("discord://-/users/{id}")));
+   std::thread::spawn(move || {
+      if let Err(err) = open_url(&format!("discord://-/users/{id}")) {
+         log::warn!("open profile: {err}");
+      }
+   });
+}
+
+/// Jumps to Discord channel or DM `channel_id` natively inside Phoenix.
+pub fn open_channel(channel_id: u64) {
+   let url = markup::channel_guild_for_link(channel_id).map_or_else(
+      || format!("discord://-/channels/@me/{channel_id}"),
+      |guild_id| format!("discord://-/channels/{guild_id}/{channel_id}"),
+   );
+   std::thread::spawn(move || {
+      if let Err(err) = open_url(&url) {
+         log::warn!("open channel: {err}");
+      }
+   });
+}
+
+/// Jumps to Discord server `guild_id` natively inside Phoenix.
+pub fn open_guild(guild_id: u64) {
+   std::thread::spawn(move || {
+      if let Err(err) = open_url(&format!("discord://-/channels/{guild_id}")) {
+         log::warn!("open guild: {err}");
+      }
+   });
+}
+
+/// Opens an external `http://` or `https://` URL (or internal Discord jump URL)
+/// off the UI thread.
+pub fn open_external_url(url: String) {
+   if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("discord://") {
+      std::thread::spawn(move || {
+         if let Err(err) = open_url(&url) {
+            log::warn!("open external link: {err}");
+         }
+      });
+   }
+}
+
+#[cfg(test)]
+mod link_tests {
+   use super::discord_handoff_url;
+
+   #[test]
+   fn routes_discord_links_internally_and_keeps_web_external() {
+      assert_eq!(
+         discord_handoff_url("discord://-/users/100000000000000001").as_deref(),
+         Some("discord://-/users/100000000000000001")
+      );
+      assert_eq!(
+         discord_handoff_url("discord://-/channels/100000000000000002/100000000000000003")
+            .as_deref(),
+         Some("discord://-/channels/100000000000000002/100000000000000003")
+      );
+      assert_eq!(
+         discord_handoff_url("https://discord.com/channels/100000000000000002/100000000000000003/999")
+            .as_deref(),
+         Some("discord://-/channels/100000000000000002/100000000000000003/999")
+      );
+      assert_eq!(discord_handoff_url("https://example.com/test"), None);
+   }
 }
 
 #[cfg(all(test, windows))]

@@ -20,7 +20,9 @@ use std::{
    sync::{
       Once,
       PoisonError,
-      atomic::Ordering,
+      atomic::{
+         Ordering,
+      },
    },
 };
 
@@ -56,6 +58,7 @@ use crate::{
       Found,
       Hook,
       InEffect,
+      LAYOUT_BASE,
       guard,
       image,
       inspecting,
@@ -98,8 +101,24 @@ thread_local! {
 
 /// The ID of the workspace's body, under its title bar.
 const BODY: &[u8] = b"app-body";
+/// The ID of the workspace's title bar above `app-body`.
+const TITLEBAR_ID: &[u8] = b"app-title";
 /// `Option<ElementId>`'s `None`.
 const NO_ID: u8 = 0xFF;
+
+
+fn read_definite_px(style: &Style, field: usize) -> Option<f32> {
+   let [unit, bits] = style.read::<[u32; 2]>(field)?;
+   let val = f32::from_bits(bits);
+   if !val.is_finite() || val < 0.0 {
+      return None;
+   }
+   match unit {
+      0 => Some(val),
+      1 => Some(val * REM.try_with(Cell::get).unwrap_or(16.0)),
+      _ => None,
+   }
+}
 
 /// What `px` pixels at 100% zoom come to at the rem size the layout engine
 /// was last handed, for what is painted, which takes no rems.
@@ -310,7 +329,12 @@ unsafe fn enter(call: &Call) -> Leave {
    let lensing = super::lensing();
    let room = crate::rail_row::placement();
    let marking = crate::edits::clicking();
-   if adding() || !(inspecting || styling || marking || lensing || room.is_some()) {
+   let dock_reserve = if super::can_reserve_dock() {
+      crate::floating_panels::dock_reserve_width()
+   } else {
+      None
+   };
+   if adding() || !(inspecting || styling || marking || lensing || room.is_some() || dock_reserve.is_some()) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
@@ -339,6 +363,12 @@ unsafe fn enter(call: &Call) -> Leave {
    {
       // SAFETY: the live Div after the rules wrote it, before child layout.
       unsafe { lay_out_row(window, div, edge, px) };
+   }
+   if let Some(reserve) = dock_reserve
+      && !div.is_null()
+   {
+      // SAFETY: the live Div before Taffy reads its margins and min-width.
+      unsafe { lay_out_dock_space(window, div, reserve) };
    }
    if lit {
       // SAFETY: the live `Div` being laid out, after the rules wrote it.
@@ -412,6 +442,50 @@ unsafe fn lay_out_row(window: usize, div: *mut u8, edge: usize, px: f32) {
    style.length(field, gpui::gpui_px(own.max(0.0) + px));
 }
 
+/// Reserves right-edge workspace space on `app-body` so docked sidebars
+/// displace Discord's screen shares, voice chat, channels, and member list
+/// instead of rendering on top of them. Also tracks `app-title`'s live height.
+///
+/// # Safety
+/// `window` is laying out the live `div`, before Taffy reads its style.
+unsafe fn lay_out_dock_space(window: usize, div: *mut u8, reserve: f32) {
+   // SAFETY: the caller's live window and Div.
+   let Some((interactivity, name, _)) = (unsafe { own_name(window, div) }) else {
+      return;
+   };
+   if name == TITLEBAR_ID {
+      // SAFETY: own_name returned this Div's live Interactivity.
+      if let Some(style) = unsafe { base_style(interactivity) }
+         && let Some(height) = read_definite_px(&style, style.at.size[1])
+            .or_else(|| read_definite_px(&style, style.at.min_size[1]))
+         && (16.0..=80.0).contains(&height)
+      {
+         crate::floating_panels::record_titlebar_height(height);
+      }
+      return;
+   }
+   if name != BODY {
+      return;
+   }
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   if window != 0 {
+      // SAFETY: `window` is the live Window currently laying out `Workspace`'s `app-body`.
+      unsafe {
+         crate::redraw::capture(
+            crate::redraw::Target::Workspace,
+            ptr::with_exposed_provenance_mut(window),
+         );
+      }
+   }
+   // SAFETY: own_name returned this Div's live Interactivity.
+   let Some(style) = (unsafe { base_style(interactivity) }) else {
+      crate::elements::mark_dock_failed();
+      return;
+   };
+   style.length(style.at.margin[1], gpui::gpui_px(reserve));
+   style.length(style.at.min_size[0], gpui::gpui_px(0.0));
+}
+
 /// Gives the `Div` a frame and writes its rules, as [`enter`] says.
 ///
 /// # Safety
@@ -459,19 +533,19 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
 /// # Safety
 /// `window` is the live window laying out `div`, which is null or live.
 unsafe fn own_name<'a>(window: usize, div: *mut u8) -> Option<(*mut u8, &'a [u8], Stack<'a>)> {
-   let found = FOUND.get().filter(|_| !div.is_null())?;
+   let base = LAYOUT_BASE.get().filter(|_| !div.is_null())?;
    // SAFETY: as `style` reads them, from the `Div` being laid out.
    let interactivity = unsafe {
-      div.add(found.gpui.div.interactivity)
+      div.add(base.gpui.div.interactivity)
          .cast::<*mut u8>()
          .read_unaligned()
    };
    // SAFETY: the live Interactivity the Div boxes.
-   if interactivity.is_null() || unsafe { *interactivity.add(found.layout.element_id) } == NO_ID {
+   if interactivity.is_null() || unsafe { *interactivity.add(base.layout.element_id) } == NO_ID {
       return None;
    }
    // SAFETY: the caller's live window, whose ID stack ends in the Div's.
-   let stack = unsafe { found.stack(window) }?;
+   let stack = unsafe { base.stack(window) }?;
    Some((
       interactivity,
       stack.name(stack.len().checked_sub(1)?)?,
@@ -484,14 +558,14 @@ unsafe fn own_name<'a>(window: usize, div: *mut u8) -> Option<(*mut u8, &'a [u8]
 /// # Safety
 /// `interactivity` is a live `Div`'s.
 pub(super) unsafe fn base_style(interactivity: *mut u8) -> Option<Style> {
-   let found = FOUND.get()?;
+   let base = LAYOUT_BASE.get()?;
    // SAFETY: the `Div`'s base style, as `style` reads it.
    unsafe {
-      let base = interactivity
-         .add(found.styles.style)
+      let ptr = interactivity
+         .add(base.styles.style)
          .cast::<*mut u8>()
          .read_unaligned();
-      Boxed::open(base, found).map(|boxed| boxed.style)
+      is_style_box_bytes(ptr, base.gpui.style.bytes).then(|| Style::at(ptr, &base.gpui.style))
    }
 }
 
@@ -1092,8 +1166,11 @@ pub(super) fn absolute_word(len: Len) -> Option<u64> {
 /// stray pointer. Under a preloaded allocator no box does on Linux, so rules
 /// that write a style do nothing there.
 fn is_style_box(ptr: *const u8, found: &Found) -> bool {
-   let boxed =
-      !ptr.is_null() && ptr.addr().is_multiple_of(16) && is_block_of(ptr, found.gpui.style.bytes);
+   is_style_box_bytes(ptr, found.gpui.style.bytes)
+}
+
+fn is_style_box_bytes(ptr: *const u8, bytes: usize) -> bool {
+   let boxed = !ptr.is_null() && ptr.addr().is_multiple_of(16) && is_block_of(ptr, bytes);
    if !boxed && !ptr.is_null() {
       static TOLD: Once = Once::new();
       TOLD.call_once(|| {
