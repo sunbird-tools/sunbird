@@ -31,7 +31,10 @@ use super::{
    send_tag,
    send_usize,
 };
-use crate::Pointer;
+use crate::{
+   Key,
+   Pointer,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -121,25 +124,6 @@ const KEY_UP: u64 = 11;
 /// Keys by their ANSI key code, the index. `\0` marks codes without a
 /// printable key.
 const KEY_CODES: &[u8; 51] = b"asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";
-
-/// A key `press` sends, with the modifier flags held.
-#[derive(Clone, Copy, Debug)]
-pub enum Key {
-   Char(char),
-   Return,
-   Tab,
-   Escape,
-   Backspace,
-   Delete,
-   Left,
-   Right,
-   Down,
-   Up,
-   Home,
-   End,
-   PageUp,
-   PageDown,
-}
 
 impl Key {
    /// Its key code and the characters `NSEvent` reports for it.

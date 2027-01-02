@@ -35,10 +35,31 @@ use std::{
 #[cfg(target_os = "macos")] pub use macos::input;
 #[cfg(target_os = "macos")] pub use macos::redraw_windows;
 #[cfg(windows)] use windows::Host as Os;
+#[cfg(all(windows, debug_assertions))] pub use windows::input;
 
 /// Self-contained HTML/JS/CSS companion dashboard for Desktop settings,
 /// plugin management, catalog installs, OTA updates, and JS console.
 pub const DASHBOARD_HTML: &str = include_str!("dashboard.html");
+
+/// A key `input::press` sends, with the modifier flags held.
+#[cfg(any(target_os = "macos", all(windows, debug_assertions)))]
+#[derive(Clone, Copy, Debug)]
+pub enum Key {
+   Char(char),
+   Return,
+   Tab,
+   Escape,
+   Backspace,
+   Delete,
+   Left,
+   Right,
+   Down,
+   Up,
+   Home,
+   End,
+   PageUp,
+   PageDown,
+}
 
 #[derive(Debug, flub::Error)]
 pub enum Error {

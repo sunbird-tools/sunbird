@@ -2230,16 +2230,16 @@ impl Platform for Desktop {
          },
          (m, p) if p.starts_with("/themes/elements") => elements_route(m, p, &request.body),
          (method @ ("GET" | "POST"), "/gpui/actions") => Some(gpui_actions(method, &request.body)),
-         #[cfg(all(target_os = "macos", debug_assertions))]
+         #[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
          ("GET", "/ui/screen") => Some(screen()),
-         #[cfg(all(target_os = "macos", debug_assertions))]
+         #[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
          ("POST", "/ui/input") => Some(input(&request.body)),
          _ => None,
       }
    }
 
    fn routes(&self) -> &'static str {
-      if cfg!(all(target_os = "macos", debug_assertions)) {
+      if cfg!(all(any(windows, target_os = "macos"), debug_assertions)) {
          ", GET /ui, POST /ui/devtools, POST /ui/{choose,sheet}, GET /health, GET /themes/tokens, \
           GET /themes/elements, POST /themes/elements, POST /themes/elements/light, \
           POST /themes/reload, GET /themes/quick-css, \
@@ -2530,16 +2530,22 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
    }
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
 fn screen() -> remote::Reply {
+   // A covered window on Windows keeps its last frame until asked for another.
+   if cfg!(windows) {
+      modal::force_redraw();
+      std::thread::sleep(Duration::from_millis(50));
+   }
    phoenix_ui_desktop::input::screenshot().map_or_else(
       || remote::err("503 Service Unavailable", "no window to capture"),
       |png| ("200 OK", "image/png", png),
    )
 }
 
-/// One input for `POST /ui/input`, in points from the window's top left.
-#[cfg(all(target_os = "macos", debug_assertions))]
+/// One input for `POST /ui/input`, measured from the window's top left: in
+/// points on macOS and client pixels on Windows.
+#[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Input {
@@ -2568,7 +2574,7 @@ enum Input {
    },
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Modifier {
@@ -2579,7 +2585,7 @@ enum Modifier {
 }
 
 /// A named key, or one character like `"k"`.
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum KeyName {
@@ -2587,7 +2593,7 @@ enum KeyName {
    Char(char),
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum NamedKey {
@@ -2606,11 +2612,11 @@ enum NamedKey {
    PageDown,
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(all(any(windows, target_os = "macos"), debug_assertions))]
 fn input(body: &[u8]) -> remote::Reply {
-   use phoenix_ui_desktop::input::{
+   use phoenix_ui_desktop::{
       Key,
-      modifier,
+      input::modifier,
    };
    let Ok(input) = serde_json::from_slice::<Input>(body) else {
       return remote::err(
@@ -2656,6 +2662,10 @@ fn input(body: &[u8]) -> remote::Reply {
       },
    };
    if done {
+      // Text only reaches a field that has been drawn focused.
+      if cfg!(windows) {
+         modal::force_redraw();
+      }
       remote::ok_json(&Done::Started)
    } else {
       remote::err("503 Service Unavailable", "no window to send input to")

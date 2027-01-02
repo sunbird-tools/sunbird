@@ -1,3 +1,5 @@
+#[cfg(debug_assertions)] pub mod input;
+
 use std::{
    ffi::c_void,
    path::{
