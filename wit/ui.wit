@@ -566,8 +566,9 @@ interface ui {
    /// clients have it.
    add-status-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row under Discord's own in the menu of the message box's `+` button. Its callbacks are
-   /// `menu-handler`'s, with `channel` and the id of the channel the box is in. Only the x86-64
-   /// Windows and Linux clients have it.
+   /// `menu-handler`'s, with `channel` and the id of the channel the box is in. Phones draw it as a
+   /// button above Discord's own in the sheet that `+` opens. On Desktop only the x86-64 Windows and
+   /// Linux clients have it.
    add-attach-action: func(tag: u32, action: menu-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.

@@ -16,6 +16,7 @@ use crate::{
    set_prop,
 };
 
+const EXPANDED: Prop = Prop::named("accessibilityExpanded");
 const FIRST: Prop = Prop::named("first");
 const FORCE_VALUE: Prop = Prop::named("forceValue");
 
@@ -48,6 +49,8 @@ pub struct Mirror {
    /// shell, or tests).
    props:        HashMap<i32, Props>,
    sheets:       HashSet<i32>,
+   /// The nodes whose menu or sheet is open, by `accessibilityExpanded`.
+   expanded:     HashSet<i32>,
    navigators:   Vec<i32>,
    stack_header: Option<Props>,
    /// The list index of each virtualized list's first mounted row.
@@ -107,6 +110,7 @@ impl Mirror {
    fn create(&mut self, id: i32, kind: &ViewKind, props: &Props, capture: bool) {
       self.kinds.insert(id, kind.clone());
       self.track_content(id, props);
+      self.track_expanded(id, props);
       if capture {
          self.props.insert(id, props.clone());
       }
@@ -156,6 +160,18 @@ impl Mirror {
       }
    }
 
+   fn track_expanded(&mut self, id: i32, props: &Props) {
+      match get_prop(props, EXPANDED) {
+         Some(Value::Bool(true)) => {
+            self.expanded.insert(id);
+         },
+         Some(_) => {
+            self.expanded.remove(&id);
+         },
+         None => {},
+      }
+   }
+
    fn update(&mut self, id: i32, props: &Props, capture: bool) {
       if capture {
          let stored = self.props.entry(id).or_default();
@@ -167,6 +183,7 @@ impl Mirror {
          self.firsts.insert(id, *first);
       }
       self.track_content(id, props);
+      self.track_expanded(id, props);
       match get_prop(props, Prop::ACCESSIBILITY_ID) {
          Some(Value::Str(aid)) => self.name(id, aid),
          Some(Value::Null) => {
@@ -204,6 +221,7 @@ impl Mirror {
       self.texts.remove(&id);
       self.props.remove(&id);
       self.sheets.remove(&id);
+      self.expanded.remove(&id);
       self.navigators.retain(|nav| *nav != id);
       self.firsts.remove(&id);
       self.list_on.remove(&id);
@@ -297,6 +315,12 @@ impl Mirror {
    #[must_use]
    pub fn props(&self, id: i32) -> Option<&Props> {
       self.props.get(&id)
+   }
+
+   /// Whether `id` is a button whose menu or sheet is open.
+   #[must_use]
+   pub fn is_expanded(&self, id: i32) -> bool {
+      self.expanded.contains(&id)
    }
 
    /// Every live node whose accessibility id equals `aid`.
@@ -576,6 +600,45 @@ mod tests {
       mirror.apply(&[Op::Delete { ids: vec![2] }], true);
       assert!(!mirror.exists(2));
       assert_eq!(mirror.composer(), None);
+   }
+
+   #[test]
+   fn follows_an_open_button_without_capture() {
+      let expanded = |open| vec![(Prop::named("accessibilityExpanded"), open)];
+      let button = |open| {
+         Op::Create {
+            id:    1,
+            kind:  ViewKind::View,
+            props: expanded(Value::Bool(open)),
+         }
+      };
+      let update = |open| {
+         Op::Update {
+            id:    1,
+            props: expanded(open),
+         }
+      };
+      let mut mirror = Mirror::default();
+      mirror.apply(&[button(false)], false);
+      assert!(!mirror.is_expanded(1));
+      mirror.apply(&[update(Value::Bool(true))], false);
+      assert!(mirror.is_expanded(1));
+      // An update of something else leaves it open.
+      mirror.apply(
+         &[Op::Update {
+            id:    1,
+            props: Vec::new(),
+         }],
+         false,
+      );
+      assert!(mirror.is_expanded(1));
+      mirror.apply(&[update(Value::Null)], false);
+      assert!(!mirror.is_expanded(1));
+
+      mirror.apply(&[button(true)], false);
+      assert!(mirror.is_expanded(1));
+      mirror.apply(&[Op::Delete { ids: vec![1] }], false);
+      assert!(!mirror.is_expanded(1));
    }
 
    #[test]

@@ -108,7 +108,7 @@ struct Options {
    #[setting(
       key = "shown",
       title = "Where Preview shows",
-      description = "The + menu takes it on Windows and Linux. Elsewhere it stays in the chat bar",
+      description = "The + menu takes it on phones, Windows and Linux. Elsewhere it stays in the chat bar",
       default = Shown::Bar
    )]
    shown: Shown,
@@ -158,8 +158,8 @@ struct PreviewMessage;
    grants: [messages],
    settings: Options,
    description: "Adds a button that shows how the message you are typing will look, as your other plugins would send it",
-   version: "1.1.0",
-   min_sunbird: "2026.12.30.2051",
+   version: "1.2.0",
+   min_sunbird: "2026.12.31.0030",
    author: "DarkPhilosophy",
 )]
 impl Plugin for PreviewMessage {

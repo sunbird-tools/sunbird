@@ -96,7 +96,7 @@ scenario!(shows_where_the_setting_says, |app| {
    assert!(app.attach_actions().is_empty());
 
    app.setting("shown").pick("menu");
-   if !matches!(app.host(), Host::Linux | Host::Windows) {
+   if matches!(app.host(), Host::Macos) {
       assert!(app.attach_actions().is_empty());
       assert!(
          app.has_button(MountSlot::ComposerActions),
