@@ -493,6 +493,35 @@ interface ui {
       update: func(text: option<string>);
    }
 
+   /// Where the pointer is in Discord's main window, and the window's size once it is known, in
+   /// the pixels `sprite.place` takes. On Windows and Linux the pointer may be past the edges.
+   record pointer-place {
+      x: f32,
+      y: f32,
+      window: option<tuple<f32, f32>>,
+   }
+   /// `none` on phones, and on Linux until it moves over Discord.
+   pointer: func() -> option<pointer-place>;
+
+   /// A picture of equal cells in rows, which a sprite shows one of. Sizes are in pixels.
+   record sprite-sheet {
+      /// An `https` picture from a host the plugin may load images from.
+      url: string,
+      width: f32,
+      height: f32,
+      cell-width: f32,
+      cell-height: f32,
+   }
+   /// A small picture over everything in Discord's main window, which clicks go through. Dropping
+   /// it takes it down.
+   resource sprite {
+      /// Shows the cell at `column` and `row` with its top-left corner at `x` and `y`. Each change
+      /// draws the window again, so ten a second is plenty.
+      place: func(x: f32, y: f32, column: u32, row: u32);
+   }
+   /// Nothing shows until the first `place`. Desktop only.
+   add-sprite: func(sheet: sprite-sheet) -> result<sprite, ui-error>;
+
    /// A panel above the account row at the foot of the channel list. Dropping it takes it down.
    resource user-panel {
       /// Draws it anew, or hides it until the next `update` with `none`.

@@ -2936,6 +2936,11 @@ pub fn image_styled(source: &str, style: impl FnOnce(&Style)) -> Option<RawAnyEl
    }
 }
 
+/// Whether images can be drawn.
+pub fn images_ready() -> bool {
+   IMG.get().is_some() && SYMBOLS.get().is_some()
+}
+
 /// Whether icons can be drawn.
 pub fn svg_ready() -> bool {
    SVG.get().is_some() && SYMBOLS.get().is_some()
