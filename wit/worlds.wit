@@ -125,6 +125,7 @@ world plugin {
    export account-handler;
    export stopping-handler;
    export gateway-send-handler;
+   export voice-send-handler;
    export dm-list-handler;
    export ipc-handler;
 }

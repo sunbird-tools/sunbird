@@ -319,6 +319,7 @@ pub struct Exports {
    account:       Option<handlers::account_handler::Guest>,
    stopping:      Option<handlers::stopping_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
+   voice_send:    Option<handlers::voice_send_handler::Guest>,
    dm_list:       Option<handlers::dm_list_handler::Guest>,
    ipc:           Option<handlers::ipc_handler::Guest>,
 }
@@ -362,6 +363,7 @@ impl Exports {
          account:       optional!(account_handler),
          stopping:      optional!(stopping_handler),
          gateway_send:  optional!(gateway_send_handler),
+         voice_send:    optional!(voice_send_handler),
          dm_list:       optional!(dm_list_handler),
          ipc:           optional!(ipc_handler),
       })
