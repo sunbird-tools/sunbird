@@ -29,6 +29,7 @@ tar                 = { default-features = false, version = "0.4" }
 libc = { workspace = true }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Properties",

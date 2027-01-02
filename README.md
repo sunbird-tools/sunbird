@@ -78,6 +78,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`bigger-stream-preview`](plugins/bigger-stream-preview) | Opens the preview of someone's stream full size from the menu on them (Desktop) |
 | [`clear-urls`](plugins/clear-urls) | Removes tracking parameters from links you send and receive |
 | [`clip-upload`](plugins/clip-upload) | Sends an MP4 of up to 25 MiB as a Discord clip with `/clip`, opening a file picker when run (Desktop) |
+| [`clip-uploader`](plugins/clip-uploader) | Prepares video, audio and ZIP clips with local FFmpeg and asks for confirmation in the chat bar (Windows x64) |
 | [`dearrow`](plugins/dearrow) | Replaces YouTube titles and thumbnails in embeds using DeArrow |
 | [`fakenitro`](https://github.com/sunbird-tools/plugins/tree/main/fakenitro) | Sends custom and animated emojis as links, and renders fake emojis, stickers, and GIFs as real ones |
 | [`fix-embeds`](plugins/fix-embeds) | Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds |

@@ -1,4 +1,5 @@
 use std::{
+   cell::Cell,
    ffi::c_void,
    path::{
       Path,
@@ -17,17 +18,20 @@ use std::{
    thread,
 };
 
-use windows_sys::Win32::{
-   Foundation::ERROR_NOT_FOUND,
-   Security::Credentials::{
-      CRED_PERSIST_LOCAL_MACHINE,
-      CRED_TYPE_GENERIC,
-      CREDENTIALW,
-      CredDeleteW,
-      CredFree,
-      CredReadW,
-      CredWriteW,
+use windows_sys::{
+   Win32::{
+      Foundation::ERROR_NOT_FOUND,
+      Security::Credentials::{
+         CRED_PERSIST_LOCAL_MACHINE,
+         CRED_TYPE_GENERIC,
+         CREDENTIALW,
+         CredDeleteW,
+         CredFree,
+         CredReadW,
+         CredWriteW,
+      },
    },
+   core::GUID,
 };
 
 use crate::{
@@ -48,6 +52,7 @@ const SW_SHOWNORMAL: i32 = 1;
 
 const WM_NULL: u32 = 0x0000;
 const WM_DESTROY: u32 = 0x0002;
+const WM_CLOSE: u32 = 0x0010;
 const WM_COMMAND: u32 = 0x0111;
 const WM_USER: u32 = 0x0400;
 const WM_TRAY: u32 = WM_USER + 1;
@@ -207,6 +212,20 @@ unsafe extern "system" {
    fn TranslateMessage(msg: *const Msg) -> i32;
    fn DispatchMessageW(msg: *const Msg) -> isize;
    fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+   fn EnumThreadWindows(
+      thread: u32,
+      callback: unsafe extern "system" fn(*mut c_void, isize) -> i32,
+      param: isize,
+   ) -> i32;
+   fn GetAncestor(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+   fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+   fn SetTimer(
+      hwnd: *mut c_void,
+      id: usize,
+      millis: u32,
+      callback: Option<unsafe extern "system" fn(*mut c_void, u32, usize, u32)>,
+   ) -> usize;
+   fn KillTimer(hwnd: *mut c_void, id: usize) -> i32;
    fn LoadIconW(instance: *mut c_void, name: *const u16) -> *mut c_void;
    fn CreateIconIndirect(info: *mut IconInfo) -> *mut c_void;
    fn CopyIcon(icon: *mut c_void) -> *mut c_void;
@@ -261,6 +280,7 @@ unsafe extern "system" {
    fn GlobalFree(mem: *mut c_void) -> *mut c_void;
    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
    fn GetCurrentProcessId() -> u32;
+   fn GetCurrentThreadId() -> u32;
    fn CreateEventW(
       attributes: *const c_void,
       manual_reset: i32,
@@ -288,6 +308,14 @@ unsafe extern "system" {
 unsafe extern "system" {
    fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
    fn CoUninitialize();
+   fn CoCreateInstance(
+      class: *const GUID,
+      outer: *mut c_void,
+      context: u32,
+      interface: *const GUID,
+      out: *mut *mut c_void,
+   ) -> i32;
+   fn CoTaskMemFree(mem: *mut c_void);
 }
 
 #[repr(C)]
@@ -891,6 +919,269 @@ fn shell_execute(target: &str) -> Result<(), Error> {
       });
    }
    Ok(())
+}
+
+const DIALOG_CANCELLED: i32 = -2_147_023_673; // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+
+#[repr(C)]
+struct DialogFilter {
+   name:    *const u16,
+   pattern: *const u16,
+}
+
+/// `IFileDialog`'s vtable, including the inherited `IModalWindow::Show`.
+#[repr(C)]
+struct FileDialog {
+   _unknown:       [usize; 3],
+   show:           unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+   set_file_types: unsafe extern "system" fn(*mut c_void, u32, *const DialogFilter) -> i32,
+   _to_options:    [usize; 4],
+   set_options:    unsafe extern "system" fn(*mut c_void, u32) -> i32,
+   _to_title:      [usize; 7],
+   set_title:      unsafe extern "system" fn(*mut c_void, *const u16) -> i32,
+   _to_result:     [usize; 2],
+   get_result:     unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+}
+
+#[repr(C)]
+struct ShellItem {
+   _to_display_name: [usize; 5],
+   get_display_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32,
+}
+
+struct PickerCom(*mut c_void);
+
+impl PickerCom {
+   // SAFETY: T must match the interface held by this object or a vtable prefix.
+   unsafe fn vtable<T>(&self) -> &T {
+      // SAFETY: a COM object starts with a pointer to its vtable.
+      unsafe { &**self.0.cast::<*const T>() }
+   }
+}
+
+impl Drop for PickerCom {
+   fn drop(&mut self) {
+      #[repr(C)]
+      struct UnknownVtable {
+         _prefix: [usize; 2],
+         release: unsafe extern "system" fn(*mut c_void) -> u32,
+      }
+      // SAFETY: all COM interfaces start with IUnknown. This owns one
+      // reference.
+      unsafe { (self.vtable::<UnknownVtable>().release)(self.0) };
+   }
+}
+
+struct PickerApartment;
+
+impl Drop for PickerApartment {
+   fn drop(&mut self) {
+      // SAFETY: pairs the successful CoInitializeEx on this worker thread.
+      unsafe { CoUninitialize() };
+   }
+}
+
+thread_local! {
+   static PICKER_WATCH: Cell<Option<(*mut c_void, *const c_void)>> = const { Cell::new(None) };
+}
+
+struct PickerTimer<'a> {
+   owner:  *mut c_void,
+   _active: &'a &'a dyn Fn() -> bool,
+}
+
+const PICKER_TIMER_ID: usize = 1;
+
+impl<'a> PickerTimer<'a> {
+   fn start(active: &'a &'a dyn Fn() -> bool) -> Result<Self, Error> {
+      if PICKER_WATCH.get().is_none() {
+         let class = wide("Static");
+         // SAFETY: creates a hidden owner window on the picker thread.
+         let owner = unsafe {
+            CreateWindowExW(
+               0, class.as_ptr(), ptr::null(), 0, 0, 0, 0, 0,
+               ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(),
+            )
+         };
+         if !owner.is_null() {
+            let timer = Self { owner, _active: active };
+            // SAFETY: the modal loop dispatches this timer on the same thread.
+            if unsafe { SetTimer(owner, PICKER_TIMER_ID, 50, Some(picker_tick)) } != 0 {
+               PICKER_WATCH.set(Some((owner, ptr::from_ref(active).cast())));
+               return Ok(timer);
+            }
+         }
+      }
+      Err(Error::Platform {
+         message: "could not watch the file dialog for cancellation".to_owned(),
+      })
+   }
+}
+
+impl Drop for PickerTimer<'_> {
+   fn drop(&mut self) {
+      // Clear the pointer first since KillTimer leaves already queued messages.
+      PICKER_WATCH.set(None);
+      // SAFETY: this thread owns the timer and its window.
+      unsafe {
+         KillTimer(self.owner, PICKER_TIMER_ID);
+         DestroyWindow(self.owner);
+      }
+   }
+}
+
+unsafe extern "system" fn picker_tick(hwnd: *mut c_void, _: u32, id: usize, _: u32) {
+   let Some((owner, active)) = PICKER_WATCH.get() else {
+      return;
+   };
+   if owner != hwnd || id != PICKER_TIMER_ID {
+      return;
+   }
+   // SAFETY: the timer guard borrows the callback reference until it clears
+   // the cell on this same thread.
+   let active = unsafe { *active.cast::<&dyn Fn() -> bool>() };
+   if !active() {
+      // SAFETY: enumerate the picker thread's own top-level windows. The
+      // callback restricts closing to windows owned by this picker.
+      unsafe { EnumThreadWindows(GetCurrentThreadId(), close_picker_window, owner as isize) };
+   }
+}
+
+unsafe extern "system" fn close_picker_window(hwnd: *mut c_void, owner: isize) -> i32 {
+   const GA_ROOTOWNER: u32 = 3;
+   // SAFETY: hwnd is a window enumerated on this thread. Follow the owner
+   // chain to close validation popups as well as the main dialog. The
+   // timer keeps trying if a popup temporarily blocks closing its parent.
+   unsafe {
+      if hwnd != owner as *mut c_void
+         && GetAncestor(hwnd, GA_ROOTOWNER) == owner as *mut c_void
+         && IsWindowVisible(hwnd) != 0
+      {
+         PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      }
+   }
+   1
+}
+
+fn dialog_check(result: i32, call: &str) -> Result<(), Error> {
+   if result < 0 {
+      return Err(Error::Platform {
+         message: format!("{call} failed ({result:#x})"),
+      });
+   }
+   Ok(())
+}
+
+pub fn pick_path_while(pick: &Pick, active: &dyn Fn() -> bool) -> Result<Option<PathBuf>, Error> {
+   use std::os::windows::ffi::OsStringExt as _;
+
+   const FILE_OPEN_DIALOG: GUID = GUID::from_u128(0xDC1C_5A9C_E88A_4DDE_A5A1_60F8_2A20_AEF7);
+   const IID_FILE_DIALOG: GUID = GUID::from_u128(0x42F8_5136_DB7E_439C_85F1_E407_5D13_5FC8);
+   const COINIT: u32 = 0x2 | 0x4; // COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
+   const CLSCTX_INPROC_SERVER: u32 = 1;
+   const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+   // FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+   // FOS_FILEMUSTEXIST.
+   const OPTIONS: u32 = 0x0000_1808 | 0x40;
+
+   if !active() {
+      return Ok(None);
+   }
+   // SAFETY: initializes COM on the picker worker thread.
+   dialog_check(
+      unsafe { CoInitializeEx(ptr::null_mut(), COINIT) },
+      "CoInitializeEx",
+   )?;
+   let _apartment = PickerApartment;
+   let mut raw = ptr::null_mut();
+   // SAFETY: COM is initialized and raw receives an owned IFileDialog
+   // reference.
+   dialog_check(
+      unsafe {
+         CoCreateInstance(
+            &FILE_OPEN_DIALOG,
+            ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_FILE_DIALOG,
+            &raw mut raw,
+         )
+      },
+      "CoCreateInstance(IFileDialog)",
+   )?;
+   let dialog = PickerCom(raw);
+   // SAFETY: this object was created as IFileDialog.
+   let shell = unsafe { dialog.vtable::<FileDialog>() };
+   let title = wide(pick.title);
+   let patterns = pick.patterns();
+   let label = wide(pick.label);
+   let pattern = wide(&patterns.join(";"));
+   let all_label = wide("All Files");
+   let all_pattern = wide("*.*");
+   let filters = [
+      DialogFilter {
+         name:    label.as_ptr(),
+         pattern: pattern.as_ptr(),
+      },
+      DialogFilter {
+         name:    all_label.as_ptr(),
+         pattern: all_pattern.as_ptr(),
+      },
+   ];
+   let filter_count = if pick.extensions.is_empty() { 1 } else { 2 };
+   // SAFETY: the filter array and title hold live NUL-terminated strings.
+   unsafe {
+      dialog_check(
+         (shell.set_options)(dialog.0, OPTIONS),
+         "IFileDialog::SetOptions",
+      )?;
+      dialog_check(
+         (shell.set_title)(dialog.0, title.as_ptr()),
+         "IFileDialog::SetTitle",
+      )?;
+      dialog_check(
+         (shell.set_file_types)(dialog.0, filter_count, filters.as_ptr()),
+         "IFileDialog::SetFileTypes",
+      )?;
+   }
+   if !active() {
+      return Ok(None);
+   }
+   let timer = PickerTimer::start(&active)?;
+   // SAFETY: the IFileDialog and its hidden owner live through the modal call.
+   let shown = unsafe { (shell.show)(dialog.0, timer.owner) };
+   drop(timer);
+   if shown == DIALOG_CANCELLED {
+      return Ok(None);
+   }
+   dialog_check(shown, "IFileDialog::Show")?;
+   if !active() {
+      return Ok(None);
+   }
+
+   // SAFETY: Show succeeded and GetResult returns an owned IShellItem
+   // reference.
+   let mut raw = ptr::null_mut();
+   dialog_check(
+      unsafe { (shell.get_result)(dialog.0, &raw mut raw) },
+      "IFileDialog::GetResult",
+   )?;
+   let item = PickerCom(raw);
+   let mut name = ptr::null_mut();
+   // SAFETY: a live IShellItem returns a NUL-terminated CoTaskMem string.
+   let path = unsafe {
+      dialog_check(
+         (item.vtable::<ShellItem>().get_display_name)(item.0, SIGDN_FILESYSPATH, &raw mut name),
+         "IShellItem::GetDisplayName",
+      )?;
+      let mut len = 0;
+      while *name.add(len) != 0 {
+         len += 1;
+      }
+      let path = std::ffi::OsString::from_wide(std::slice::from_raw_parts(name, len));
+      CoTaskMemFree(name.cast());
+      path.into()
+   };
+   Ok(active().then_some(path))
 }
 
 fn pick_path(pick: &Pick, save: Option<&str>) -> Result<Option<PathBuf>, Error> {

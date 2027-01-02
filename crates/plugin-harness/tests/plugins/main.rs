@@ -21,6 +21,7 @@ mod canary;
 mod character_counter;
 mod clear_urls;
 mod clip_upload;
+mod clip_uploader;
 mod collapse_channels;
 mod copy_user_urls;
 mod ctrl_enter_send;

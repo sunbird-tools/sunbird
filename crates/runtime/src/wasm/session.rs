@@ -137,6 +137,7 @@ pub struct Session {
    jobs:              Mutex<VecDeque<Job>>,
    in_flight:         AtomicUsize,
    scheduled:         AtomicBool,
+   closing:           AtomicBool,
 }
 
 impl Session {
@@ -150,6 +151,7 @@ impl Session {
          jobs: Mutex::new(VecDeque::new()),
          in_flight: AtomicUsize::new(0),
          scheduled: AtomicBool::new(false),
+         closing: AtomicBool::new(false),
       }
    }
 
@@ -157,8 +159,14 @@ impl Session {
       *lock(&self.live) = Some(live);
    }
 
+   /// Off-thread work can stop before the guest finishes its stopping handler.
+   pub(crate) fn is_closing(&self) -> bool {
+      self.closing.load(Ordering::Acquire)
+   }
+
    /// Drops the store, which drops every resource and so every registration.
    pub(crate) fn close(&self) {
+      self.closing.store(true, Ordering::Release);
       let dead = lock(&self.live).take();
       lock(&self.jobs).clear();
       drop(dead);
@@ -168,6 +176,7 @@ impl Session {
    /// Lets a plugin with a `stopping-handler` put things back, then closes.
    /// What it queued before and Discord did not take yet is dropped.
    pub(crate) fn finish(self: &Arc<Self>) {
+      self.closing.store(true, Ordering::Release);
       let Some(host) = host() else {
          return self.close();
       };

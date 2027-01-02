@@ -20,6 +20,8 @@ mod call_idle;
 mod channel_gate;
 mod channels;
 #[cfg(x86_desktop)] mod char_count;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod clip_uploader;
 mod clients;
 mod codecs;
 mod commands;
@@ -1043,6 +1045,10 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
 
 impl Platform for Desktop {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
+      #[cfg(all(windows, target_arch = "x86_64"))]
+      if clip_uploader::is_clip(request) {
+         return clip_uploader::send(request);
+      }
       fetch::send(request)
    }
 
@@ -1240,6 +1246,7 @@ impl Platform for Desktop {
                picker: None,
                id,
                label,
+               disabled: button.disabled,
                tint,
                background,
                icon,
@@ -1269,6 +1276,7 @@ impl Platform for Desktop {
                picker: None,
                id,
                label,
+               disabled: button.disabled,
                tint,
                background,
                icon: button.icon.as_ref().and_then(icons::path),
@@ -1817,6 +1825,16 @@ impl Platform for Desktop {
       value: Option<&str>,
    ) -> Result<(), SecretError> {
       phoenix_ui_desktop::set_secret(plugin, name, value).map_err(secret_error)
+   }
+
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   fn pick_clip(
+      &self,
+      options: [bool; 4],
+      turkish: bool,
+      active: &dyn Fn() -> bool,
+   ) -> Result<Option<phoenix_runtime::PreparedClip>, String> {
+      clip_uploader::pick(options, turkish, active)
    }
 
    fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {

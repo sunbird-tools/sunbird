@@ -1,0 +1,11 @@
+[package]
+name              = "clip-uploader"
+version           = "0.1.4"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }

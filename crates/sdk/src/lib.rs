@@ -8,6 +8,8 @@
 //! [`Slot`], [`Decoration`] and [`AccountSwitch`] type the names this SDK
 //! knows, and [`SendOp`] the opcodes.
 
+pub mod clip;
+
 pub use sunbird_sdk_macros::{
    Choice,
    FromJson,

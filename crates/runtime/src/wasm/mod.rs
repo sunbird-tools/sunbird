@@ -466,16 +466,17 @@ enum Code {
 }
 
 pub struct Host {
-   engine:  Engine,
-   linker:  Linker<Guest>,
-   plugins: Mutex<BTreeMap<String, Arc<Plugin>>>,
+   engine:             Engine,
+   linker:             Linker<Guest>,
+   plugins:            Mutex<BTreeMap<String, Arc<Plugin>>>,
    /// The components the patcher bundled, which a Discord update carries over.
-   bundled: Mutex<BTreeMap<String, Source>>,
+   bundled:            Mutex<BTreeMap<String, Source>>,
    /// The sessions of plugins turned off or removed whose last call still
    /// runs, by plugin.
-   leaving: Mutex<BTreeMap<String, Arc<Session>>>,
-   clock:   Clock,
-   cache:   PathBuf,
+   leaving:            Mutex<BTreeMap<String, Arc<Session>>>,
+   account_generation: AtomicU64,
+   clock:              Clock,
+   cache:              PathBuf,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -577,6 +578,7 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
          plugins: Mutex::new(BTreeMap::new()),
          bundled: Mutex::new(BTreeMap::new()),
          leaving: Mutex::new(BTreeMap::new()),
+         account_generation: AtomicU64::new(0),
          clock,
          cache,
       }
@@ -1379,9 +1381,18 @@ impl Host {
       }));
    }
 
+   /// A check for work that must stop when the front account changes.
+   fn watch_account(&self) -> impl Fn() -> bool + Copy + '_ {
+      let generation = self.account_generation.load(Ordering::Acquire);
+      move || self.account_generation.load(Ordering::Acquire) == generation
+   }
+
    /// Tells every running plugin that exports `account-handler` that `user`
    /// came to the front.
    pub fn account_switched(&self, user: u64) {
+      // Invalidate work before queuing any handler. Returning to the same
+      // account must not reactivate work that was already cancelled.
+      self.account_generation.fetch_add(1, Ordering::AcqRel);
       let plugins = lock(&self.plugins).values().cloned().collect::<Vec<_>>();
       for session in plugins.iter().filter_map(|plugin| plugin.session()) {
          session.run(Box::new(move |accessor, instance| {

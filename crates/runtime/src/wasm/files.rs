@@ -36,6 +36,7 @@ use super::{
          FileError as Error,
       },
    },
+   host,
    imports::owner,
    session::off_thread,
 };
@@ -272,6 +273,54 @@ async fn dialog<T, R: Send + 'static, E: Copy + Send + 'static>(
 impl file_picker::Host for Guest {}
 
 impl<T: Send> file_picker::HostWithStore<T> for HasSelf<Guest> {
+   async fn pick_clip(
+      accessor: &Accessor<T, Self>,
+      video: bool,
+      audio: bool,
+      compress: bool,
+      zip: bool,
+      turkish: bool,
+   ) -> Result<Option<file_picker::PreparedClip>, String> {
+      let session = accessor
+         .with(|mut access| {
+            let guest = access.get();
+            (!guest.blocking).then(|| guest.session.clone())
+         })
+         .ok_or("Cannot open a picker during a blocking event")?;
+      let platform = desktop().map_err(|_| "Desktop required")?;
+      let plugin = owner(accessor);
+      if plugin.name != "clip-uploader" {
+         return Err("Clip selection is restricted to ClipUploader".to_owned());
+      }
+      let account_is_current = host().ok_or("Runtime unavailable")?.watch_account();
+      let active = move || {
+         account_is_current()
+            && session
+               .upgrade()
+               .is_some_and(|session| !session.is_closing())
+      };
+      let picker_active = active.clone();
+      let result = off_thread(&plugin, move || {
+         platform.pick_clip([video, audio, compress, zip], turkish, &picker_active)
+      })
+      .await;
+      if !active() {
+         return Ok(None);
+      }
+      let result = result.ok_or(if turkish {
+         "Seçici kapandı"
+      } else {
+         "Picker closed"
+      })??;
+      Ok(result.map(|clip| {
+         file_picker::PreparedClip {
+            filename: clip.filename,
+            bytes:    clip.bytes,
+            modified: clip.modified,
+         }
+      }))
+   }
+
    async fn pick(accessor: &Accessor<T, Self>) -> Result<Option<commands::File>, PickError> {
       Ok(dialog(accessor, PickError::Dialog, pick).await?.map(Into::into))
    }
@@ -396,6 +445,25 @@ impl<T: Send> files::HostFolderWithStore<T> for HasSelf<Guest> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn account_switch_cancels_old_clip_work_even_after_switching_back() {
+      let home = std::env::temp_dir().join(format!("sunbird-clip-account-{}", std::process::id()));
+      let host = super::super::start(&home).unwrap();
+      host.account_switched(1);
+      let first = host.watch_account();
+      assert!(first());
+
+      host.account_switched(2);
+      assert!(!first());
+      let second = host.watch_account();
+      assert!(second());
+
+      host.account_switched(1);
+      assert!(!first());
+      assert!(!second());
+      assert!(host.watch_account()());
+   }
 
    #[test]
    fn queued_dialogs_only_hold_the_slot_while_running() {

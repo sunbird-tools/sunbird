@@ -187,6 +187,13 @@ pub fn show(notice: Notice) -> Option<u64> {
    add(notice, false)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn clip_notice(text: &str) {
+   if show(Notice::plain("clip-uploader", text, None)).is_none() {
+      phoenix_ui_desktop::toast(text);
+   }
+}
+
 /// [`show`] for a notice that offers an update, in place of the last one.
 pub fn show_update(notice: Notice) -> Option<u64> {
    add(notice, true)
@@ -717,11 +724,18 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    } else {
       WIDTH
    };
+   // The second press confirms the clip. Keep the composer actions clickable
+   // while the prompt is visible, including when other banners stack with it.
+   let bottom = if up.iter().any(|(_, n, _)| n.source == "clip-uploader") {
+      MARGIN + 88.0
+   } else {
+      MARGIN
+   };
    let mut stack = gpui::v_stack(8.0)?;
    gpui::style_div(&mut stack, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
       s.length(s.at.inset[1], gpui_px(MARGIN));
-      s.length(s.at.inset[2], gpui_px(MARGIN));
+      s.length(s.at.inset[2], gpui_px(bottom));
       s.length(s.at.size[0], gpui_px(width));
    });
    // A press on a banner stays on it: under Settings lies its backdrop, which

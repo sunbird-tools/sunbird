@@ -1902,6 +1902,16 @@ pub trait Platform: Sync {
       Err(SecretError::NotOnThisPlatform)
    }
 
+   /// Select and prepare a clip while its plugin session is active.
+   fn pick_clip(
+      &self,
+      _options: [bool; 4],
+      _turkish: bool,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<crate::PreparedClip>, String> {
+      Err("Clip preparation is unavailable on this platform".to_owned())
+   }
+
    /// Native Save As dialog. Blocks until the user chooses a path or cancels.
    fn save_path(&self, _suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)

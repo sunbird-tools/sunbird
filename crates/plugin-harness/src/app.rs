@@ -1439,7 +1439,12 @@ impl App {
    /// When `body` is not JSON.
    pub fn reply_with(&self, request: Api, status: u16, body: &impl Serialize) {
       let body = serde_json::to_vec(body).expect("an answer is JSON");
-      RECORDER.reply_with(request, status, Some(body));
+      RECORDER.reply_with(request, Some(status), Some(body));
+   }
+
+   /// Records the outgoing request but loses its response.
+   pub fn timeout(&self, request: Api) {
+      RECORDER.reply_with(request, None, None);
    }
 
    /// Delivers a partial edit while Discord answers the next request.

@@ -1,8 +1,17 @@
 package sunbird:plugin@0.1.0;
 
-/// Read one document the user picks on Android or iOS. Requires file-picker.
+/// Read a user-selected document on mobile or prepare a clip on Windows. Requires file-picker.
 interface file-picker {
    use commands.{file};
+   record prepared-clip {
+      filename: string,
+      bytes: list<u8>,
+      modified: u64,
+   }
+
+   /// Explicit user selection only. Never accepts or exposes a local path.
+   pick-clip: async func(video: bool, audio: bool, compress: bool, zip: bool, turkish: bool) -> result<option<prepared-clip>, string>;
+
    enum pick-error { not-on-this-platform, dialog, unreadable }
 
    /// Returns none on cancel. Files over 16 MiB or of unknown size return unreadable.

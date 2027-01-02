@@ -522,6 +522,12 @@ pub fn pick_path(pick: &Pick) -> Option<PathBuf> {
    Os::pick_path(pick, None).ok().flatten()
 }
 
+/// Opens the Windows file picker and closes it when its caller goes away.
+#[cfg(windows)]
+pub fn pick_path_while(pick: &Pick, active: &dyn Fn() -> bool) -> Result<Option<PathBuf>, Error> {
+   windows::pick_path_while(pick, active)
+}
+
 /// Asks where to save a new file. Blocks until the user chooses or cancels.
 pub fn save_path(suggested: &str) -> Result<Option<PathBuf>, Error> {
    let pick = Pick {

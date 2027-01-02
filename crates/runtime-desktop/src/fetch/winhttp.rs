@@ -27,6 +27,8 @@ const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
 const WINHTTP_OPTION_IPV6_FAST_FALLBACK: u32 = 140;
 const INTERNET_SCHEME_HTTP: i32 = 1;
 const INTERNET_SCHEME_HTTPS: i32 = 2;
+const UPLOAD_CHUNK_LEN: u32 = 256 << 10;
+const UPLOAD_TIMEOUT_MS: i32 = 60_000;
 
 #[repr(C)]
 struct UrlComponents {
@@ -100,6 +102,12 @@ unsafe extern "system" {
       optional_len: u32,
       total_len: u32,
       context: usize,
+   ) -> i32;
+   fn WinHttpWriteData(
+      request: *mut c_void,
+      buffer: *const c_void,
+      to_write: u32,
+      written: *mut u32,
    ) -> i32;
    fn WinHttpReceiveResponse(request: *mut c_void, reserved: *mut c_void) -> i32;
    fn WinHttpQueryHeaders(
@@ -187,6 +195,101 @@ fn last_error() -> String {
          || err.to_string(),
          |words| format!("{} (os error {code})", String::from_utf16_lossy(words).trim_end()),
       )
+}
+
+fn write_upload_chunks(
+   url: &str,
+   body: &[u8],
+   mut write: impl FnMut(&[u8]) -> Result<usize, FetchError>,
+   mut progress: impl FnMut(usize, usize),
+) -> Result<(), FetchError> {
+   let mut sent = 0;
+   for chunk in body.chunks(UPLOAD_CHUNK_LEN as usize) {
+      let mut remaining = chunk;
+      while !remaining.is_empty() {
+         let written = write(remaining)?;
+         if written == 0 || written > remaining.len() {
+            return Err(FetchError::Platform {
+               url:     url.to_owned(),
+               message: format!("WinHttpWriteData: invalid write count {written}"),
+            });
+         }
+         remaining = &remaining[written..];
+         sent += written;
+         progress(sent, body.len());
+      }
+   }
+   Ok(())
+}
+
+fn send_body(req: &Handle, request: &Request) -> Result<(), FetchError> {
+   let url = request.url.as_str();
+   let body = request.body.as_deref().unwrap_or_default();
+   let body_len = u32::try_from(body.len()).map_err(|_| {
+      FetchError::TooLarge {
+         url: url.to_owned(),
+      }
+   })?;
+   // Request bodies passed directly to WinHTTP can be replayed on redirects.
+   #[cfg(target_arch = "x86_64")]
+   let progress: Option<fn(usize, usize)> = (!request.follow_redirects
+      && request.method.eq_ignore_ascii_case("PUT")
+      && crate::clip_uploader::upload_active())
+   .then_some(crate::clip_uploader::progress);
+   #[cfg(not(target_arch = "x86_64"))]
+   let progress: Option<fn(usize, usize)> = None;
+
+   let stream = progress.is_some() && body_len > UPLOAD_CHUNK_LEN;
+   let (initial_ptr, initial_len) = if stream {
+      // SAFETY: `req.0` is a live request handle.
+      if unsafe {
+         WinHttpSetTimeouts(
+            req.0,
+            TIMEOUT_MS,
+            TIMEOUT_MS,
+            UPLOAD_TIMEOUT_MS,
+            UPLOAD_TIMEOUT_MS,
+         )
+      } == 0
+      {
+         return Err(os_err(url, "WinHttpSetTimeouts"));
+      }
+      (ptr::null(), 0)
+   } else {
+      (body.as_ptr().cast(), body_len)
+   };
+   // SAFETY: `initial_ptr` is null or points to `initial_len` bytes held by the
+   // caller through response receipt. `body_len` gives WinHTTP the full
+   // Content-Length.
+   if unsafe { WinHttpSendRequest(req.0, ptr::null(), 0, initial_ptr, initial_len, body_len, 0) }
+      == 0
+   {
+      return Err(os_err(url, "WinHttpSendRequest"));
+   }
+   if let Some(progress) = progress {
+      if stream {
+         write_upload_chunks(
+            url,
+            body,
+            |chunk| {
+               let mut written = 0u32;
+               let len = u32::try_from(chunk.len()).unwrap_or(UPLOAD_CHUNK_LEN);
+               // SAFETY: `req.0` is synchronous with a sent request, and
+               // `chunk` holds `len` readable bytes throughout the call.
+               if unsafe { WinHttpWriteData(req.0, chunk.as_ptr().cast(), len, &raw mut written) }
+                  == 0
+               {
+                  return Err(os_err(url, "WinHttpWriteData"));
+               }
+               Ok(written as usize)
+            },
+            progress,
+         )?;
+      } else if body_len != 0 {
+         progress(body.len(), body.len());
+      }
+   }
+   Ok(())
 }
 
 #[expect(
@@ -333,21 +436,7 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       }
    }
 
-   let (body_ptr, body_len) = match &request.body {
-      Some(bytes) => {
-         let len = u32::try_from(bytes.len()).map_err(|_| {
-            FetchError::TooLarge {
-               url: url.to_owned(),
-            }
-         })?;
-         (bytes.as_ptr().cast::<c_void>(), len)
-      },
-      None => (ptr::null(), 0),
-   };
-   // SAFETY: `body_ptr` is valid for `body_len` bytes when non-null.
-   if unsafe { WinHttpSendRequest(req.0, ptr::null(), 0, body_ptr, body_len, body_len, 0) } == 0 {
-      return Err(os_err(url, "WinHttpSendRequest"));
-   }
+   send_body(&req, request)?;
    // SAFETY: `req.0` has a sent request.
    if unsafe { WinHttpReceiveResponse(req.0, ptr::null_mut()) } == 0 {
       return Err(os_err(url, "WinHttpReceiveResponse"));
@@ -469,4 +558,141 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       headers,
       body,
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn upload_chunks_resume_after_partial_writes() {
+      let chunk_len = UPLOAD_CHUNK_LEN as usize;
+      let total = chunk_len + 11;
+      let mut body = vec![3; total];
+      body[2..chunk_len].fill(5);
+      body[chunk_len..].fill(7);
+      let mut sent = Vec::new();
+      let mut writes = Vec::new();
+      let mut progress = Vec::new();
+      write_upload_chunks(
+         "",
+         &body,
+         |chunk| {
+            writes.push(chunk.len());
+            let written = if writes.len() == 1 { 2 } else { chunk.len() };
+            sent.extend_from_slice(&chunk[..written]);
+            Ok(written)
+         },
+         |sent, total| progress.push((sent, total)),
+      )
+      .unwrap();
+      assert_eq!(sent, body);
+      assert_eq!(writes, [chunk_len, chunk_len - 2, 11]);
+      assert_eq!(progress, [(2, total), (chunk_len, total), (total, total)]);
+   }
+
+   #[test]
+   fn upload_chunks_stop_on_write_error() {
+      let mut calls = 0;
+      let mut progress = Vec::new();
+      let result = write_upload_chunks(
+         "",
+         &[1, 2, 3],
+         |_| {
+            calls += 1;
+            if calls == 1 {
+               Ok(2)
+            } else {
+               Err(FetchError::Platform {
+                  url:     String::new(),
+                  message: "connection reset".to_owned(),
+               })
+            }
+         },
+         |sent, total| progress.push((sent, total)),
+      );
+      assert!(
+         matches!(result, Err(FetchError::Platform { message, .. }) if message == "connection reset")
+      );
+      assert_eq!(calls, 2);
+      assert_eq!(progress, [(2, 3)]);
+   }
+
+   #[test]
+   fn upload_chunks_reject_invalid_write_counts() {
+      for written in [0, 2] {
+         let result = write_upload_chunks("", &[1], |_| Ok(written), |_, _| panic!("no progress"));
+         assert!(
+            matches!(result, Err(FetchError::Platform { message, .. }) if message.contains("invalid write count"))
+         );
+      }
+   }
+
+   #[cfg(target_arch = "x86_64")]
+   #[test]
+   fn sends_large_put_to_loopback() {
+      use std::{
+         io::{
+            BufRead,
+            BufReader,
+            Read,
+            Write,
+         },
+         net::{
+            Ipv4Addr,
+            TcpListener,
+         },
+         thread,
+         time::Duration,
+      };
+
+      let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+      let addr = listener.local_addr().unwrap();
+      let chunk_len = UPLOAD_CHUNK_LEN as usize;
+      let mut body = vec![1; 2 * chunk_len + 17];
+      body[chunk_len..2 * chunk_len].fill(2);
+      body[2 * chunk_len..].fill(3);
+      let total = body.len();
+      let server = thread::spawn(move || {
+         let (socket, _) = listener.accept().unwrap();
+         socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+         let mut stream = BufReader::new(socket);
+         let mut line = String::new();
+         stream.read_line(&mut line).unwrap();
+         assert_eq!(line, "PUT /clip HTTP/1.1\r\n");
+         let mut content_len = None;
+         loop {
+            line.clear();
+            assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+               break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+               && name.eq_ignore_ascii_case("content-length")
+            {
+               content_len = Some(value.trim().parse::<usize>().unwrap());
+            }
+         }
+         assert_eq!(content_len, Some(total));
+         let mut received = vec![0; total];
+         stream.read_exact(&mut received).unwrap();
+         stream
+            .get_mut()
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+         received
+      });
+      let request = Request {
+         url:              format!("http://{addr}/clip"),
+         method:           "PUT".to_owned(),
+         headers:          vec![("Content-Length".to_owned(), total.to_string())],
+         body:             Some(body),
+         follow_redirects: false,
+      };
+      let response = crate::clip_uploader::track(total, false, || send(&request)).unwrap();
+      assert_eq!(response.status, 204);
+      assert_eq!(server.join().unwrap(), request.body.unwrap());
+   }
 }

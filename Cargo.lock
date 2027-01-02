@@ -1306,6 +1306,7 @@ dependencies = [
  "sha2 0.11.3",
  "tar",
  "windows-sys",
+ "zip",
 ]
 
 [[package]]
