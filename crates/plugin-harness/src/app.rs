@@ -732,6 +732,7 @@ pub enum Event {
    Ready,
    ReadySupplemental,
    ChannelCreate,
+   ChannelUpdate,
    VoiceStateUpdateBatch,
    VoiceServerUpdate,
    StreamCreate,
@@ -751,6 +752,7 @@ impl Event {
          Self::Ready => "READY",
          Self::ReadySupplemental => "READY_SUPPLEMENTAL",
          Self::ChannelCreate => "CHANNEL_CREATE",
+         Self::ChannelUpdate => "CHANNEL_UPDATE",
          Self::VoiceStateUpdateBatch => "VOICE_STATE_UPDATE_BATCH",
          Self::VoiceServerUpdate => "VOICE_SERVER_UPDATE",
          Self::StreamCreate => "STREAM_CREATE",
@@ -1433,6 +1435,11 @@ impl App {
    /// Delivers a partial edit while Discord answers the next request.
    pub fn edit_before_reply(&self, json: &str) {
       RECORDER.before_answer(self.session.delivery(frame(Event::MessageUpdate, json)));
+   }
+
+   /// Delivers `event` with `json` while Discord answers the next request.
+   pub fn event_before_reply(&self, event: Event, json: &str) {
+      RECORDER.before_answer(self.session.delivery(frame(event, json)));
    }
 
    /// The row the plugin added to the message menu.
@@ -2606,6 +2613,39 @@ impl App {
       self.session.receive(&frame).expect("the plugin settles");
       let taken = self.session.taken()?;
       Some(serde_json::from_str(&taken).expect("the plugin leaves a message"))
+   }
+
+   /// Whether Discord takes `event` with `json` unchanged, `false` when the
+   /// plugin keeps it from Discord.
+   #[must_use]
+   pub fn takes(&self, event: Event, json: &str) -> bool {
+      while self.session.taken().is_some() {}
+      self.gateway_json(event, json);
+      // What the plugin fed Discord goes in with the event.
+      std::iter::from_fn(|| self.session.taken()).any(|taken| taken == json)
+   }
+
+   /// The gateway events the plugin fed Discord since the last call, by name,
+   /// with their payloads as it gave them.
+   ///
+   /// # Panics
+   ///
+   /// When a payload is not JSON.
+   #[must_use]
+   pub fn fed(&self) -> Vec<(String, serde_json::Value)> {
+      RECORDER
+         .take_fed()
+         .into_iter()
+         .map(|(event, data)| {
+            let mut data = serde_json::from_str::<serde_json::Value>(&data)
+               .expect("the plugin feeds Discord JSON");
+            // The runtime's own mark.
+            if let Some(fields) = data.as_object_mut() {
+               fields.remove("sunbird_queued");
+            }
+            (event, data)
+         })
+         .collect()
    }
 
    /// Flush queued updates on another signed-in account that lacks the channel.
