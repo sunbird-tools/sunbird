@@ -85,6 +85,7 @@ members  = [
   "shortcut-screenshare",
   "show-image-links",
   "show-me-your-name",
+  "show-pronouns",
   "show-timeout-duration",
   "silent-message-toggle",
   "silent-typing",
