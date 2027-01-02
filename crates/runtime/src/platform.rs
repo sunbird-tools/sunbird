@@ -265,6 +265,8 @@ pub enum Tweak {
    /// A `YouTube` embed the video's owner keeps off other sites reopens on
    /// `youtube-nocookie.com`. x86-64 Windows and Linux only.
    YoutubeEmbedUnblock,
+   /// Links to this app's site open in the app. Windows only.
+   LinksIn(LinkApp),
    /// Away this many minutes without input, Discord goes idle; 0 never.
    IdleTimeout(u16),
    /// The bars of a voice message that plays are as tall as each pitch is loud.
@@ -332,6 +334,17 @@ impl FromStr for RowLook {
 
 /// The name of [`Tweak::HorizontalServers`] before its [`RowLook`].
 const HORIZONTAL_SERVERS: &str = "horizontal-servers";
+
+/// An app [`Tweak::LinksIn`] opens links in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkApp {
+   Spotify,
+   Steam,
+   Epic,
+   Tidal,
+   AppleMusic,
+}
+
 /// Where [`Tweak::RoleColors`] colors names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RoleColorPlace {
@@ -384,6 +397,11 @@ impl FromStr for Tweak {
          "unlock-stream-quality" => Self::UnlockStreamQuality,
          "youtube-embed-ads" => Self::YoutubeEmbedAds,
          "youtube-embed-unblock" => Self::YoutubeEmbedUnblock,
+         "links-in-spotify" => Self::LinksIn(LinkApp::Spotify),
+         "links-in-steam" => Self::LinksIn(LinkApp::Steam),
+         "links-in-epic" => Self::LinksIn(LinkApp::Epic),
+         "links-in-tidal" => Self::LinksIn(LinkApp::Tidal),
+         "links-in-apple-music" => Self::LinksIn(LinkApp::AppleMusic),
          "wheel-line-height" => Self::WheelLineHeight,
          "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,

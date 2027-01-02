@@ -12,6 +12,7 @@ use std::sync::{
 
 use phoenix_runtime::{
    FolderAct,
+   LinkApp,
    RoleColorPlace,
    RowLook,
 };
@@ -94,6 +95,8 @@ pub enum Hold {
    /// Refused `YouTube` embeds reopen on `youtube-nocookie.com`
    /// ([`crate::embed_script`]).
    YoutubeEmbedUnblock,
+   /// Links open in this app ([`crate::links`]).
+   LinksIn(LinkApp),
 }
 
 struct Held {
@@ -151,6 +154,7 @@ impl Hold {
          Self::VoiceSpectrum | Self::VoiceWave => "voice messages",
          Self::YoutubeEmbedAds => "YouTube embed ads",
          Self::YoutubeEmbedUnblock => "refused YouTube embeds",
+         Self::LinksIn(_) => "links in apps",
       }
    }
 }
@@ -304,6 +308,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => crate::embed_script::hooked(),
       #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
       Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => false,
+      Hold::LinksIn(_) => crate::links::ready(),
    };
    note(owner, &hold, taken);
    if !taken {
@@ -399,7 +404,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_)
          | Hold::YoutubeEmbedAds
-         | Hold::YoutubeEmbedUnblock => {},
+         | Hold::YoutubeEmbedUnblock
+         | Hold::LinksIn(_) => {},
       }
       false
    });
@@ -537,4 +543,7 @@ fn apply(held: &[Held]) {
          .iter()
          .any(|entry| entry.hold == Hold::YoutubeEmbedUnblock),
    );
+   crate::links::set(held.iter().filter_map(|entry| {
+      if let Hold::LinksIn(app) = entry.hold { Some(app) } else { None }
+   }));
 }

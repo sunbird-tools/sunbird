@@ -95,6 +95,7 @@ mod js;
 mod jump_gate;
 #[cfg(target_os = "macos")]
 mod krisp;
+mod links;
 mod located;
 mod looks;
 pub mod mana_theme;
@@ -1563,6 +1564,7 @@ impl Platform for Desktop {
          Tweak::NoF1 => Hold::NoF1,
          Tweak::YoutubeEmbedAds => Hold::YoutubeEmbedAds,
          Tweak::YoutubeEmbedUnblock => Hold::YoutubeEmbedUnblock,
+         Tweak::LinksIn(app) => Hold::LinksIn(app),
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

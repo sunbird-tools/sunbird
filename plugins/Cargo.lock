@@ -592,6 +592,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "open-in-app"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "pin-dms"
 version = "0.1.2"
 dependencies = [

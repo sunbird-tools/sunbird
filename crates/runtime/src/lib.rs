@@ -134,6 +134,7 @@ pub use platform::{
    PageSpec,
    PanelButtonSpec,
    PanelHeight,
+   LinkApp,
    PanelSpec,
    PickedGif,
    PanelWidth,
