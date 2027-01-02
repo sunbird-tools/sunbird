@@ -324,7 +324,7 @@ esac
 loader_fits() { /usr/bin/file -b "\$home/libphoenix.dylib" 2>/dev/null | grep -q "\$arch"; }
 # Bumped when the copy's branding or signature changes, so existing copies are
 # rebuilt.
-brand=6
+brand=7
 fetch() { /usr/bin/curl -fsSL --connect-timeout 3 --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
 # CRC-32 as version.json lists it: gzip's trailer holds it, little-endian.
 crc32() { gzip -c <"\$1" | tail -c8 | od -An -N4 -tu4 | tr -d ' \\n'; }
@@ -645,6 +645,10 @@ if [ -d "\$lock" ] || { { needs_rebuild || needs_icon; } && ! copy_live; }; then
          /usr/bin/ditto "\$source" "\$new" || fail "Couldn't copy Discord Phoenix."
       fi
       /usr/bin/xattr -cr "\$new"
+      # Discord looks here for its media engine helper first. Otherwise it builds
+      # the helper's name from its channel, which it can't tell in the copy.
+      helper=\$(cd "\$new/Contents/MacOS" && ls -d ../Helpers/*"(Media Engine).app/Contents/MacOS/"*"(Media Engine)" 2>/dev/null | head -n 1)
+      [ -z "\$helper" ] || [ -e "\$new/Contents/MacOS/discord_media" ] || ln -s "\$helper" "\$new/Contents/MacOS/discord_media"
       # Named and drawn as Sunbird in the Dock, the app switcher and the menu
       # bar. The asset catalog's icon outranks CFBundleIconFile, so its name goes.
       plist="\$new/Contents/Info.plist"
@@ -752,6 +756,13 @@ if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
       sleep 0.5
    done
    [ -z "\$alive" ] || fail "Discord is still running. Quit it, then open Sunbird again."
+fi
+# Krisp loads only in a process that Discord signed. Sunbird's hook covers
+# Discord itself but not the separate media engine process, so keep the engine
+# in Discord's. Discord writes this setting again while it runs.
+prefs=\${conf%/sunbird/launcher.conf}/device_prefs.json
+if [ -z "\$sunbird" ] && [ -f "\$prefs" ]; then
+   /usr/bin/sed -i '' 's/\\("libdiscord\\.oop_media\\.next_launch": *\\)"1"/\\1"0"/' "\$prefs"
 fi
 exec /usr/bin/open -a "\$copy" --args "\$@"
 EOF
