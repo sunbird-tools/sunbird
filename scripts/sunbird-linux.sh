@@ -523,6 +523,15 @@ case \$build in
       fi
       ;;
 esac
+# Discord's own tray icon can be turned off in Sunbird's settings, which read
+# launcher.conf the same way: trimmed, and the last valid assignment wins.
+icon=\$(sed -n \\
+   -e 's/^[[:space:]]*discord_tray_icon[[:space:]]*=[[:space:]]*false[[:space:]]*\$/false/p' \\
+   -e 's/^[[:space:]]*discord_tray_icon[[:space:]]*=[[:space:]]*true[[:space:]]*\$/true/p' \\
+   "\$conf" 2>/dev/null | tail -n 1)
+if [ "\$icon" = false ]; then
+   set -- --no-tray "\$@"
+fi
 export LD_PRELOAD="\$home/libphoenix.so\${LD_PRELOAD:+:\$LD_PRELOAD}"
 EOF
 if [ -n "$runner" ]; then

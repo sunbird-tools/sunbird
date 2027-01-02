@@ -1212,13 +1212,17 @@ mod windows {
          return reinstall_discord(&local, &home, asked);
       }
       let explicit = launch_args.dll;
-      let args = launch_args.forwarded;
+      let mut args = launch_args.forwarded;
       let no_runtime = launch_args.no_runtime;
       let installing =
          explicit.is_none() && !same_file(&env::current_exe()?, &home.join("sunbird.exe"));
       let Some(app) = discord_app(&local, &home, launch_args.app, installing, asked)? else {
          return Ok(());
       };
+      if !switched_on(&local, &app, "discord_tray_icon") {
+         // Ahead of a link, which comes last.
+         args.insert(0, "--no-tray".into());
+      }
       let exe = phoenix_exe(&app)?;
       let launcher = if explicit.is_some() {
          env::current_exe()?
@@ -1628,7 +1632,7 @@ mod windows {
          let _ = crate::shortcuts::route(app, &launcher);
       }
       let dll = home.join("phoenix.dll");
-      let auto = auto_update(local, app);
+      let auto = switched_on(local, app, "auto_update");
       let installed = fs::read_to_string(home.join("version.txt")).unwrap_or_default();
       // A missing stamp names no channel, so the DLL beside it is replaced.
       let switching =
@@ -1820,18 +1824,18 @@ mod windows {
    }
 
    /// Whether `launcher.conf`, which Sunbird's settings write into its home
-   /// (`crates/runtime-desktop/src/config.rs`), leaves updates on.
-   fn auto_update(local: &Path, app: &Path) -> bool {
-      fs::read_to_string(conf_path(local, app)).map_or(true, |text| auto_update_in(&text))
+   /// (`crates/runtime-desktop/src/config.rs`), leaves the switch `key` on.
+   fn switched_on(local: &Path, app: &Path, key: &str) -> bool {
+      fs::read_to_string(conf_path(local, app)).map_or(true, |text| on_in(&text, key))
    }
 
-   fn auto_update_in(conf: &str) -> bool {
+   fn on_in(conf: &str, switch: &str) -> bool {
       conf
          .lines()
          .rev()
          .find_map(|line| {
             let (key, value) = line.split_once('=')?;
-            if key.trim() == "auto_update" {
+            if key.trim() == switch {
                value.trim().parse().ok()
             } else {
                None
@@ -2247,19 +2251,26 @@ mod windows {
       }
 
       #[test]
-      fn reads_auto_update_from_launcher_conf() {
-         assert!(super::auto_update_in(""));
-         assert!(super::auto_update_in(
+      fn reads_switches_from_launcher_conf() {
+         let updates = |conf| super::on_in(conf, "auto_update");
+         assert!(updates(""));
+         assert!(updates(
             "auto_update=false\nauto_update=true\nauto_update=?"
          ));
-         assert!(!super::auto_update_in(
+         assert!(!updates(
             "auto_update=true\nauto_update=false\nauto_update=?"
          ));
-         assert!(super::auto_update_in("onboarded=true\nauto_update=true\n"));
-         assert!(!super::auto_update_in(
+         assert!(updates("onboarded=true\nauto_update=true\n"));
+         assert!(!updates(
             "onboarded=true\nauto_start=true\nauto_update=false\n"
          ));
-         assert!(!super::auto_update_in("auto_update = false\r\n"));
+         assert!(!updates("auto_update = false\r\n"));
+         // Sunbird's own icon has another switch.
+         assert!(super::on_in("tray_icon=false\n", "discord_tray_icon"));
+         assert!(!super::on_in(
+            "tray_icon=true\ndiscord_tray_icon=false\n",
+            "discord_tray_icon"
+         ));
       }
 
       #[test]

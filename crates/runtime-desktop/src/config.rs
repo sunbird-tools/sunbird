@@ -69,6 +69,9 @@ pub struct LauncherConfig {
    pub developer_mode:     bool,
    /// Sunbird's tray icon (menu bar icon on macOS) shows.
    pub tray_icon:          bool,
+   /// Discord's own tray icon shows. Without it the launchers for Windows and
+   /// Linux start Discord with `--no-tray`.
+   pub discord_tray_icon:  bool,
    /// Let long drafts use the space below plugin buttons.
    pub wide_composer:      bool,
    /// Where the launcher fetches the loader from on its next start, which
@@ -88,6 +91,7 @@ impl Default for LauncherConfig {
          patch_build_expiry: true,
          developer_mode:     false,
          tray_icon:          true,
+         discord_tray_icon:  true,
          wide_composer:      false,
          channel:            Channel::Stable,
          icon:               AppIcon::Default,
@@ -126,6 +130,7 @@ impl LauncherConfig {
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
             "tray_icon" => config.tray_icon = value,
+            "discord_tray_icon" => config.discord_tray_icon = value,
             "wide_composer" => config.wide_composer = value,
             _ => {},
          }
@@ -136,7 +141,7 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nupdate_themes={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\nwide_composer={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nupdate_themes={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\ndiscord_tray_icon={}\nwide_composer={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
@@ -145,6 +150,7 @@ impl LauncherConfig {
          self.patch_build_expiry,
          self.developer_mode,
          self.tray_icon,
+         self.discord_tray_icon,
          self.wide_composer
       );
       text.push_str("channel=");
@@ -354,6 +360,7 @@ mod tests {
             && defaults.patch_build_expiry
             && !defaults.developer_mode
             && defaults.tray_icon
+            && defaults.discord_tray_icon
             && !defaults.wide_composer
             && defaults.channel == Channel::Stable
             && defaults.icon == AppIcon::Default
@@ -371,6 +378,7 @@ mod tests {
          patch_build_expiry: false,
          developer_mode:     true,
          tray_icon:          false,
+         discord_tray_icon:  false,
          wide_composer:      true,
          channel:            Channel::Prerelease,
          icon:               AppIcon::Custom,

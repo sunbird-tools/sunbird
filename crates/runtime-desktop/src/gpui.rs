@@ -681,6 +681,7 @@ enum Action {
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
    SetTrayIcon,
+   SetDiscordTrayIcon,
    SetWideComposer,
    SetThemeUpdates,
    /// The Prerelease Channel switch, which `channel_gate` may hold back.
@@ -824,6 +825,11 @@ unsafe fn switch_callback(
             crate::config::update(|config| config.tray_icon = on);
             std::thread::spawn(crate::config::save_switch_or_report);
             phoenix_ui_desktop::set_tray_icon(on);
+            crate::settings::refresh();
+         },
+         Action::SetDiscordTrayIcon => {
+            crate::config::update(|config| config.discord_tray_icon = on);
+            std::thread::spawn(crate::config::save_switch_or_report);
             crate::settings::refresh();
          },
          Action::SetPrerelease => {

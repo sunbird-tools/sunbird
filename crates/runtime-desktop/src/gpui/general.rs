@@ -108,26 +108,7 @@ fn developer_card(b: &Builder) -> RawDiv {
       ),
    );
    dev_card = b.push_div(dev_card, b.divider());
-   let (title, place) = if cfg!(target_os = "macos") {
-      ("Menu Bar Icon", "menu bar")
-   } else {
-      ("Tray Icon", "system tray")
-   };
-   dev_card = b.push_div(
-      dev_card,
-      b.switch_row(
-         "sunbird-tray-icon",
-         title,
-         Some(&format!(
-            "Show Sunbird's menu in the {place}. Without it, use these settings, or {} for \
-             DevTools.",
-            phoenix_ui_desktop::DEVTOOLS_SHORTCUT
-         )),
-         crate::config::load().tray_icon,
-         Action::SetTrayIcon,
-      ),
-   );
-   dev_card = b.push_div(dev_card, b.divider());
+   dev_card = tray_rows(b, dev_card);
    let (desc, button, action) = if crate::safe_mode::reason().is_some() {
       (
          "Plugins are off for this start. Restart to load them again.",
@@ -155,6 +136,49 @@ fn developer_card(b: &Builder) -> RawDiv {
       ),
    );
    dev_card
+}
+
+/// The switches for Sunbird's tray icon and for Discord's own, which the
+/// launchers for Windows and Linux can start it without.
+fn tray_rows(b: &Builder, mut card: RawDiv) -> RawDiv {
+   let config = crate::config::load();
+   let (title, place) = if cfg!(target_os = "macos") {
+      ("Menu Bar Icon", "menu bar")
+   } else {
+      ("Tray Icon", "system tray")
+   };
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "sunbird-tray-icon",
+         title,
+         Some(&format!(
+            "Show Sunbird's menu in the {place}. Without it, use these settings, or {} for \
+             DevTools.",
+            phoenix_ui_desktop::DEVTOOLS_SHORTCUT
+         )),
+         config.tray_icon,
+         Action::SetTrayIcon,
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   if cfg!(target_os = "macos") {
+      return card;
+   }
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "sunbird-discord-tray-icon",
+         "Discord's Tray Icon",
+         Some(
+            "Show Discord's own icon in the system tray, from its next start with Sunbird. \
+             Without it, open Discord again to bring back a window you closed.",
+         ),
+         config.discord_tray_icon,
+         Action::SetDiscordTrayIcon,
+      ),
+   );
+   b.push_div(card, b.divider())
 }
 
 /// How the launcher starts Sunbird (`launcher.conf`), and what failed to hook.
