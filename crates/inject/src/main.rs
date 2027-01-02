@@ -38,6 +38,7 @@
 #[cfg(windows)] mod http;
 #[cfg(windows)] mod install;
 #[cfg(any(windows, test))] mod loaders;
+#[cfg(windows)] mod registrations;
 #[cfg(windows)] mod shortcuts;
 #[cfg(any(windows, test))] mod version_info;
 
@@ -187,11 +188,6 @@ mod windows {
          size: *mut u32,
       ) -> i32;
       fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
-   }
-
-   #[link(name = "advapi32")]
-   unsafe extern "system" {
-      fn RegDeleteKeyValueW(key: isize, sub_key: *const u16, value: *const u16) -> i32;
    }
 
    #[link(name = "user32")]
@@ -1982,11 +1978,9 @@ mod windows {
 
    /// Removes the shortcuts and `home`. Files a running Discord or launcher
    /// still holds stay until they exit, and the user is told so. Discord's
-   /// shortcuts go back to the install `asked` names, else the saved one,
-   /// else the official installer's.
+   /// shortcuts, startup entry and links go back to the install `asked` names,
+   /// else the saved one, else the official installer's.
    fn uninstall(local: &Path, home: &Path, asked: Option<&Path>) -> misstep::Result<()> {
-      /// `HKEY_CURRENT_USER`, a sign-extended predefined handle.
-      const HKEY_CURRENT_USER: isize = 0x8000_0001_u32.cast_signed() as isize;
       let app = asked
          .and_then(crate::discord::app_in)
          .or_else(|| saved_app(home))
@@ -1996,32 +1990,27 @@ mod windows {
       if let Err(err) = crate::shortcuts::sync(&app, &launcher, true) {
          failures.push(format!("Shortcuts: {err:#}"));
       }
-      // SAFETY: both strings are NUL-terminated and outlive the call.
-      let deleted = unsafe {
-         RegDeleteKeyValueW(
-            HKEY_CURRENT_USER,
-            wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
-            wide("Sunbird").as_ptr(),
-         )
-      };
-      if deleted != 0 && deleted != 2 {
-         failures.push(format!(
-            "Startup entry: {}",
-            io::Error::from_raw_os_error(deleted)
-         ));
+      let client = crate::discord::client(&app);
+      if let Err(err) = crate::registrations::restore(&launcher, client.as_deref()) {
+         failures.push(err);
       }
       let running = env::current_exe().is_ok_and(|me| same_file(&me, &launcher));
-      let removed = if running {
-         remove_except_launcher(home)
-      } else {
-         fs::remove_dir_all(home).or_else(|err| {
-            if err.kind() == io::ErrorKind::NotFound {
-               Ok(())
-            } else {
-               Err(err)
-            }
-         })
-      };
+      // Trying again after a failure needs the saved install, so it goes last.
+      let mut removed = remove_except(
+         home,
+         if running {
+            &["sunbird.exe", DISCORD_FILE]
+         } else {
+            &[DISCORD_FILE]
+         },
+      );
+      if failures.is_empty() && removed.is_ok() {
+         removed = if running {
+            missing_is_gone(fs::remove_file(home.join(DISCORD_FILE)))
+         } else {
+            missing_is_gone(fs::remove_dir_all(home))
+         };
+      }
       if let Err(err) = removed {
          failures.push(format!("{}: {err}", home.display()));
       }
@@ -2042,10 +2031,18 @@ mod windows {
       Ok(())
    }
 
-   fn remove_except_launcher(home: &Path) -> io::Result<()> {
-      for entry in fs::read_dir(home)? {
+   /// Removes what `home` holds but the files named in `kept`.
+   fn remove_except(home: &Path, kept: &[&str]) -> io::Result<()> {
+      let entries = match fs::read_dir(home) {
+         Ok(entries) => entries,
+         Err(err) => return missing_is_gone(Err(err)),
+      };
+      for entry in entries {
          let entry = entry?;
-         if entry.file_name().eq_ignore_ascii_case("sunbird.exe") {
+         if kept
+            .iter()
+            .any(|kept| entry.file_name().eq_ignore_ascii_case(kept))
+         {
             continue;
          }
          if entry.file_type()?.is_dir() {
@@ -2055,6 +2052,16 @@ mod windows {
          }
       }
       Ok(())
+   }
+
+   fn missing_is_gone(removed: io::Result<()>) -> io::Result<()> {
+      removed.or_else(|err| {
+         if err.kind() == io::ErrorKind::NotFound {
+            Ok(())
+         } else {
+            Err(err)
+         }
+      })
    }
 
    #[cfg(test)]
@@ -2370,18 +2377,20 @@ mod windows {
       }
 
       #[test]
-      fn uninstall_leaves_only_the_running_launcher() {
+      fn uninstall_keeps_only_the_named_files() {
          use std::fs;
 
          let home = std::env::temp_dir().join(format!("sunbird-uninstall-{}", std::process::id()));
-         assert!(super::remove_except_launcher(&home).is_err());
+         super::remove_except(&home, &[]).unwrap();
          fs::create_dir_all(home.join("discord")).unwrap();
          fs::write(home.join("discord/update"), "").unwrap();
          fs::write(home.join("sunbird.exe"), "").unwrap();
          fs::write(home.join("phoenix.dll"), "").unwrap();
-         super::remove_except_launcher(&home).unwrap();
+         fs::write(home.join("discord.txt"), "").unwrap();
+         super::remove_except(&home, &["sunbird.exe", "discord.txt"]).unwrap();
          assert!(home.join("sunbird.exe").is_file());
-         assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+         assert!(home.join("discord.txt").is_file());
+         assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
          fs::remove_dir_all(home).unwrap();
       }
 

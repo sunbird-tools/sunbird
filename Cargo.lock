@@ -1234,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "phoenix-inject"
-version = "0.8.10"
+version = "0.8.11"
 dependencies = [
  "brotli-decompressor",
  "crc32fast",
