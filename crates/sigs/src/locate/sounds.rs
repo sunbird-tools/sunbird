@@ -18,11 +18,18 @@ use crate::{
       Funcs,
       Index,
       Isa,
+      flow::{
+         calls,
+         imm_of,
+         walk,
+      },
       op::{
          Native,
          Op,
+         Value,
       },
    },
+   only,
 };
 
 /// The play function, which takes the sound's volume as an `f32` argument.
@@ -99,6 +106,49 @@ pub fn play(ix: &Index<'_>) -> Found<usize> {
 /// bytes in.
 pub fn voice_read(ix: &Index<'_>) -> Found<usize> {
    Ok(ix.literal(b"time stretch stalled").one("voice message read")?.start)
+}
+
+/// The calls that encode a voice message while it is recorded, in Discord's
+/// media engine, a library of its own:
+///
+/// ```text
+/// fn(out, encoder, samples: *const f32, count, packet, room)
+/// ```
+///
+/// Voice calls are encoded by the same function. Only the calls in the
+/// recording's own file have room for the largest packet Opus makes.
+pub fn voice_encodes(ix: &Index<'_>) -> Found<Vec<usize>> {
+   const ROOM: u64 = 4000;
+   /// Where Windows passes the sixth argument.
+   const SLOT: isize = 0x28;
+   let mut found = Vec::new();
+   for func in ix.source("media-engine/src/voice_recording.rs") {
+      let mut stacked = None;
+      walk(ix.isa, &func.steps(), |_, step, regs| {
+         if let Op::Store {
+            value,
+            base,
+            offset: SLOT,
+            ..
+         } = step.op
+            && base == ix.isa.sp()
+         {
+            stacked = imm_of(value, regs);
+         }
+         if calls(step) {
+            let passed = |reg| imm_of(Value::Reg(reg), regs);
+            let room = ix.isa.arg(5).map_or(stacked, passed);
+            stacked = None;
+            if room == Some(ROOM)
+               && let Some(encode) = func.callee(step)
+            {
+               found.push((encode, step.at));
+            }
+         }
+      });
+   }
+   let (encoders, sites) = found.into_iter().unzip();
+   only(encoders, "the voice recording's encoder").map(|_: usize| sites)
 }
 
 /// The sounds compiled into the executable: a table of `{name, bytes}` entries,

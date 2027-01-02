@@ -127,7 +127,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | Plugin | What it does |
 |---|---|
 | [`always-expand-roles`](plugins/always-expand-roles) | Always expands the role list in profile popouts (Desktop) |
-| [`audio-spectrum`](plugins/audio-spectrum) | Shows a live spectrum, waveform or both on playing voice messages (Windows and Linux x86-64) |
+| [`audio-spectrum`](plugins/audio-spectrum) | Shows a live spectrum, waveform or both when playing or recording voice messages (Windows and Linux x86-64) |
 | [`better-folders`](plugins/better-folders) | Shows open folders in a sidebar, opens or closes them as you switch servers, and offers plain or custom folder icons (Desktop) |
 | [`better-youtube-embeds`](plugins/better-youtube-embeds) | Blocks ads in YouTube embeds on Android, Windows x64 and Linux x64. Also retries blocked embeds on those desktops. Off by default |
 | [`character-counter`](plugins/character-counter) | Always shows the message box's character count as used/limit (Desktop) |

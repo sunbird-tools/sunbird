@@ -54,10 +54,10 @@ struct AudioSpectrum;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [],
-   description: "Show a live spectrum, waveform or both on playing voice messages",
-   version: "0.1.0",
+   description: "Show a live spectrum, waveform or both when playing or recording voice messages",
+   version: "0.2.0",
    platform: ["windows-x86_64", "linux-x86_64"],
-   min_sunbird: "2026.12.27.0217",
+   min_sunbird: "2026.12.27.0322",
    enabled: false,
    author: "DarkPhilosophy",
 )]

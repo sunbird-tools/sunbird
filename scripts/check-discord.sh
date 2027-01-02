@@ -120,7 +120,14 @@ for which in pin previous; do
    fi
    echo "checking ${exe#"$work/app/files/"}"
    [ -z "$events" ] || mkdir -p "$events"
-   if ! "$sigscan" "$exe" check ${events:+"$events/$version"}; then
+   # The media engine, a library of its own, is read on x86-64 alone.
+   case $platform in
+      windows-x86_64) engine=discord_media_core.dll ;;
+      linux-x86_64) engine=lib/discord-phoenix/libdiscord_media_core.so ;;
+      *) engine= ;;
+   esac
+   if ! "$sigscan" "$exe" check ${events:+"$events/$version"} ||
+      { [ -n "$engine" ] && ! "$sigscan" "$work/app/files/$engine" check; }; then
       echo "::endgroup::"
       echo "::error::$platform $which $version: a locator missed"
       missed=1
