@@ -19,6 +19,7 @@ phoenix-ui-desktop = { workspace = true }
 rquickjs           = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
+unicode-segmentation = "=1.13.3"
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 brotli-decompressor = "6"

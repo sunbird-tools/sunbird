@@ -50,6 +50,7 @@ members  = [
   "magnet-links",
   "member-count",
   "message-latency",
+  "message-link-preview",
   "message-tags",
   "middle-click-autoscroll",
   "more-quick-reactions",

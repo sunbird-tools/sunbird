@@ -109,6 +109,7 @@ pub struct Discord {
    favorites: Vec<String>,
    /// The friends who are online.
    online:    Vec<u64>,
+   relationships: BTreeMap<u64, cache::Relationship>,
    /// Others do not see what the account plays.
    hidden:    bool,
    /// The status the settings hold, online without one.
@@ -251,7 +252,16 @@ impl Discord {
 
    /// Makes `user` a friend who is online.
    pub fn befriend(&mut self, user: u64) {
+      self.relationship(user, 1, false);
       self.online.push(user);
+   }
+
+   pub fn relationship(&mut self, user: u64, kind: u8, user_ignored: bool) {
+      self.relationships.insert(user, cache::Relationship {
+         id: user.to_string(),
+         kind,
+         user_ignored,
+      });
    }
 
    /// The friends who are online.
@@ -580,14 +590,11 @@ impl Discord {
             )?);
          }
       }
-      for friend in &self.online {
+      for (user, relationship) in &self.relationships {
          rows.push(Row::new(
             Table::Relationships,
-            cache::key(*friend),
-            &cache::Relationship {
-               id:   friend.to_string(),
-               kind: 1,
-            },
+            cache::key(*user),
+            relationship,
          )?);
       }
       if !self.folders.is_empty() {

@@ -741,6 +741,8 @@ pub enum Event {
    MessageUpdate,
    MessageDelete,
    MessageDeleteBulk,
+   RelationshipUpdate,
+   GuildDelete,
    GuildMemberUpdate,
    VoiceStateUpdate,
 }
@@ -760,6 +762,8 @@ impl Event {
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
+         Self::RelationshipUpdate => "RELATIONSHIP_UPDATE",
+         Self::GuildDelete => "GUILD_DELETE",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
@@ -2802,6 +2806,16 @@ impl User {
    /// Makes them a friend of the account who is online.
    pub fn befriend(self) {
       RECORDER.discord(|discord| discord.befriend(self.0));
+   }
+
+   /// A block already in the account's cache, without a gateway event.
+   pub fn block(self) {
+      RECORDER.discord(|discord| discord.relationship(self.0, 2, false));
+   }
+
+   /// An ignored non-friend already in the account's cache.
+   pub fn ignore(self) {
+      RECORDER.discord(|discord| discord.relationship(self.0, 0, true));
    }
 }
 

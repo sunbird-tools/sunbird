@@ -63,6 +63,9 @@ pub unsafe fn rendering(message: *const u8, id: u64) {
    // SAFETY: the caller's guarantee.
    let json: Option<Arc<str>> = unsafe { crate::message::json(message, id) }.map(Into::into);
    note(id, at, json.clone());
+   if phoenix_runtime::wasm_decorates(phoenix_runtime::Decoration::MessageContentMarkup) {
+      crate::accessories::forget_row(id);
+   }
    crate::headers::rendered(id, json.as_deref());
 }
 

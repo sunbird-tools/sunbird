@@ -210,9 +210,11 @@ pub struct GuildSettings {
 /// `GET /users/@me/relationships` do not.
 #[derive(Serialize, Deserialize)]
 pub struct Relationship {
-   pub id:   String,
+   pub id:           String,
    #[serde(rename = "type")]
-   pub kind: u8,
+   pub kind:         u8,
+   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+   pub user_ignored: bool,
 }
 
 /// The `user_settings_proto` row holding the account's

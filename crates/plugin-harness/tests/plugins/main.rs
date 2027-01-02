@@ -55,6 +55,7 @@ mod jump_to_top;
 mod magnet_links;
 mod member_count;
 mod message_latency;
+mod message_link_preview;
 mod message_logger;
 mod message_tags;
 mod middle_click_autoscroll;

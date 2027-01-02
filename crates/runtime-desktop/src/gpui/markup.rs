@@ -24,6 +24,8 @@ use phoenix_runtime::markup::{
    Style as Marks,
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::{
    Builder,
    CURSOR_POINTING_HAND,
@@ -472,18 +474,25 @@ impl Painter<'_> {
    }
 }
 
-/// `text` cut after each run of whitespace, so a wrapping row breaks between
-/// words and keeps the spaces.
+/// GPUI wraps a styled line between elements. Keep trailing spaces on
+/// each word, and give long runs without spaces regular break points.
 fn words(text: &str) -> impl Iterator<Item = &str> {
+   const RUN: usize = 16;
    let mut rest = text;
    std::iter::from_fn(move || {
       if rest.is_empty() {
          return None;
       }
-      let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-      let end = rest[word_end..]
-         .find(|c: char| !c.is_whitespace())
-         .map_or(rest.len(), |gap| word_end + gap);
+      let mut gap = false;
+      let mut end = rest.len();
+      for (i, (at, cluster)) in rest.grapheme_indices(true).enumerate() {
+         let space = cluster.starts_with(char::is_whitespace);
+         if i == RUN || (gap && !space) {
+            end = at;
+            break;
+         }
+         gap = space;
+      }
       let (word, after) = rest.split_at(end);
       rest = after;
       Some(word)
@@ -526,6 +535,15 @@ unsafe fn mention_press(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn unspaced_runs_wrap_without_splitting_graphemes() {
+      let text = format!("{}कि{}👩‍💻 end", "界".repeat(15), "a".repeat(15));
+      let runs = words(&text).collect::<Vec<_>>();
+      assert_eq!(runs.concat(), text);
+      assert!(runs[0].ends_with("कि"));
+      assert!(runs[1].ends_with("👩‍💻"));
+   }
 
    #[test]
    fn words_keep_their_spaces() {

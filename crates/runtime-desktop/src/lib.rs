@@ -1129,6 +1129,10 @@ impl Platform for Desktop {
       let front = phoenix_runtime::store::front_account(&state.files_dir())
          .and_then(|id| id.parse().ok())
          .map_or(FrontAccount::Untracked, FrontAccount::User);
+      accessories::front_observed(match front {
+         FrontAccount::User(user) => Some(user),
+         _ => None,
+      });
       #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
       if let FrontAccount::User(user) = front {
          role_colors::front_observed(&state.files_dir(), user);

@@ -14,6 +14,7 @@ use std::{
       RwLock,
       atomic::{
          AtomicBool,
+         AtomicU64,
          AtomicUsize,
          Ordering,
       },
@@ -412,6 +413,25 @@ pub fn set_active_count(count: usize) {
    ACTIVE_COUNT.store(count, Ordering::Release);
    if count > 0 {
       ensure_worker();
+   }
+}
+
+/// An edit or a different client can replace the source while keeping its ID.
+/// Even an empty result belongs to the old row. Discard its worker revision too.
+pub fn forget_row(id: u64) {
+   if let Ok(mut map) = CACHE.write() {
+      map.remove(id);
+   }
+}
+
+/// Discard account-specific markup before the switch notification settles.
+pub fn front_observed(user: Option<u64>) {
+   static LAST: AtomicU64 = AtomicU64::new(0);
+   let user = user.unwrap_or(0);
+   if phoenix_runtime::wasm_decorates(Decoration::MessageContentMarkup)
+      && LAST.swap(user, Ordering::AcqRel) != user
+   {
+      redecorate(None);
    }
 }
 
@@ -1354,6 +1374,23 @@ unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn replacing_a_row_drops_old_markup_and_pending_replies() {
+      let id = 782;
+      let first = begin_render(id).unwrap();
+      assert!(complete(id, vec![RenderedAccessory {
+         text: "previous".into(),
+         ..RenderedAccessory::default()
+      }], first));
+      let pending = begin_render(id).unwrap();
+      forget_row(id);
+      assert!(!is_current(id, pending));
+      let current = begin_render(id).unwrap();
+      assert!(!complete(id, vec![RenderedAccessory::default()], pending));
+      assert!(!complete(id, Vec::new(), current));
+      forget_row(id);
+   }
 
    #[test]
    fn message_pieces_keep_their_original_hits_and_styles() {
