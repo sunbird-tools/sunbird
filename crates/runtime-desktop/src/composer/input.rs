@@ -140,16 +140,20 @@ pub(super) fn bar_draws_field() -> bool {
 /// live pane and Context.
 pub(super) unsafe fn make_room(pane: usize, cx: usize) -> Option<super::room::Drawing> {
    static UNREAD: Once = Once::new();
-   if !super::room::active() || !crate::elements::supported() {
+   if !super::room::active() {
       return None;
    }
    let input = INPUT.get()?;
    let editor = ptr::with_exposed_provenance::<u8>(pane).wrapping_add(input.editor);
    // SAFETY: the pane owns this editor entity, which no lease holds before
    // its render, and the Context borrows the App, all on GPUI's thread.
-   let text = unsafe {
+   let (id, text) = unsafe {
       let app = ptr::with_exposed_provenance::<*mut c_void>(cx).read();
-      crate::modal::editor_text(app, editor)
+      // An `Entity` opens with its ID.
+      (
+         editor.cast::<u64>().read_unaligned(),
+         crate::modal::editor_text(app, editor),
+      )
    };
    // Text that cannot be read is no empty box, which would move back.
    let Some(text) = text else {
@@ -158,7 +162,7 @@ pub(super) unsafe fn make_room(pane: usize, cx: usize) -> Option<super::room::Dr
       });
       return None;
    };
-   Some(super::room::begin(pane, &text))
+   Some(super::room::begin(id, &text))
 }
 
 unsafe extern "C" fn field_detour(
@@ -406,6 +410,15 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
    remember(pane, channel as u64);
    let Some(input) = INPUT.get() else { return };
    UI_THREAD.get_or_init(|| thread::current().id());
+   super::place::EDITOR.set(
+      // SAFETY: the pane owns its editor `Entity`, which opens with its id.
+      unsafe {
+         ptr::with_exposed_provenance::<u8>(pane)
+            .add(input.editor)
+            .cast::<u64>()
+            .read_unaligned()
+      },
+   );
    let window = ptr::with_exposed_provenance::<*const usize>(window);
    // SAFETY: the located Rc is owned by the live Window. Its two reference
    // counts precede the activation byte, read on the only thread that sets it.

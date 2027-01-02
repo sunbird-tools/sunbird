@@ -46,9 +46,38 @@ impl AppIcon {
    }
 }
 
+/// Where the message box's row of buttons stands once plugins add some,
+/// `composer_buttons=` in the config.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComposerButtons {
+   /// Beside the text, as Discord has it.
+   #[default]
+   Beside,
+   Under,
+   Above,
+}
+
+impl ComposerButtons {
+   const fn name(self) -> &'static str {
+      match self {
+         Self::Beside => "beside",
+         Self::Under => "under",
+         Self::Above => "above",
+      }
+   }
+
+   fn parse(value: &str) -> Self {
+      match value.trim() {
+         "under" => Self::Under,
+         "above" => Self::Above,
+         _ => Self::Beside,
+      }
+   }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// The launcher.conf keys are flags by design, apart from the channel and the
-// icon; the launchers read them as plain booleans.
+// The launcher.conf keys are flags by design, apart from the channel, the icon
+// and the message box's buttons; the launchers read them as plain booleans.
 #[expect(clippy::struct_excessive_bools, reason = "the config's keys are flags")]
 pub struct LauncherConfig {
    /// The first-launch modal was answered or dismissed.
@@ -71,6 +100,7 @@ pub struct LauncherConfig {
    pub tray_icon:          bool,
    /// Let long drafts use the space below plugin buttons.
    pub wide_composer:      bool,
+   pub composer_buttons:   ComposerButtons,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:            Channel,
@@ -89,6 +119,7 @@ impl Default for LauncherConfig {
          developer_mode:     false,
          tray_icon:          true,
          wide_composer:      false,
+         composer_buttons:   ComposerButtons::Beside,
          channel:            Channel::Stable,
          icon:               AppIcon::Default,
       }
@@ -110,6 +141,10 @@ impl LauncherConfig {
          }
          if key.trim() == "icon" {
             config.icon = AppIcon::parse(value);
+            continue;
+         }
+         if key.trim() == "composer_buttons" {
+            config.composer_buttons = ComposerButtons::parse(value);
             continue;
          }
          let value = match value.trim() {
@@ -136,7 +171,7 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nupdate_themes={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\nwide_composer={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nupdate_themes={}\npatch_build_expiry={}\ndeveloper_mode={}\ntray_icon={}\nwide_composer={}\ncomposer_buttons={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
@@ -145,7 +180,8 @@ impl LauncherConfig {
          self.patch_build_expiry,
          self.developer_mode,
          self.tray_icon,
-         self.wide_composer
+         self.wide_composer,
+         self.composer_buttons.name()
       );
       text.push_str("channel=");
       text.push_str(self.channel.name());
@@ -309,6 +345,7 @@ mod tests {
    use super::{
       AppIcon,
       Channel,
+      ComposerButtons,
       LauncherConfig,
       Mutex,
       persist_channel,
@@ -355,6 +392,7 @@ mod tests {
             && !defaults.developer_mode
             && defaults.tray_icon
             && !defaults.wide_composer
+            && defaults.composer_buttons == ComposerButtons::Beside
             && defaults.channel == Channel::Stable
             && defaults.icon == AppIcon::Default
       );
@@ -372,6 +410,7 @@ mod tests {
          developer_mode:     true,
          tray_icon:          false,
          wide_composer:      true,
+         composer_buttons:   ComposerButtons::Above,
          channel:            Channel::Prerelease,
          icon:               AppIcon::Custom,
       };
@@ -396,5 +435,13 @@ mod tests {
          AppIcon::Discord
       );
       assert_eq!(LauncherConfig::parse("icon=round\n").icon, AppIcon::Default);
+      assert_eq!(
+         LauncherConfig::parse("composer_buttons = under\r\n").composer_buttons,
+         ComposerButtons::Under
+      );
+      assert_eq!(
+         LauncherConfig::parse("composer_buttons=left\n").composer_buttons,
+         ComposerButtons::Beside
+      );
    }
 }

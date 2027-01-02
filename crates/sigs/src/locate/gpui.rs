@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 pub mod composer_input;
+pub mod rich_text_lines;
 
 use phoenix_hook::{
    arm64::Insn,

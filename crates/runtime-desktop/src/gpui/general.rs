@@ -18,35 +18,29 @@ use super::{
    ChannelStep,
    RawDiv,
    RELEASE,
+   SELECT_FN_VTBL,
+   gpui_px,
+   native_select,
+   register_action,
 };
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::PoisonError;
 #[cfg(any(windows, target_os = "linux"))]
 use super::{
    DiscordStep,
-   SELECT_FN_VTBL,
    UI_STATE,
    fraction,
-   native_select,
-   register_action,
 };
+use crate::config::ComposerButtons;
 
 pub(super) const SERVER_INVITE: &str = "https://discord.gg/HuJbSbZctZ";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
-   if crate::composer::room::supported() {
+   if crate::composer::place::supported() {
       root = heading(b, root, "Chat");
-      let card = b.card(12.0, 16.0, 8.0, 0.20);
-      let switch = b.switch_row(
-         "sunbird-wide-composer",
-         "Expand long drafts",
-         Some("Use the full width below plugin buttons when your message wraps."),
-         crate::config::load().wide_composer,
-         Action::SetWideComposer,
-      );
-      root = b.push_div(root, b.push_div(card, switch));
+      root = b.push_div(root, chat_card(b));
    }
    root = heading(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
@@ -61,6 +55,83 @@ fn heading(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {
       root = b.push_div(root, label);
    }
    root
+}
+
+/// Where the message box's buttons stand once plugins add some.
+fn chat_card(b: &Builder) -> RawDiv {
+   const PLACES: [(&str, ComposerButtons); 3] = [
+      ("Beside the text", ComposerButtons::Beside),
+      ("Under the text", ComposerButtons::Under),
+      ("Above the text", ComposerButtons::Above),
+   ];
+   let config = crate::config::load();
+   let chosen = |place| place == config.composer_buttons;
+   let expands = crate::composer::room::supported();
+   let about = match config.composer_buttons {
+      ComposerButtons::Beside if expands && config.wide_composer => {
+         "The buttons share the first line with your text."
+      },
+      ComposerButtons::Beside => "The buttons take their width from every line of your text.",
+      ComposerButtons::Under => "The buttons have a row of their own below your text.",
+      ComposerButtons::Above => "The buttons have a row of their own above your text.",
+   };
+   let mut row = b.h_row(12.0, true);
+   // The padding of Discord's own rows with a button.
+   b.style_div(&mut row, |s| {
+      s.length(s.at.padding[0], gpui_px(12.0));
+      s.length(s.at.padding[2], gpui_px(12.0));
+   });
+   row = b.push_div(row, b.text_block("Message box with plugin buttons", about));
+   let select = native_select(
+      "sunbird-composer-buttons",
+      &PLACES.map(|(label, _)| label),
+      PLACES.iter().position(|&(_, place)| chosen(place)),
+      &raw const SELECT_FN_VTBL,
+      register_action(Action::Choose(
+         PLACES
+            .map(|(_, place)| Action::SetComposerButtons(place))
+            .to_vec(),
+      )),
+   );
+   let mut wrap = b.raw_div();
+   if let Some(mut select) = select
+      && b.push_any(&mut wrap, &mut select)
+   {
+      b.style_div(&mut wrap, |s| s.length(s.at.size[0], gpui_px(190.0)));
+      row = b.push_div(row, wrap);
+   } else {
+      for (label, place) in PLACES {
+         let variant = if chosen(place) {
+            BtnVariant::Primary
+         } else {
+            BtnVariant::Secondary
+         };
+         row = b.push_button(
+            row,
+            label,
+            label,
+            variant,
+            BtnSize::Small,
+            Action::SetComposerButtons(place),
+         );
+      }
+   }
+   let mut card = b.push_div(b.card(12.0, 16.0, 8.0, 0.20), row);
+   // Under or above the text, the buttons leave it the full width anyway.
+   if chosen(ComposerButtons::Beside) && expands {
+      card = b.push_div(card, b.divider());
+      card = b.push_div(
+         card,
+         b.switch_row(
+            "sunbird-wide-composer",
+            "Expand long drafts",
+            Some("Only the first line stops at the buttons, the others use the full width."),
+            config.wide_composer,
+            Action::SetWideComposer,
+         ),
+      );
+   }
+   card
 }
 
 /// Discord's staff switches, Sunbird's developer mode, and the runtime

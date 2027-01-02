@@ -120,6 +120,11 @@ unsafe fn observed(a0: *const u8, a1: *const u8, a2: *mut c_void, a3: *mut c_voi
    unsafe { (ORIGINAL.wait())(a0, a1, a2, a3) }
 }
 
+/// Whether [`focus`] can work in this build.
+pub fn focuses() -> bool {
+   FOCUS.get().is_some() && ORIGINAL.get().is_some()
+}
+
 /// Gives the editor `entity` the focus of `window` as `Window::focus` does,
 /// by its `FocusId` in the window's focused slot, which GPUI's next draw
 /// hands to focus listeners. Nothing happens, and it returns false, before the

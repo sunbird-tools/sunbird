@@ -682,6 +682,7 @@ enum Action {
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
    SetTrayIcon,
    SetWideComposer,
+   SetComposerButtons(crate::config::ComposerButtons),
    SetThemeUpdates,
    /// The Prerelease Channel switch, which `channel_gate` may hold back.
    SetPrerelease,
@@ -955,6 +956,12 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::ChooseAppIcon => crate::app_icon::choose(),
          Action::ResetAppIcon(to) => crate::app_icon::reset(to),
+         Action::SetComposerButtons(place) => {
+            crate::config::update(|config| config.composer_buttons = place);
+            std::thread::spawn(crate::config::save_switch_or_report);
+            crate::composer::room::refresh();
+            crate::settings::refresh();
+         },
          #[cfg(any(windows, target_os = "linux"))]
          Action::DiscordUpdate(step) => general::run_discord_step(step),
          Action::RefreshCatalog => {

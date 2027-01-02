@@ -310,7 +310,8 @@ unsafe fn enter(call: &Call) -> Leave {
    let lensing = super::lensing();
    let room = crate::rail_row::placement();
    let marking = crate::edits::clicking();
-   if adding() || !(inspecting || styling || marking || lensing || room.is_some()) {
+   let composing = crate::composer::place::lays_out();
+   if adding() || !(inspecting || styling || marking || lensing || composing || room.is_some()) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
@@ -327,6 +328,19 @@ unsafe fn enter(call: &Call) -> Leave {
    if marking {
       // SAFETY: the window and Div belong to this layout call.
       unsafe { mark_edited(window, div) };
+   }
+   if composing
+      // SAFETY: as above.
+      && let Some((_, crate::composer::place::AROUND, _)) = unsafe { own_name(window, div) }
+   {
+      // SAFETY: the live `Div`, before child layout.
+      let placed = unsafe { crate::composer::place::lay_out(div) };
+      if placed.is_none() && crate::composer::place::wanted() {
+         static TOLD: std::sync::Once = std::sync::Once::new();
+         TOLD.call_once(|| {
+            log::warn!("message box: its row has other parts than known, it stays beside the text");
+         });
+      }
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };

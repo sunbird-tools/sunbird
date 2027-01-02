@@ -409,9 +409,20 @@ const unsafe fn items<'a>(children: *mut u8) -> &'a mut [RawAnyElement] {
 /// `div` is null or a live `Div` whose children no one changes while the
 /// slice lives.
 pub unsafe fn children<'a>(div: *mut u8) -> Option<&'a [RawAnyElement]> {
+   // SAFETY: the caller's guarantee.
+   unsafe { children_mut(div) }.map(|children| &*children)
+}
+
+/// The children of the `Div` at `div`, to put other elements in their places.
+///
+/// # Safety
+///
+/// `div` is null or a live `Div` whose children no one else touches while the
+/// slice lives.
+pub unsafe fn children_mut<'a>(div: *mut u8) -> Option<&'a mut [RawAnyElement]> {
    let layout = gpui::layout()?;
    // SAFETY: the caller's live `Div`, at the decoded children offset.
-   (!div.is_null()).then(|| &*unsafe { items(div.add(layout.div.children)) })
+   (!div.is_null()).then(|| unsafe { items(div.add(layout.div.children)) })
 }
 
 /// Where each of `children` keeps its `Div`, if it is one, a `Stateful<Div>`
