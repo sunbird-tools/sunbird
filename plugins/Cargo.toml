@@ -73,6 +73,7 @@ members  = [
   "questify",
   "quick-delete",
   "quick-mention",
+  "quick-reply",
   "read-all",
   "reply-timestamp",
   "reverse-image-search",
