@@ -527,7 +527,12 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
    [
       (
          &layout::DIV,
-         sheet.is_some_and(lays_out) || inspecting() || crate::edits::clicking() || lens || row,
+         sheet.is_some_and(lays_out)
+            || inspecting()
+            || crate::edits::clicking()
+            || lens
+            || row
+            || (crate::composer::hiding() && supported()),
       ),
       // The request also reads the rem size, which painted `px` follow.
       (
@@ -728,6 +733,8 @@ struct Flushed {
    recording:  bool,
    /// Extra paints needed outside a theme.
    paints:     (bool, bool, bool, bool, bool, bool),
+   /// Whether hidden views need the container layout hook.
+   hidden:     bool,
    /// Whether they went in for the body's padding.
    padding:    bool,
 }
@@ -791,15 +798,17 @@ impl Flushed {
          voicing(),
       );
       let paints_changed = std::mem::replace(&mut self.paints, paints) != paints;
+      let hidden = crate::composer::hiding();
+      let hidden_changed = std::mem::replace(&mut self.hidden, hidden) != hidden;
       let padding = padding();
       let padded = std::mem::replace(&mut self.padding, padding) != padding;
       let lit = LIT_CHANGED.swap(false, Ordering::AcqRel) || padded;
       if same {
-         if recording != self.recording || paints_changed || padded {
+         if recording != self.recording || paints_changed || hidden_changed || padded {
             self.recording = recording;
             sync(sheet(|_| true).as_deref().map(Deref::deref));
          }
-         return fonts || lit || paints_changed;
+         return fonts || lit || paints_changed || hidden_changed;
       }
       self.recording = recording;
       self.generation += 1;

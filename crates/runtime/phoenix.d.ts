@@ -2227,9 +2227,13 @@ declare namespace Phoenix {
     }): FloatingPanelHandle;
     /// Hides every Phoenix view matching `accessibilityId` (e.g. `"composer.gift"` or
     /// `"Record Voice Message"`) by omitting it from its parent's child list. Call the returned
-    /// function to restore it. Desktop only knows `"composer.gift"`, `"dm.call"` (which there
-    /// takes the DM header's video call button with it), and the DM list's `"dm.nitro"`,
-    /// `"dm.shop"` and `"dm.quests"` rows.
+    /// function to restore it. Desktop knows `"composer.gift"`, `"dm.call"` (which there takes
+    /// the DM header's video call button with it), the DM list's `"dm.nitro"`, `"dm.shop"` and
+    /// `"dm.quests"` rows, the server list's `"rail.discover"` row, the message box's
+    /// `"composer.apps"`, `"composer.emoji"`, `"composer.stickers"` and `"composer.gifs"` buttons,
+    /// the message menu's `"message.menu.tts"`, `"message.menu.apps"` and
+    /// `"message.menu.share-link"` rows, and the profile's `"profile.wishlist"` tab,
+    /// `"profile.styles"` sidebar and `"profile.shop"` button.
     hide(accessibilityId: string): Remover;
     /// Hides the count of pending friend requests (the DM list's Friends row, the inbox's Friends
     /// tab, the Friends page's Pending tab and their share of the Home button's count) or message

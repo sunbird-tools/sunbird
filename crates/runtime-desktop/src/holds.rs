@@ -25,6 +25,7 @@ use crate::{
       Timer,
    },
    composer,
+   context_menu,
    custom_sounds::Clip,
    counts::{
       self,
@@ -71,6 +72,7 @@ pub enum Hold {
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
+   HiddenMenuRow(context_menu::MenuRow),
    NoF1,
    Spotify(Tweak),
    SpotifyPremium,
@@ -127,7 +129,9 @@ impl Hold {
          Self::IdleTimeout(_) => "idle timeout",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
-         Self::HiddenRow(_) => "DM list rows",
+         Self::HiddenRow(row) if row.is_dm() => "DM list rows",
+         Self::HiddenRow(_) => "hidden views",
+         Self::HiddenMenuRow(_) => "message menu rows",
          Self::NoF1 => "F1 key",
          Self::Spotify(_) => "Spotify",
          Self::SpotifyPremium => "Spotify profile",
@@ -221,6 +225,22 @@ pub fn silent_alert(ids: [u64; 2]) -> bool {
       .any(|entry| matches!(entry.hold, Hold::SilentAlert(id) if ids.contains(&id)))
 }
 
+/// The hold for a view id `phoenix.ui.hide` takes, when it names one.
+pub fn hidden(id: &str) -> Option<Hold> {
+   Some(match id {
+      "composer.gift" => Hold::HiddenGift,
+      "dm.call" => Hold::HiddenCalls,
+      _ => match composer::Row::named(id) {
+         Some(row) => Hold::HiddenRow(row),
+         None => Hold::HiddenMenuRow(context_menu::MenuRow::named(id)?),
+      },
+   })
+}
+
+fn hidden_ready(row: composer::Row) -> bool {
+   crate::elements::supported() || (row.is_dm() && composer::buttons::ids_hooked())
+}
+
 /// Takes `hold` for plugin `owner`, or `None` where this build lacks it.
 pub fn take(owner: &str, hold: Hold) -> Option<u64> {
    let taken = match hold {
@@ -298,7 +318,8 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::StreamQuality => stream::ready(),
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
-      Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
+      Hold::HiddenRow(row) => hidden_ready(row),
+      Hold::HiddenMenuRow(_) => context_menu::supports(phoenix_runtime::MenuTarget::Message),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       Hold::YoutubeEmbedAds | Hold::YoutubeEmbedUnblock => crate::embed_script::hooked(),
@@ -391,6 +412,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::SuperReactions
          | Hold::HiddenCalls
          | Hold::HiddenRow(_)
+         | Hold::HiddenMenuRow(_)
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::SilentAlert(_)
@@ -528,6 +550,9 @@ fn apply(held: &[Held]) {
    call_buttons::hide(held.iter().any(|entry| entry.hold == Hold::HiddenCalls));
    composer::hide_rows(held.iter().filter_map(|entry| {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
+   }));
+   context_menu::hide_rows(held.iter().filter_map(|entry| {
+      if let Hold::HiddenMenuRow(row) = entry.hold { Some(row) } else { None }
    }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
    #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]

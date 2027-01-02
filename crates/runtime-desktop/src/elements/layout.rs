@@ -14,7 +14,9 @@ use std::{
    cell::{
       Cell,
       LazyCell,
+      RefCell,
    },
+   collections::BTreeMap,
    ptr,
    rc::Rc,
    sync::{
@@ -93,6 +95,17 @@ thread_local! {
    static ADDING: Cell<u32> = const { Cell::new(0) };
    /// The rem size the layout engine was last handed.
    static REM: Cell<f32> = const { Cell::new(16.0) };
+   /// Each window's unnamed wrapper around `wys-panel` in a `profile-modal`.
+   static PROFILE_WRAPPER: RefCell<BTreeMap<usize, ProfileWrapper>> =
+      const { RefCell::new(BTreeMap::new()) };
+   /// The frame depth of `profile-modal` while its subtree is laid out.
+   static PROFILE_MODAL: Cell<Option<usize>> = const { Cell::new(None) };
+   /// Whether this layout root encountered `profile-modal`.
+   static PROFILE_MODAL_SEEN: Cell<bool> = const { Cell::new(false) };
+   /// Whether this layout root encountered `wys-panel`.
+   static PROFILE_PANEL_SEEN: Cell<bool> = const { Cell::new(false) };
+   /// The new profile styles panel and the modal max width it leaves behind.
+   static WYS_PANEL: Cell<Option<WysPanel>> = const { Cell::new(None) };
 }
 
 /// The ID of the workspace's body, under its title bar.
@@ -285,7 +298,11 @@ impl Drop for Leave {
          if let Some(depth) = depth {
             let _ = FRAMES.try_with(|frames| frames.try_borrow_mut().map(|mut f| f.truncate(depth)));
             if depth == 0 {
+               let window = WINDOW.try_with(Cell::get).unwrap_or(0);
                let _ = WINDOW.try_with(|cell| cell.set(0));
+               if end_profile_pass(window) {
+                  crate::accessories::invalidate_discord_windows();
+               }
             }
          }
          if adding {
@@ -306,10 +323,11 @@ unsafe fn enter(call: &Call) -> Leave {
    let mut leave = Leave::default();
    let inspecting = inspecting();
    let styling = sheet(lays_out).is_some();
+   let hiding = crate::composer::hiding();
    let lensing = super::lensing();
    let room = crate::rail_row::placement();
    let marking = crate::edits::clicking();
-   if adding() || !(inspecting || styling || marking || lensing || room.is_some()) {
+   if adding() || !(inspecting || styling || hiding || marking || lensing || room.is_some()) {
       return leave;
    }
    let [window, _, env, ..] = call.x;
@@ -329,7 +347,7 @@ unsafe fn enter(call: &Call) -> Leave {
    }
    // SAFETY: Discord's live window and the `Div` it is laying out.
    let lit = inspecting && unsafe { inspect(window, div) };
-   if styling {
+   if styling || hiding {
       // SAFETY: as above.
       unsafe { lay_out(&mut leave, window, div) };
    }
@@ -436,6 +454,7 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
    };
    if depth == 0 {
       let _ = WINDOW.try_with(|cell| cell.set(window));
+      begin_profile_pass();
    }
    if let Some(found) = FOUND.get()
       && !div.is_null()
@@ -625,6 +644,35 @@ unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
    };
    // SAFETY: the `Div`'s base style, as `interactivity` has it.
    let base = LazyCell::new(|| unsafe { Boxed::open(base, found) });
+   let own = has_id
+      .then(|| stack.name(stack.len().saturating_sub(1)))
+      .flatten();
+   let hiding = crate::composer::hiding();
+   let profile_styles = hiding && crate::composer::profile_styles_hidden();
+   let profile_modal = profile_styles && track_profile_modal(own, depth, stack);
+   hide_profile_styles(
+      profile_styles,
+      profile_modal,
+      depth,
+      found,
+      stack,
+      own,
+      &base,
+   );
+   let hidden = hiding
+      && (own.is_some_and(|id| crate::composer::row_hidden(id, stack.names(0)))
+         || crate::composer::profile_wishlist_hidden() && hide_profile_tab(stack, own, div)
+         || profile_styles
+            && own.is_none()
+            && in_profile_modal(stack, depth)
+            && frame_place(depth).is_some_and(|place| {
+               profile_wrapper(current_window()).is_some_and(|wrapper| wrapper.place == place)
+            }));
+   if hidden
+      && let Some(boxed) = base.as_ref()
+   {
+      write(&boxed.style, boxed.under, [Prop::Hidden].iter());
+   }
    let mut hover = None;
    let mut pressed = None;
    let styled = container(stack, depth, has_id, |rule| {
@@ -790,6 +838,501 @@ fn added(sheet: &Sheet, stack: Stack<'_>, since: usize, ending: Target) -> Optio
       gpui::push_any(&mut div, &mut text);
    }
    gpui::div_any(div)
+}
+
+/// Applies the profile styles hides for the frame being styled.
+fn hide_profile_styles<F: FnOnce() -> Option<Boxed>>(
+   profile_styles: bool,
+   profile_modal: bool,
+   depth: usize,
+   found: &Found,
+   stack: Stack<'_>,
+   own: Option<&[u8]>,
+   base: &LazyCell<Option<Boxed>, F>,
+) {
+   if !profile_styles {
+      return;
+   }
+   let _ = FRAMES.try_with(|frames| {
+      if let Ok(mut frames) = frames.try_borrow_mut()
+         && let Some(frame) = frames.get_mut(depth)
+      {
+         frame.id_len = stack.len();
+         frame.named = own.is_some();
+      }
+   });
+   if own == Some(b"wys-panel".as_slice()) {
+      let _ = PROFILE_PANEL_SEEN.try_with(|seen| seen.set(true));
+      remember_profile_wrapper(stack, depth);
+   }
+   if profile_modal
+      && let Some(boxed) = base.as_ref()
+   {
+      round_profile_surface(stack, depth, &boxed.style);
+   }
+   if profile_modal {
+      WYS_PANEL.set(None);
+   } else if stack.names(0).any(|name| name == b"ProfileThemeSurface".as_slice()) {
+      let modal = modal_id(stack);
+      if WYS_PANEL.get().is_some_and(|panel| panel.modal != modal) {
+         WYS_PANEL.set(None);
+      }
+   }
+   if has_wys_marker(stack)
+      && let Some(panel) = find_wys_panel(depth, found, stack, modal_id(stack))
+   {
+      let panel = match WYS_PANEL.get() {
+         Some(old) if old.same(&panel) => old,
+         _ => panel,
+      };
+      if WYS_PANEL.replace(Some(panel)) != Some(panel) {
+         crate::accessories::invalidate_discord_windows();
+      }
+   }
+   let Some(panel) = WYS_PANEL.get() else {
+      return;
+   };
+   let current = path_hash(stack, depth);
+   if depth == panel.depth && current == Some(panel.hash) {
+      if let Some(boxed) = base.as_ref() {
+         write(&boxed.style, boxed.under, [Prop::Hidden].iter());
+      }
+   } else if depth == panel.parent_depth
+      && current == Some(panel.parent_hash)
+      && let Some(boxed) = base.as_ref()
+   {
+      let width = fixed_width(&boxed.style);
+      let _ = FRAMES.try_with(|frames| {
+         if let Ok(mut frames) = frames.try_borrow_mut()
+            && let Some(frame) = frames.get_mut(depth)
+         {
+            frame.width = width;
+         }
+      });
+      boxed
+         .style
+         .length(boxed.style.at.max_size[0], gpui::gpui_px(panel.max_width));
+   }
+}
+
+const HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const HASH_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn hash_bytes(hash: &mut u64, bytes: &[u8]) {
+   for &byte in bytes {
+      *hash = (*hash ^ u64::from(byte)).wrapping_mul(HASH_PRIME);
+   }
+   *hash = (*hash ^ 0xFF).wrapping_mul(HASH_PRIME);
+}
+
+/// A hash of the first `len` names on an ID stack, to recognize a
+/// container between passes.
+fn stack_hash(stack: Stack<'_>, len: usize) -> u64 {
+   let mut hash = HASH_OFFSET;
+   for index in 0..len.min(stack.len()) {
+      if let Some(name) = stack.name(index) {
+         hash_bytes(&mut hash, name);
+      }
+   }
+   hash
+}
+
+/// The ID path of the modal containing the stack.
+fn modal_id(stack: Stack<'_>) -> u64 {
+   let end = (0..stack.len())
+      .rev()
+      .find(|&index| stack.name(index) == Some(b"mana-modal-content".as_slice()))
+      .map_or(0, |index| index + 1);
+   stack_hash(stack, end)
+}
+
+/// A hash of the IDs and child positions of the containers up to `depth`.
+fn path_hash(stack: Stack<'_>, depth: usize) -> Option<u64> {
+   FRAMES
+      .try_with(|frames| path_hash_in(stack, &frames.try_borrow().ok()?, depth))
+      .ok()
+      .flatten()
+}
+
+fn path_hash_in(stack: Stack<'_>, frames: &[Frame], depth: usize) -> Option<u64> {
+   let mut hash = stack_hash(stack, frames.get(depth)?.id_len);
+   for frame in frames.get(..=depth)? {
+      let (index, total) = frame.place.unwrap_or((u32::MAX, u32::MAX));
+      hash_bytes(&mut hash, &index.to_le_bytes());
+      hash_bytes(&mut hash, &total.to_le_bytes());
+   }
+   Some(hash)
+}
+
+/// Whether the stack is inside the new profile styles sidebar.
+fn has_wys_marker(stack: Stack<'_>) -> bool {
+   stack
+      .names(0)
+      .any(|name| name.starts_with(b"wys-") || name == b"pe-try-style-open")
+}
+
+/// A fixed pixel length in a style field.
+fn fixed_px(style: &Style, field: usize) -> Option<f32> {
+   let word = style.read::<u64>(field)?;
+   (word.trailing_zeros() >= 32).then(|| f32::from_bits((word >> 32) as u32))
+}
+
+/// A container's fixed size or its maximum width.
+fn fixed_width(style: &Style) -> Option<f32> {
+   fixed_px(style, style.at.size[0]).or_else(|| fixed_px(style, style.at.max_size[0]))
+}
+
+/// A live `Div`'s base style.
+///
+/// # Safety
+/// `div` is a live `Div` being laid out.
+unsafe fn div_style(div: *mut u8, found: &Found) -> Option<Style> {
+   // SAFETY: a laid-out `Div` boxes its `Interactivity`.
+   let interactivity = unsafe {
+      div.add(found.gpui.div.interactivity).cast::<*mut u8>().read_unaligned()
+   };
+   if interactivity.is_null() {
+      return None;
+   }
+   // SAFETY: the live `Div`'s boxed base style.
+   unsafe { base_style(interactivity) }
+}
+
+/// The unnamed wrapper around `wys-panel` in a legacy `profile-modal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProfileWrapper {
+   modal: u64,
+   place: (u32, u32),
+}
+
+/// The new profile styles sidebar column and the modal max width it leaves.
+#[derive(Clone, Copy, PartialEq)]
+struct WysPanel {
+   modal:        u64,
+   depth:        usize,
+   hash:         u64,
+   parent_depth: usize,
+   parent_hash:  u64,
+   parent_width: f32,
+   width:        f32,
+   max_width:    f32,
+}
+
+impl WysPanel {
+   const fn same(&self, other: &Self) -> bool {
+      self.modal == other.modal
+         && self.depth == other.depth
+         && self.hash == other.hash
+         && self.parent_depth == other.parent_depth
+         && self.parent_hash == other.parent_hash
+         && self.parent_width.to_bits() == other.parent_width.to_bits()
+         && self.width.to_bits() == other.width.to_bits()
+         && self.max_width.to_bits() == other.max_width.to_bits()
+   }
+}
+
+/// The sidebar column that holds the new profile styles panel.
+fn find_wys_panel(
+   depth: usize,
+   found: &Found,
+   stack: Stack<'_>,
+   modal: u64,
+) -> Option<WysPanel> {
+   /// Fixed-width columns up to here can be the styles sidebar; the modal
+   /// frame itself is wider.
+   const SIDEBAR_MAX_WIDTH: f32 = 500.0;
+   let modal_at = (0..stack.len())
+      .rev()
+      .find(|&index| stack.name(index) == Some(b"mana-modal-content".as_slice()))?;
+   FRAMES
+      .try_with(|frames| {
+         let frames = frames.try_borrow().ok()?;
+         for (index, frame) in frames.iter().take(depth).enumerate() {
+            if frame.div == 0 || frame.id_len <= modal_at {
+               continue;
+            }
+            // SAFETY: the live ancestor `Div` in the frame stack.
+            let Some(style) = (unsafe { div_style(frame.div as *mut u8, found) }) else {
+               continue;
+            };
+            let Some(width) = fixed_px(&style, style.at.size[0])
+               .filter(|&width| width > 0.0 && width <= SIDEBAR_MAX_WIDTH)
+            else {
+               continue;
+            };
+            let parent = frames.get(index.checked_sub(1)?)?;
+            if parent.div == 0 {
+               return None;
+            }
+            let parent_width = if let Some(width) = parent.width {
+               width
+            } else {
+               // SAFETY: the live parent `Div` in the frame stack.
+               let parent_style = unsafe { div_style(parent.div as *mut u8, found) }?;
+               fixed_width(&parent_style)?
+            };
+            if parent_width <= width {
+               return None;
+            }
+            return Some(WysPanel {
+               modal,
+               depth: index,
+               hash: path_hash_in(stack, &frames, index)?,
+               parent_depth: index - 1,
+               parent_hash: path_hash_in(stack, &frames, index - 1)?,
+               parent_width,
+               width,
+               max_width: parent_width - width,
+            });
+         }
+         None
+      })
+      .ok()
+      .flatten()
+}
+
+/// The window currently laying out on this thread.
+fn current_window() -> usize {
+   WINDOW.try_with(Cell::get).unwrap_or(0)
+}
+
+/// The wrapper remembered for `window`, if any.
+fn profile_wrapper(window: usize) -> Option<ProfileWrapper> {
+   PROFILE_WRAPPER
+      .try_with(|wrappers| wrappers.borrow().get(&window).copied())
+      .ok()
+      .flatten()
+}
+
+/// Replaces `window`'s wrapper record, returning whether it changed.
+fn set_profile_wrapper(window: usize, wrapper: ProfileWrapper) -> bool {
+   PROFILE_WRAPPER
+      .try_with(|wrappers| {
+         let mut wrappers = wrappers.borrow_mut();
+         if wrappers.get(&window) == Some(&wrapper) {
+            false
+         } else {
+            wrappers.insert(window, wrapper);
+            true
+         }
+      })
+      .unwrap_or(false)
+}
+
+/// Removes `window`'s wrapper record, returning whether one was present.
+fn clear_profile_wrapper(window: usize) -> bool {
+   PROFILE_WRAPPER
+      .try_with(|wrappers| wrappers.borrow_mut().remove(&window).is_some())
+      .unwrap_or(false)
+}
+
+/// Starts tracking a layout root without dropping the wrapper remembered for
+/// an open profile modal.
+fn begin_profile_pass() {
+   let _ = PROFILE_MODAL.try_with(|cell| cell.set(None));
+   let _ = PROFILE_MODAL_SEEN.try_with(|cell| cell.set(false));
+   let _ = PROFILE_PANEL_SEEN.try_with(|cell| cell.set(false));
+}
+
+/// Ends a layout root. Returns whether the wrapper of `window` was cleared
+/// because a `profile-modal` subtree laid out without `wys-panel`.
+fn end_profile_pass(window: usize) -> bool {
+   let _ = PROFILE_MODAL.try_with(|cell| cell.set(None));
+   let modal = PROFILE_MODAL_SEEN.try_with(Cell::get).unwrap_or(false);
+   let panel = PROFILE_PANEL_SEEN.try_with(Cell::get).unwrap_or(true);
+   if !modal || panel {
+      return false;
+   }
+   clear_profile_wrapper(window)
+}
+
+/// Whether the container at `depth` is inside `profile-modal`, tracking the
+/// modal's frame depth as its subtree is laid out.
+fn track_profile_modal(own: Option<&[u8]>, depth: usize, stack: Stack<'_>) -> bool {
+   if own == Some(b"profile-modal".as_slice()) {
+      let window = current_window();
+      let id = stack_hash(stack, stack.len());
+      let _ = PROFILE_WRAPPER.try_with(|wrappers| {
+         let mut wrappers = wrappers.borrow_mut();
+         if wrappers.get(&window).is_some_and(|wrapper| wrapper.modal != id) {
+            wrappers.remove(&window);
+         }
+      });
+      let _ = PROFILE_MODAL_SEEN.try_with(|seen| seen.set(true));
+      let _ = PROFILE_MODAL.try_with(|cell| cell.set(Some(depth)));
+      return true;
+   }
+   let Some(modal) = PROFILE_MODAL.try_with(Cell::get).ok().flatten() else {
+      return false;
+   };
+   if depth > modal {
+      return true;
+   }
+   let _ = PROFILE_MODAL.try_with(|cell| cell.set(None));
+   false
+}
+
+/// Whether the container at `depth` is an unnamed child of `profile-modal`.
+fn in_profile_modal(stack: Stack<'_>, depth: usize) -> bool {
+   FRAMES
+      .try_with(|frames| {
+         let frames = frames.try_borrow().ok()?;
+         let parent = frames.get(depth.checked_sub(1)?)?;
+         (parent.named
+            && stack.name(parent.id_len.checked_sub(1)?) == Some(b"profile-modal".as_slice()))
+         .then_some(())
+      })
+      .ok()
+      .flatten()
+      .is_some()
+}
+
+/// Remembers the unnamed wrapper around the profile styles panel when
+/// `wys-panel` is laid out directly inside it. The wrapper is laid out before
+/// its child, so the redraw hides it on the next pass.
+fn remember_profile_wrapper(stack: Stack<'_>, depth: usize) {
+   let window = current_window();
+   let wrapper = FRAMES
+      .try_with(|frames| {
+         let frames = frames.try_borrow().ok()?;
+         let wrapper = frames.get(depth.checked_sub(1)?)?;
+         let modal = frames.get(depth.checked_sub(2)?)?;
+         let in_modal = modal.named
+            && stack.name(modal.id_len.checked_sub(1)?) == Some(b"profile-modal".as_slice());
+         if wrapper.named || !in_modal {
+            return None;
+         }
+         Some(ProfileWrapper {
+            modal: stack_hash(stack, modal.id_len),
+            place: wrapper.place?,
+         })
+      })
+      .ok()
+      .flatten();
+   if let Some(wrapper) = wrapper
+      && set_profile_wrapper(window, wrapper)
+   {
+      crate::accessories::invalidate_discord_windows();
+   }
+}
+
+/// The place among its parent's children of the container at `depth`, while
+/// it is laid out.
+fn frame_place(depth: usize) -> Option<(u32, u32)> {
+   FRAMES
+      .try_with(|frames| frames.try_borrow().ok()?.get(depth)?.place)
+      .ok()
+      .flatten()
+}
+
+/// Whether the container at `div` is a profile tab item carrying the
+/// Wishlist label. The tab bar gives each item the same ID, `el`.
+fn hide_profile_tab(stack: Stack<'_>, own: Option<&[u8]>, div: *mut u8) -> bool {
+   if own != Some(b"el".as_slice())
+      || !stack.names(0).any(|name| name == b"profile-tab-list")
+   {
+      return false;
+   }
+   // SAFETY: `div` is the live `Div` being laid out, before its children are
+   // read.
+   let Some(children) = (unsafe { crate::views::children(div) }) else {
+      return false;
+   };
+   has_label(children, wishlist_label().as_bytes())
+}
+
+/// Discord's text for the Wishlist tab label, in the language it shows.
+fn wishlist_label() -> String {
+   const KEY: &str = "USER_PROFILE_WISHLIST";
+   let hash = crate::discord_text::xxh64(KEY.as_bytes());
+   crate::settings::translated(KEY, hash, "Wishlist")
+      .filter(|text| !text.is_empty())
+      .unwrap_or_else(|| "Wishlist".to_owned())
+}
+
+/// Whether any of `children` is a GPUI text element showing `wanted`.
+fn has_label(children: &[RawAnyElement], wanted: &[u8]) -> bool {
+   use crate::os::DesktopOs as _;
+   children.iter().any(|child| {
+      // SAFETY: a live `AnyElement` is four words.
+      let words = unsafe {
+         std::ptr::read_unaligned(std::ptr::from_ref(child).cast::<[usize; 4]>())
+      };
+      let data = words[1];
+      data != 0
+         && data.is_multiple_of(8)
+         && crate::os::Os::read_memory(data, 0x80)
+            .is_some_and(|bytes| text_matches(&bytes, wanted))
+   })
+}
+
+/// Whether `bytes`, a GPUI element's data, holds a `SharedString` showing
+/// `wanted`.
+fn text_matches(bytes: &[u8], wanted: &[u8]) -> bool {
+   use crate::os::DesktopOs as _;
+   (0..bytes.len().saturating_sub(size_of::<SharedString>() - 1)).any(|at| {
+      // SAFETY: `at` leaves a whole `SharedString` in the slice.
+      let Some((text, len)) = (unsafe { SharedString::text_at(bytes.as_ptr().add(at)) }) else {
+         return false;
+      };
+      len == wanted.len()
+         && crate::os::Os::read_memory(text.addr(), len).is_some_and(|text| text == wanted)
+   })
+}
+
+/// Whether the container at `depth` is the profile modal surface beside the
+/// remembered wrapper around its hidden styles sidebar.
+fn beside_profile_wrapper(stack: Stack<'_>, depth: usize) -> bool {
+   let Some(wrapper) = profile_wrapper(current_window()) else {
+      return false;
+   };
+   let Some(place) = frame_place(depth) else {
+      return false;
+   };
+   if place == wrapper.place
+      || place.1 != wrapper.place.1
+      || place.0.abs_diff(wrapper.place.0) != 1
+   {
+      return false;
+   }
+   FRAMES
+      .try_with(|frames| {
+         let frames = frames.try_borrow().ok()?;
+         let parent = frames.get(depth.checked_sub(1)?)?;
+         if !parent.named
+            || stack.name(parent.id_len.checked_sub(1)?) != Some(b"profile-modal".as_slice())
+            || stack_hash(stack, parent.id_len) != wrapper.modal
+         {
+            return None;
+         }
+         Some(())
+      })
+      .ok()
+      .flatten()
+      .is_some()
+}
+
+/// Rounds the profile modal surface beside the hidden styles sidebar.
+fn round_profile_surface(stack: Stack<'_>, depth: usize, style: &Style) {
+   if beside_profile_wrapper(stack, depth) {
+      round_left_corners(style);
+   }
+}
+
+/// Copies the right corners' radii onto the left, for a surface inside the
+/// profile modal whose left corners sat against the hidden styles sidebar.
+fn round_left_corners(style: &Style) {
+   let at = style.at;
+   let read = |corner: usize| style.read::<u64>(at.corner_radii[corner]).unwrap_or(0);
+   let zero = |word: u64| {
+      word == 0xFFFF_FFFE || word == 0xFFFF_FFFF || f32::from_bits((word >> 32) as u32) == 0.0
+   };
+   let (top_left, top_right, bottom_right, bottom_left) =
+      (read(0), read(1), read(2), read(3));
+   if zero(top_left) && zero(bottom_left) && !zero(top_right) && !zero(bottom_right) {
+      style.length(at.corner_radii[0], top_right);
+      style.length(at.corner_radii[3], bottom_right);
+   }
 }
 
 /// A boxed `StyleRefinement`, and the solid color a tint takes, from before
@@ -1176,6 +1719,81 @@ mod tests {
       },
    };
 
+   /// The wrapper record survives redraws of the same profile modal and
+   /// unrelated roots, and clears when that window lays out a profile modal
+   /// without its styles panel or a different modal takes over.
+   #[test]
+   fn a_profile_wrapper_survives_its_layout_pass() {
+      let _guard = crate::mana_theme::tests::TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let bytes = stack(&[Some("profile-modal")]);
+      let stack = Stack::new(&bytes);
+      let modal = Some(b"profile-modal".as_slice());
+      let window = 7;
+      WINDOW.set(window);
+      PROFILE_MODAL.set(None);
+      PROFILE_MODAL_SEEN.set(false);
+      PROFILE_PANEL_SEEN.set(false);
+      PROFILE_WRAPPER.with(|wrappers| wrappers.borrow_mut().clear());
+      let id = stack_hash(stack, stack.len());
+
+      begin_profile_pass();
+      assert!(track_profile_modal(modal, 2, stack));
+      let wrapper = ProfileWrapper { modal: id, place: (1, 3) };
+      set_profile_wrapper(window, wrapper);
+      PROFILE_PANEL_SEEN.set(true);
+      assert!(!end_profile_pass(window));
+      assert_eq!(profile_wrapper(window), Some(wrapper));
+
+      // An unrelated root in the same window leaves the record alone.
+      begin_profile_pass();
+      assert!(!track_profile_modal(None, 0, stack));
+      assert!(!end_profile_pass(window));
+      assert_eq!(profile_wrapper(window), Some(wrapper));
+
+      // A redraw of the modal reaches its panel and keeps the record.
+      begin_profile_pass();
+      assert!(!track_profile_modal(None, 0, stack));
+      assert!(track_profile_modal(modal, 2, stack));
+      PROFILE_PANEL_SEEN.set(true);
+      assert_eq!(profile_wrapper(window), Some(wrapper));
+      assert!(!end_profile_pass(window));
+      assert_eq!(profile_wrapper(window), Some(wrapper));
+
+      // Each window remembers its own wrapper and clearing one leaves the
+      // other alone.
+      let other_window = window + 1;
+      let other_wrapper = ProfileWrapper { modal: id, place: (2, 4) };
+      WINDOW.set(other_window);
+      set_profile_wrapper(other_window, other_wrapper);
+      assert_eq!(profile_wrapper(window), Some(wrapper));
+      assert_eq!(profile_wrapper(other_window), Some(other_wrapper));
+
+      begin_profile_pass();
+      assert!(track_profile_modal(modal, 2, stack));
+      PROFILE_PANEL_SEEN.set(true);
+      assert!(!end_profile_pass(other_window));
+      assert_eq!(profile_wrapper(window), Some(wrapper));
+      assert_eq!(profile_wrapper(other_window), Some(other_wrapper));
+
+      // A profile modal without its panel clears only its window's record.
+      begin_profile_pass();
+      assert!(track_profile_modal(modal, 2, stack));
+      assert!(end_profile_pass(other_window));
+      assert_eq!(profile_wrapper(window), Some(wrapper));
+      assert_eq!(profile_wrapper(other_window), None);
+
+      // A different modal ID clears only that window's old record.
+      WINDOW.set(window);
+      set_profile_wrapper(window, ProfileWrapper { modal: id ^ 1, ..wrapper });
+      begin_profile_pass();
+      assert!(track_profile_modal(modal, 2, stack));
+      assert_eq!(profile_wrapper(window), None);
+      PROFILE_WRAPPER.with(|wrappers| wrappers.borrow_mut().clear());
+      WINDOW.set(0);
+   }
+
    /// A block is as large as the allocator rounds its size to.
    #[cfg(target_os = "macos")]
    #[test]
@@ -1429,6 +2047,113 @@ mod tests {
          gpui::zoomed(4.0).to_ne_bytes(),
          "px in rems"
       );
+   }
+
+   /// An inline or static `SharedString` in an element's data matches its text.
+   #[test]
+   fn a_tab_label_matches_its_inline_and_static_text() {
+      let mut inline = [0_u8; 24];
+      inline[0] = 8;
+      inline[1..9].copy_from_slice(b"Wishlist");
+      assert!(text_matches(&inline, b"Wishlist"));
+      assert!(!text_matches(&inline, b"Activity"));
+
+      let text = "Wishlist";
+      let mut static_label = [0_u8; 24];
+      static_label[0] = 0x18;
+      static_label[8..16].copy_from_slice(&(text.as_ptr() as usize).to_ne_bytes());
+      static_label[16..24].copy_from_slice(&text.len().to_ne_bytes());
+      assert!(text_matches(&static_label, b"Wishlist"));
+      assert!(!text_matches(&static_label, b"Activity"));
+   }
+
+   /// A surface rounded only on its right side gets the same left corners.
+   #[test]
+   fn a_right_rounded_surface_gets_left_corners() {
+      let at = Box::leak(Box::new(StyleOffsets {
+         corner_radii: [0xD0, 0xD8, 0xE0, 0xE8],
+         ..*offsets()
+      }));
+      let mut bytes = [0_u8; 0x100];
+      // SAFETY: a buffer of `at.bytes` bytes.
+      let style = unsafe { Style::at(bytes.as_mut_ptr(), at) };
+      style.length(at.corner_radii[1], gpui::gpui_px(16.0));
+      style.length(at.corner_radii[2], gpui::gpui_px(16.0));
+      round_left_corners(&style);
+      assert_eq!(
+         style.read::<u64>(at.corner_radii[0]),
+         Some(gpui::gpui_px(16.0))
+      );
+      assert_eq!(
+         style.read::<u64>(at.corner_radii[3]),
+         Some(gpui::gpui_px(16.0))
+      );
+   }
+
+   /// Only the profile surface beside the remembered sidebar wrapper is
+   /// rounded; a nested right-rounded container is left unchanged.
+   #[test]
+   fn a_nested_right_rounded_surface_is_not_rounded() {
+      let _guard = crate::mana_theme::tests::TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let at = Box::leak(Box::new(StyleOffsets {
+         corner_radii: [0xD0, 0xD8, 0xE0, 0xE8],
+         ..*offsets()
+      }));
+      let bytes = stack(&[Some("profile-modal")]);
+      let stack = Stack::new(&bytes);
+      let window = 9;
+      let modal = stack_hash(stack, stack.len());
+      WINDOW.set(window);
+      PROFILE_WRAPPER.with(|wrappers| {
+         wrappers
+            .borrow_mut()
+            .insert(window, ProfileWrapper { modal, place: (1, 3) });
+      });
+      FRAMES.set(vec![
+         Frame::default(),
+         Frame {
+            named: true,
+            id_len: 1,
+            place: Some((1, 1)),
+            ..Frame::default()
+         },
+         Frame {
+            place: Some((2, 3)),
+            ..Frame::default()
+         },
+         Frame {
+            place: Some((1, 2)),
+            ..Frame::default()
+         },
+      ]);
+      let mut surface_bytes = [0_u8; 0x100];
+      // SAFETY: a buffer of `at.bytes` bytes.
+      let surface = unsafe { Style::at(surface_bytes.as_mut_ptr(), at) };
+      surface.length(at.corner_radii[1], gpui::gpui_px(16.0));
+      surface.length(at.corner_radii[2], gpui::gpui_px(16.0));
+      round_profile_surface(stack, 2, &surface);
+      assert_eq!(
+         surface.read::<u64>(at.corner_radii[0]),
+         Some(gpui::gpui_px(16.0))
+      );
+      assert_eq!(
+         surface.read::<u64>(at.corner_radii[3]),
+         Some(gpui::gpui_px(16.0))
+      );
+
+      let mut nested_bytes = [0_u8; 0x100];
+      // SAFETY: a buffer of `at.bytes` bytes.
+      let nested = unsafe { Style::at(nested_bytes.as_mut_ptr(), at) };
+      nested.length(at.corner_radii[1], gpui::gpui_px(16.0));
+      nested.length(at.corner_radii[2], gpui::gpui_px(16.0));
+      round_profile_surface(stack, 3, &nested);
+      assert_eq!(nested.read::<u64>(at.corner_radii[0]), Some(0));
+      assert_eq!(nested.read::<u64>(at.corner_radii[3]), Some(0));
+      FRAMES.take();
+      PROFILE_WRAPPER.with(|wrappers| wrappers.borrow_mut().clear());
+      WINDOW.set(0);
    }
 
    /// An added `::before` and `::after` take no place, and the children

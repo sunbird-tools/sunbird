@@ -385,33 +385,49 @@ pub unsafe fn interactivity(div: *const u8) -> Option<usize> {
    clippy::cast_ptr_alignment,
    reason = "a Div's children sit word-aligned in it"
 )]
-const unsafe fn items<'a>(children: *mut u8) -> &'a mut [RawAnyElement] {
+unsafe fn items<'a>(children: *mut u8) -> Option<&'a mut [RawAnyElement]> {
    const INLINE: usize = 2;
    // SAFETY: the caller's `SmallVec`; the elements it holds are live.
    unsafe {
       let capacity = children.add(8 * 8).cast::<usize>().read_unaligned();
       if capacity <= INLINE {
-         std::slice::from_raw_parts_mut(children.cast::<RawAnyElement>(), capacity)
-      } else {
-         let [heap, len] = children.cast::<[usize; 2]>().read_unaligned();
-         std::slice::from_raw_parts_mut(
-            ptr::with_exposed_provenance_mut::<RawAnyElement>(heap),
-            len,
-         )
+         return Some(std::slice::from_raw_parts_mut(
+            children.cast::<RawAnyElement>(),
+            capacity,
+         ));
       }
+      let [heap, len] = children.cast::<[usize; 2]>().read_unaligned();
+      let bytes = len.checked_mul(size_of::<RawAnyElement>())?;
+      if len > capacity
+         || heap == 0
+         || !heap.is_multiple_of(align_of::<RawAnyElement>())
+         || bytes > isize::MAX as usize
+         || heap.checked_add(bytes).is_none()
+      {
+         return None;
+      }
+      Some(std::slice::from_raw_parts_mut(
+         ptr::with_exposed_provenance_mut::<RawAnyElement>(heap),
+         len,
+      ))
    }
 }
 
-/// The children of the `Div` at `div`, unless it is null.
+/// The children of the `Div` at `div`, unless it is null or its header is
+/// malformed.
 ///
 /// # Safety
 ///
 /// `div` is null or a live `Div` whose children no one changes while the
 /// slice lives.
 pub unsafe fn children<'a>(div: *mut u8) -> Option<&'a [RawAnyElement]> {
+   if div.is_null() {
+      return None;
+   }
    let layout = gpui::layout()?;
    // SAFETY: the caller's live `Div`, at the decoded children offset.
-   (!div.is_null()).then(|| &*unsafe { items(div.add(layout.div.children)) })
+   let children = unsafe { items(div.add(layout.div.children)) }?;
+   Some(children)
 }
 
 /// Which of `children` holds the `Div` at `div` in its arena allocation, where
@@ -443,18 +459,23 @@ pub unsafe fn fill(
    let children = unsafe { root.add(layout.div.children) };
    // SAFETY: `children` is the `SmallVec` of the caller's `Div`.
    let items = || unsafe { items(children) };
+   let Some(list) = items() else {
+      return;
+   };
    if hidden {
-      for item in items() {
+      for item in list {
          // SAFETY: each element is moved out and its holder written back.
          unsafe { ptr::write(item, hide(ptr::read(item))) };
       }
    }
-   let (existing, lead) = (items().len(), before.len());
+   let (existing, lead) = (items().map_or(0, |items| items.len()), before.len());
    for mut element in before.into_iter().chain(after) {
       if !gpui::push_child(children.cast(), &mut element) {
          return;
       }
    }
    // `[view.., before.., after..]` to `[before.., view.., after..]`.
-   items()[..existing + lead].rotate_right(lead);
+   if let Some(items) = items() {
+      items[..existing + lead].rotate_right(lead);
+   }
 }

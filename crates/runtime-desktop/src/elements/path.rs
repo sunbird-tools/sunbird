@@ -137,6 +137,8 @@ pub struct Frame {
    pub named:  bool,
    /// Its place among its parent's children, and their number.
    pub place:  Option<(u32, u32)>,
+   /// Its original width before a layout rule capped it.
+   pub width:  Option<f32>,
    /// The `Div`, whose children are read for their places.
    pub div:    usize,
    /// Every name on its path.
