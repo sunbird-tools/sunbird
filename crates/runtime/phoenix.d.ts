@@ -1045,7 +1045,8 @@ declare namespace Phoenix {
     | (SpecBase & { type: "color"; default: string; onChange?(value: string): void })
     | (SpecBase & { type: "button"; onPress(): void })
     /// Read-only text in the plugin's settings. A danger notice is visually emphasized on desktop
-    /// and mobile.
+    /// and mobile. A plain notice with no description is a section heading on desktop plugin
+    /// pages.
     | (SpecBase & { type: "notice"; variant?: "danger" });
 
   /// The value a setting reads as. Buttons and notices have none.
