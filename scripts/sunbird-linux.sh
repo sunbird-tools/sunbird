@@ -31,7 +31,36 @@ terminal_entry=$HOME/.local/bin/sunbird
 entry=$data/applications/com.discord.libdiscord.desktop
 menu_entry=$data/applications/sunbird.desktop
 gate_entry=$data/applications/sunbird-gate-only.desktop
-icon=$data/icons/hicolor/scalable/apps/tools.sunbird.Sunbird.svg
+icon_theme=$data/icons/hicolor
+icon=$icon_theme/scalable/apps/tools.sunbird.Sunbird.svg
+
+# KDE 6.33's icon loader trusts hicolor's icon-theme.cache. Refresh it after
+# adding or removing the icon so a running session sees the change, and ask
+# KDE icon loaders to reload the theme too, since they only register icon
+# directories that existed when they started. Drop a stale cache when
+# gtk-update-icon-cache isn't installed so the loader checks the directory
+# itself.
+refresh_icon_cache() (
+   cache=$icon_theme/icon-theme.cache
+   if [ -f "$cache" ]; then
+      refreshed=
+      for tool in gtk-update-icon-cache gtk4-update-icon-cache; do
+         if command -v "$tool" >/dev/null 2>&1 &&
+            "$tool" -q -f -t "$icon_theme" >/dev/null 2>&1; then
+            refreshed=1
+            break
+         fi
+      done
+      if [ -z "$refreshed" ]; then
+         rm -f "$cache" 2>/dev/null ||
+            echo "Couldn't remove the icon cache at $cache; the icon may not show until KDE restarts." >&2
+      fi
+   fi
+   if command -v dbus-send >/dev/null 2>&1; then
+      dbus-send --session --type=signal /KIconLoader \
+         org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true
+   fi
+)
 
 if [ "${1:-}" = --uninstall ]; then
    if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/sunbird" ]; then
@@ -39,6 +68,7 @@ if [ "${1:-}" = --uninstall ]; then
    fi
    # The login entry Sunbird's settings add (`crates/ui-desktop/src/linux.rs`).
    rm -rf "$home" "$entry" "$menu_entry" "$gate_entry" "$icon" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sunbird.desktop"
+   refresh_icon_cache
    echo "Sunbird is uninstalled. Discord itself was not changed."
    exit 0
 fi
@@ -556,7 +586,7 @@ if mkdir -p "${icon%/*}" 2>/dev/null && cat 2>/dev/null >"$icon" <<'EOF'
 </svg>
 EOF
 then
-   :
+   refresh_icon_cache
 else
    echo "Couldn't write Sunbird's icon to $icon, so the menu shows a generic one." >&2
 fi
