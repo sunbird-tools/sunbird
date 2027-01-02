@@ -3,9 +3,10 @@
 //! up the server is blocked until local midnight: opening it goes to Direct
 //! Messages instead, with a notice. Limits can be added or tightened from the
 //! server's menu, and raising or removing them and extra time go through the
-//! options.
+//! options, which access control can guard with a passcode or a math problem.
 
 mod clock;
+mod sha256;
 
 use std::{
    cell::{
@@ -68,10 +69,13 @@ use sunbird::plugin::{
       MenuTarget,
       Mounted,
       Node,
+      Select,
+      SelectEntry,
       Space,
       Stack,
       Text,
       TextStyle,
+      Toggle,
       UiError,
       add_menu_action,
       choose,
@@ -127,10 +131,19 @@ mod tag {
    pub const MENU: u32 = 2;
    pub const LOOP: u32 = 3;
    pub const NOTICE: u32 = 4;
+   pub const GATE: u32 = 10;
+   pub const GATE_INPUT: u32 = 11;
+   pub const GATE_CANCEL: u32 = 12;
+   pub const GATE_OK: u32 = 13;
    pub const OPTIONS: u32 = 20;
    pub const CANCEL: u32 = 21;
    pub const SAVE: u32 = 22;
    pub const MESSAGE: u32 = 23;
+   pub const LOCK: u32 = 24;
+   pub const ACCESS: u32 = 25;
+   pub const DIFFICULTY: u32 = 26;
+   pub const PASSCODE: u32 = 27;
+   pub const CONFIRM: u32 = 28;
    pub const ADD_OPEN: u32 = 30;
    pub const ROWS: u32 = 100;
 }
@@ -139,13 +152,42 @@ mod tag {
 struct Config {
    /// Server id to minutes a day.
    #[json(default)]
-   limits:  BTreeMap<String, u64>,
+   limits:     BTreeMap<String, u64>,
    /// A note to yourself on the block notice.
    #[json(default)]
-   message: String,
+   message:    String,
+   /// `passcode` or `math`, anything else is no access check.
+   #[json(default)]
+   access:     String,
+   /// `easy` or `hard`, anything else is medium.
+   #[json(default)]
+   difficulty: String,
+   /// SHA-256 of the passcode, hex.
+   #[json(default)]
+   passcode:   String,
+   /// Keep the options shut while any server is blocked.
+   #[json(default)]
+   lock:       bool,
 }
 
 impl Config {
+   fn access(&self) -> &'static str {
+      match self.access.as_str() {
+         "math" => "math",
+         // A passcode mode with no passcode set guards nothing.
+         "passcode" if !self.passcode.is_empty() => "passcode",
+         _ => "none",
+      }
+   }
+
+   fn difficulty(&self) -> &'static str {
+      match self.difficulty.as_str() {
+         "easy" => "easy",
+         "hard" => "hard",
+         _ => "medium",
+      }
+   }
+
    fn limit(&self, guild: u64) -> Option<u64> {
       self.limits.get(&guild.to_string()).copied()
    }
@@ -166,6 +208,16 @@ struct Usage {
    bonus: BTreeMap<String, u64>,
 }
 
+/// The access check before the options.
+struct Gate {
+   _dialog: Mounted,
+   problem: Option<Node>,
+   input:   Node,
+   error:   Node,
+   typed:   String,
+   answer:  i64,
+}
+
 /// One server in the settings.
 struct Row {
    /// Its tags start at `ROWS + 4 * id`.
@@ -181,18 +233,47 @@ struct Row {
 
 /// The settings while they are open, with what has been typed so far.
 struct Edit {
-   _dialog:  Mounted,
-   error:    Node,
+   _dialog:    Mounted,
+   error:      Node,
    /// The servers' cards, and what stands in for them when there are none.
-   cards:    Node,
-   empty:    Node,
-   rows:     Vec<Row>,
-   next_row: u32,
+   cards:      Node,
+   empty:      Node,
+   rows:       Vec<Row>,
+   next_row:   u32,
    /// Servers taken off the list, whose limits go when it's saved.
-   removed:  Vec<u64>,
+   removed:    Vec<u64>,
    /// The open server and its name, when settings can add it.
-   open:     Option<(u64, String)>,
-   message:  String,
+   open:       Option<(u64, String)>,
+   message:    String,
+   guard:      Guard,
+   lock:       bool,
+   access:     String,
+   difficulty: String,
+   passcode:   String,
+   confirm:    String,
+}
+
+/// What access control asks for: only the chosen kind's fields show.
+struct Guard {
+   holder:   Node,
+   math:     Node,
+   passcode: Node,
+}
+
+impl Guard {
+   fn show(&self, access: &str) {
+      self.holder.remove(&self.math);
+      self.holder.remove(&self.passcode);
+      match access {
+         "math" => {
+            self.holder.insert(&self.math, None);
+         },
+         "passcode" => {
+            self.holder.insert(&self.passcode, None);
+         },
+         _ => {},
+      }
+   }
 }
 
 impl Edit {
@@ -314,7 +395,10 @@ struct State {
    /// A block notice is up, or was closed at this time.
    noticing:   bool,
    dismissed:  u64,
+   gate:       Option<Gate>,
    edit:       Option<Edit>,
+   /// Seeds the math problems.
+   seed:       u64,
 }
 
 thread_local! {
@@ -628,6 +712,50 @@ async fn run() {
    }
 }
 
+// Access control.
+
+fn next_random(state: &mut State) -> u64 {
+   // xorshift64*, seeded from the clock. A guard against impulse, not a secret.
+   if state.seed == 0 {
+      state.seed = now() | 1;
+   }
+   state.seed ^= state.seed >> 12;
+   state.seed ^= state.seed << 25;
+   state.seed ^= state.seed >> 27;
+   state.seed.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+fn random(state: &mut State, low: i64, high: i64) -> i64 {
+   let span = u64::try_from(high - low + 1).unwrap_or(1);
+   low + i64::try_from(next_random(state) % span).unwrap_or(0)
+}
+
+/// A problem and its answer, as the Vencord version made them.
+fn problem(state: &mut State) -> (String, i64) {
+   match state.config.difficulty() {
+      "easy" => {
+         let (a, b) = (random(state, 20, 99), random(state, 10, 99));
+         if next_random(state) % 2 == 0 {
+            (format!("{a} + {b}"), a + b)
+         } else {
+            (format!("{} − {}", a.max(b), a.min(b)), (a - b).abs())
+         }
+      },
+      "hard" => {
+         let (a, b) = (random(state, 12, 49), random(state, 12, 49));
+         (format!("{a} × {b}"), a * b)
+      },
+      _ => {
+         let (a, b, c) = (
+            random(state, 12, 99),
+            random(state, 3, 9),
+            random(state, 10, 99),
+         );
+         (format!("{a} × {b} + {c}"), a * b + c)
+      },
+   }
+}
+
 // Nodes.
 
 fn text(value: String, style: TextStyle) -> Component {
@@ -673,10 +801,154 @@ fn input(initial: &str, placeholder: &str) -> Component {
    })
 }
 
+/// Opens the options, through the access check unless there is none.
+async fn open_options() {
+   let (locked, access) = STATE.with_borrow(|state| {
+      let open = state.gate.is_some() || state.edit.is_some();
+      (
+         (!open).then(|| state.config.lock && any_blocked(state)),
+         state.config.access(),
+      )
+   });
+   let Some(locked) = locked else {
+      return;
+   };
+   if locked {
+      let ok = Choice {
+         label:  "OK".to_owned(),
+         icon:   None,
+         danger: false,
+      };
+      choose(
+         Some("Server Time Limit settings".to_owned()),
+         Some(
+            "The settings are locked while a server is blocked. They unlock at midnight."
+               .to_owned(),
+         ),
+         vec![ok],
+      )
+      .await;
+      return;
+   }
+   if access == "none" {
+      open_settings().await;
+      return;
+   }
+   if let Err(err) = open_gate(access) {
+      write(
+         Level::Warn,
+         &format!("opening the access check: {}", err.name()),
+      );
+   }
+}
+
+fn open_gate(access: &str) -> Result<(), UiError> {
+   let root = Node::create(tag::GATE, &column())?;
+   let math = access == "math";
+   let prompt = if math {
+      "Solve this problem to open the settings."
+   } else {
+      "Enter your passcode to open the settings."
+   };
+   root.insert(
+      &Node::create(tag::GATE, &text(prompt.to_owned(), TextStyle::Body))?,
+      None,
+   );
+   let (shown, answer) = if math {
+      STATE.with_borrow_mut(problem)
+   } else {
+      (String::new(), 0)
+   };
+   let problem = if math {
+      let node = Node::create(tag::GATE, &text(format!("{shown} = ?"), TextStyle::Heading))?;
+      root.insert(&node, None);
+      Some(node)
+   } else {
+      None
+   };
+   let field = Node::create(
+      tag::GATE_INPUT,
+      &input("", if math { "Answer" } else { "Passcode" }),
+   )?;
+   root.insert(&field, None);
+   let error = Node::create(tag::GATE, &text(String::new(), TextStyle::Muted))?;
+   root.insert(&error, None);
+
+   let footer = Node::create(tag::GATE, &row())?;
+   footer.insert(
+      &Node::create(tag::GATE_CANCEL, &button("Cancel", ButtonStyle::Secondary))?,
+      None,
+   );
+   footer.insert(
+      &Node::create(tag::GATE_OK, &button("OK", ButtonStyle::Primary))?,
+      None,
+   );
+   let dialog = open_dialog(
+      &Dialog {
+         title:    "Server Time Limit settings".to_owned(),
+         subtitle: None,
+         size:     DialogSize::Small,
+      },
+      &root,
+      Some(&footer),
+   )?;
+   STATE.with_borrow_mut(|state| {
+      state.gate = Some(Gate {
+         _dialog: dialog,
+         problem,
+         input: field,
+         error,
+         typed: String::new(),
+         answer,
+      });
+   });
+   Ok(())
+}
+
+/// Checks what was typed. True when it passed and the gate is closed.
+fn check_gate(state: &mut State) -> bool {
+   let math = state.config.access() == "math";
+   let Some(gate) = &state.gate else {
+      return false;
+   };
+   let typed = gate.typed.trim().to_owned();
+   let passed = if math {
+      typed
+         .parse::<i64>()
+         .is_ok_and(|answer| answer == gate.answer)
+   } else {
+      sha256::hex(&typed) == state.config.passcode
+   };
+   if passed {
+      state.gate = None;
+      return true;
+   }
+   let message = if math {
+      let was = gate.answer;
+      let (shown, answer) = problem(state);
+      let Some(gate) = &mut state.gate else {
+         return false;
+      };
+      gate.answer = answer;
+      if let Some(node) = &gate.problem {
+         let _ = node.update(&text(format!("{shown} = ?"), TextStyle::Heading));
+      }
+      format!("Incorrect, the answer was {was}. Here's a new one.")
+   } else {
+      "Incorrect passcode.".to_owned()
+   };
+   if let Some(gate) = &mut state.gate {
+      gate.typed.clear();
+      gate.input.set_input("");
+      let _ = gate.error.update(&text(message, TextStyle::Muted));
+   }
+   false
+}
+
 // The settings.
 
-async fn open_options() {
-   if STATE.with_borrow(|state| state.edit.is_some()) || OPENING.replace(true) {
+async fn open_settings() {
+   if OPENING.replace(true) {
       return;
    }
    load_options().await;
@@ -741,6 +1013,14 @@ fn heading(root: &Node, title: &str) -> Result<(), UiError> {
    Ok(())
 }
 
+fn note(root: &Node, value: &str) -> Result<(), UiError> {
+   root.insert(
+      &Node::create(tag::OPTIONS, &text(value.to_owned(), TextStyle::Muted))?,
+      None,
+   );
+   Ok(())
+}
+
 fn labeled(label: &str, field: &Node) -> Result<Node, UiError> {
    let line = Node::create(tag::OPTIONS, &row())?;
    line.insert(
@@ -751,13 +1031,97 @@ fn labeled(label: &str, field: &Node) -> Result<Node, UiError> {
    Ok(line)
 }
 
+fn pick(entries: &[(&str, &str)], selected: &str) -> Select {
+   Select {
+      entries:  entries
+         .iter()
+         .map(|&(value, label)| {
+            SelectEntry {
+               value: value.to_owned(),
+               label: label.to_owned(),
+            }
+         })
+         .collect(),
+      selected: Some(selected.to_owned()),
+   }
+}
+
+fn build_guard(config: &Config) -> Result<Guard, UiError> {
+   let math = labeled(
+      "Math difficulty",
+      &Node::create_select(
+         tag::DIFFICULTY,
+         &pick(
+            &[
+               ("easy", "Easy (a + b)"),
+               ("medium", "Medium (a × b + c)"),
+               ("hard", "Hard (2-digit × 2-digit)"),
+            ],
+            config.difficulty(),
+         ),
+      )?,
+   )?;
+   let passcode = Node::create(tag::OPTIONS, &column())?;
+   let placeholder = if config.passcode.is_empty() {
+      "New passcode"
+   } else {
+      "New passcode (empty keeps the current one)"
+   };
+   passcode.insert(&Node::create(tag::PASSCODE, &input("", placeholder))?, None);
+   passcode.insert(
+      &Node::create(tag::CONFIRM, &input("", "Confirm passcode"))?,
+      None,
+   );
+   let guard = Guard {
+      holder: Node::create(tag::OPTIONS, &column())?,
+      math,
+      passcode,
+   };
+   guard.show(config.access());
+   Ok(guard)
+}
+
+/// The settings that say how these settings open.
+fn build_access(root: &Node, config: &Config, guard: &Guard) -> Result<(), UiError> {
+   heading(root, "Access control")?;
+   root.insert(
+      &Node::create_select(
+         tag::ACCESS,
+         &pick(
+            &[
+               ("none", "None"),
+               ("passcode", "Passcode"),
+               ("math", "Math problems"),
+            ],
+            config.access(),
+         ),
+      )?,
+      None,
+   );
+   root.insert(&guard.holder, None);
+   root.insert(
+      &Node::create(
+         tag::LOCK,
+         &Component::Toggle(Toggle {
+            label: "Lock these settings while a server is blocked".to_owned(),
+            on:    config.lock,
+         }),
+      )?,
+      None,
+   );
+   note(
+      root,
+      "Once a server is blocked, the settings can't be opened at all until midnight.",
+   )
+}
+
 /// Opens the settings with `listed`'s servers, their names and limits, and
 /// `open` to add.
 fn build_options(
    listed: Vec<(u64, String, u64)>,
    open: Option<(u64, String)>,
 ) -> Result<(), UiError> {
-   let message = STATE.with_borrow(|state| state.config.message.clone());
+   let config = STATE.with_borrow(|state| state.config.clone());
    let root = Node::create(tag::OPTIONS, &column())?;
 
    heading(&root, "Server limits")?;
@@ -782,12 +1146,14 @@ fn build_options(
       &Node::create(
          tag::MESSAGE,
          &input(
-            &message,
+            &config.message,
             "A message to yourself, shown when a server is blocked",
          ),
       )?,
       None,
    );
+   let guard = build_guard(&config)?;
+   build_access(&root, &config, &guard)?;
    let error = Node::create(tag::OPTIONS, &text(String::new(), TextStyle::Muted))?;
    root.insert(&error, None);
 
@@ -816,7 +1182,13 @@ fn build_options(
       next_row: 0,
       removed: Vec::new(),
       open,
-      message,
+      guard,
+      lock: config.lock,
+      access: config.access().to_owned(),
+      difficulty: config.difficulty().to_owned(),
+      message: config.message,
+      passcode: String::new(),
+      confirm: String::new(),
    };
    for (guild, name, limit) in listed {
       let status = STATE.with_borrow(|state| used_today(state, guild));
@@ -826,7 +1198,7 @@ fn build_options(
    Ok(())
 }
 
-fn validate(edit: &Edit) -> Option<&'static str> {
+fn validate(edit: &Edit, has_passcode: bool) -> Option<&'static str> {
    for row in &edit.rows {
       let limit = row.limit.trim();
       if limit.is_empty() {
@@ -847,6 +1219,19 @@ fn validate(edit: &Edit) -> Option<&'static str> {
          return Some("Extra time must be between 1 and 600 minutes.");
       }
    }
+   if edit.access != "passcode" {
+      return None;
+   }
+   let passcode = edit.passcode.trim();
+   if passcode != edit.confirm.trim() {
+      return Some("Passcodes don't match.");
+   }
+   if !passcode.is_empty() && passcode.chars().count() < 4 {
+      return Some("Passcodes must be at least 4 characters.");
+   }
+   if passcode.is_empty() && !has_passcode {
+      return Some("Set a passcode first.");
+   }
    None
 }
 
@@ -856,7 +1241,7 @@ fn save_options(state: &mut State) -> bool {
    let Some(edit) = &state.edit else {
       return false;
    };
-   if let Some(problem) = validate(edit) {
+   if let Some(problem) = validate(edit, !state.config.passcode.is_empty()) {
       let _ = edit
          .error
          .update(&text(problem.to_owned(), TextStyle::Muted));
@@ -875,6 +1260,14 @@ fn save_options(state: &mut State) -> bool {
       }
    }
    config.message.clone_from(&edit.message);
+   config.access.clone_from(&edit.access);
+   config.difficulty.clone_from(&edit.difficulty);
+   config.lock = edit.lock;
+   // Checking one trims it too.
+   let passcode = edit.passcode.trim();
+   if edit.access == "passcode" && !passcode.is_empty() {
+      config.passcode = sha256::hex(passcode);
+   }
    let extras = edit
       .rows
       .iter()
@@ -944,7 +1337,7 @@ struct ServerTimeLimit;
 #[sunbird_sdk::plugin(
    grants: [gateway, gateway_send],
    description: "Sets daily time limits for servers. Once a server's time is used up, it's blocked until midnight",
-   version: "1.0.0",
+   version: "1.1.0",
    author: "Lumince",
    enabled: false,
 )]
@@ -981,7 +1374,8 @@ impl Plugin for ServerTimeLimit {
             // title for the button.
             title:       "Open".to_owned(),
             description: Some(
-               "Settings\nChange limits, extra time and the block notice".to_owned(),
+               "Settings\nChange limits, extra time, the block notice and access control"
+                  .to_owned(),
             ),
             kind:        Kind::Button(None),
          },
@@ -1088,8 +1482,8 @@ impl Plugin for ServerTimeLimit {
          open_options().await;
          return;
       };
-      // Limits can be added or tightened here. Loosening them takes the options,
-      // so that isn't one stray click.
+      // Limits can be added or tightened here. Loosening them goes through the
+      // options and their access check.
       let set = STATE.with_borrow_mut(|state| {
          if state
             .config
@@ -1116,6 +1510,33 @@ impl Plugin for ServerTimeLimit {
    async fn ui_event(tag: u32, event: Event, _place: Place) {
       match (tag, event) {
          (tag::TIMER, Event::Press) => open_options().await,
+
+         (tag::GATE_INPUT, Event::Input(typed)) => {
+            STATE.with_borrow_mut(|state| {
+               if let Some(gate) = &mut state.gate {
+                  gate.typed = typed;
+               }
+            });
+         },
+         (tag::GATE_INPUT, Event::Submit(typed)) => {
+            let passed = STATE.with_borrow_mut(|state| {
+               if let Some(gate) = &mut state.gate {
+                  gate.typed = typed;
+               }
+               check_gate(state)
+            });
+            if passed {
+               open_settings().await;
+            }
+         },
+         (tag::GATE_OK, Event::Press) => {
+            if STATE.with_borrow_mut(check_gate) {
+               open_settings().await;
+            }
+         },
+         (tag::GATE_CANCEL, Event::Press) | (tag::GATE, Event::Dismissed) => {
+            STATE.with_borrow_mut(|state| state.gate = None);
+         },
 
          (tag::CANCEL, Event::Press) => {
             STATE.with_borrow_mut(|state| state.edit = None);
@@ -1146,6 +1567,14 @@ impl Plugin for ServerTimeLimit {
                match (tag, event) {
                   (tag::MESSAGE, Event::Input(text)) => edit.message = text,
                   (tag::ADD_OPEN, Event::Press) => edit.add_open(),
+                  (tag::LOCK, Event::Toggled(on)) => edit.lock = on,
+                  (tag::ACCESS, Event::Input(value)) => {
+                     edit.guard.show(&value);
+                     edit.access = value;
+                  },
+                  (tag::DIFFICULTY, Event::Input(value)) => edit.difficulty = value,
+                  (tag::PASSCODE, Event::Input(text)) => edit.passcode = text,
+                  (tag::CONFIRM, Event::Input(text)) => edit.confirm = text,
                   (tag, event) => {
                      let Some((id, field)) = row_field(tag) else {
                         return;

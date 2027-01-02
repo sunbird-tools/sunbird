@@ -176,3 +176,60 @@ scenario!(phones_add_the_open_server_only_when_asked, |app| {
    press(app, "Save");
    assert_eq!(left(app), "30m 00s left");
 });
+
+fn says(app: &App, words: &str) -> bool {
+   app.page().texts().iter().any(|text| text.contains(words))
+}
+
+scenario!(asks_for_the_passcode, |app| {
+   app.setting("options").press();
+   app.page().pick(0, "passcode");
+   press(app, "Save");
+   assert!(says(app, "Set a passcode first."));
+
+   let inputs = |app: &App, first: usize, text: &str| {
+      app.page().type_text(first, text);
+      app.page().type_text(first + 1, text);
+   };
+   inputs(app, 1, "hunter22 ");
+   press(app, "Save");
+
+   app.setting("options").press();
+   assert!(says(app, "Enter your passcode"));
+   app.page().type_text(0, "wrong");
+   press(app, "OK");
+   assert!(says(app, "Incorrect passcode."));
+   app.page().type_text(0, "hunter22");
+   press(app, "OK");
+   assert!(says(app, "Server limits"));
+});
+
+scenario!(
+   asks_a_math_problem,
+   storage = Some(r#"{"config":{"access":"math","difficulty":"hard"}}"#),
+   |app| {
+      app.setting("options").press();
+      let page = app.page();
+      let texts = page.texts();
+      let problem = texts
+         .iter()
+         .find_map(|text| text.strip_suffix(" = ?"))
+         .expect("a problem");
+      let (a, b) = problem.split_once(" × ").expect("a product");
+      let answer = a.parse::<u32>().unwrap() * b.parse::<u32>().unwrap();
+      page.type_text(0, &answer.to_string());
+      press(app, "OK");
+
+      assert!(says(app, "Server limits"));
+   }
+);
+
+scenario!(
+   stays_shut_while_a_server_is_blocked,
+   storage = Some(r#"{"config":{"limits":{"900":0},"lock":true}}"#),
+   |app| {
+      app.setting("options").press();
+
+      assert!(!app.has_page());
+   }
+);
