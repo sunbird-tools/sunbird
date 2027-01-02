@@ -44,6 +44,7 @@ members  = [
   "hide-media",
   "hide-messages",
   "horizontal-server-list",
+  "ignore-activities",
   "ignore-calls",
   "image-zoom",
   "jump-to-top",

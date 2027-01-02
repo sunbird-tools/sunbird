@@ -49,6 +49,7 @@ mod hide_composer_buttons;
 mod hide_media;
 mod hide_messages;
 mod horizontal_server_list;
+mod ignore_activities;
 mod ignore_calls;
 mod image_zoom;
 mod jump_to_top;
