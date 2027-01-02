@@ -4,7 +4,7 @@
 # `nix develop`. The bindgen override is explained in phone-demo.nu. `--fast` builds the loader
 # with the dev-fast profile, 3 s incremental against 25 s for release on a runtime change.
 
-const API = 28
+const API = 24
 const PACKAGE = "com.discord"
 
 def main [--fast, ...apks: path] {

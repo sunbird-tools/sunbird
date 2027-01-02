@@ -5,7 +5,7 @@
 # level, which NDK r30 headers reject. bindgen reads the hyphenated name first, and bash
 # cannot export a hyphenated name, so the override lives here.
 
-const API = 28
+const API = 24
 const DEVICE_DIR = "/data/local/tmp/phoenix"
 
 def main [] {

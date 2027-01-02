@@ -189,38 +189,83 @@ fn java<T>(run: impl FnOnce(*mut JNIEnv) -> Result<T, String>) -> Result<T, Stri
    }
 }
 
+/// Returns Android's runtime API level.
+///
+/// # Safety
+///
+/// env is the current thread's JNI environment inside a local frame.
+unsafe fn sdk_int(env: *mut JNIEnv) -> Result<jni_sys::jint, String> {
+   // SAFETY: env is forwarded from the current JNI frame.
+   unsafe {
+      let version_class = class!(android::os::Build.VERSION).find(env)?;
+      let sdk_field = field(env, version_class, "SDK_INT", c"I")?;
+      let sdk = jni!(env, GetStaticIntField, version_class, sdk_field);
+
+      Ok(sdk)
+   }
+}
+
 /// # Safety
 ///
 /// env is the current thread's JNI environment inside a local frame.
 unsafe fn make_typeface(env: *mut JNIEnv, path: &Path) -> Result<jobject, String> {
    let path = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|err| err.to_string())?;
+
    // SAFETY: forwarded from the caller. The JNI arguments match the method
    // descriptors.
    unsafe {
-      let builder_class = BUILDER.find(env)?;
-      let new = method(env, builder_class, c"<init>", signature!((STRING) -> void))?;
-      let filename = checked(
-         env,
-         jni!(env, NewStringUTF, path.as_ptr()),
-         "Invalid font path",
-      )?;
-      let builder = checked(
-         env,
-         jni!(
+      let sdk = sdk_int(env)?;
+      
+      if sdk >= 26 {
+         let builder_class = BUILDER.find(env)?;
+         let new = method(env, builder_class, c"<init>", signature!((STRING) -> void))?;
+         let filename = checked(
             env,
-            NewObjectA,
-            builder_class,
-            new,
-            [jvalue { l: filename }].as_ptr()
-         ),
-         "Could not open the font",
-      )?;
-      let build = method(env, builder_class, c"build", signature!(() -> TYPEFACE))?;
-      checked(
-         env,
-         jni!(env, CallObjectMethodA, builder, build, ptr::null()),
-         "Android could not read that font",
-      )
+            jni!(env, NewStringUTF, path.as_ptr()),
+            "Invalid font path",
+         )?;
+         let builder = checked(
+            env,
+            jni!(
+               env,
+               NewObjectA,
+               builder_class,
+               new,
+               [jvalue { l: filename }].as_ptr()
+            ),
+            "Could not open the font",
+         )?;
+         let build = method(env, builder_class, c"build", signature!(() -> TYPEFACE))?;
+         checked(
+            env,
+            jni!(env, CallObjectMethodA, builder, build, ptr::null()),
+            "Android could not read that font",
+         )
+      } else {
+         let face_class = TYPEFACE.find(env)?;
+         let create = static_method(
+            env,
+            face_class,
+            c"createFromFile",
+            signature!((STRING) -> TYPEFACE),
+         )?;
+         let filename = checked(
+            env,
+            jni!(env, NewStringUTF, path.as_ptr()),
+            "Invalid font path",
+         )?;
+         checked(
+            env,
+            jni!(
+               env,
+               CallStaticObjectMethodA,
+               face_class,
+               create,
+               [jvalue { l: filename }].as_ptr()
+            ),
+            "Android could not read that font",
+         )
+      }
    }
 }
 
@@ -282,17 +327,23 @@ unsafe fn replace_ui_face(
 ) -> Result<(), String> {
    // SAFETY: forwarded from the caller; all references and method IDs are checked.
    unsafe {
+      let sdk = sdk_int(env)?;
+      
       let class = renderer_class(env, &resolver.class)?;
       check_keys(env, class, &resolver.lookup)?;
+
       let cache = static_object(env, class, &resolver.cache, "No typeface cache")?;
       let bytes_cache = static_object(env, class, &resolver.bytes_cache, "No font data cache")?;
+
       let put = method(
          env,
          CONCURRENT_MAP.find(env)?,
          c"put",
          signature!((OBJECT, OBJECT) -> OBJECT),
       )?;
+
       let face_class = TYPEFACE.find(env)?;
+
       let (base, data) = if let Some((path, bytes)) = imported {
          let (data, _) = new_bytes(env, bytes).ok_or("Could not store the font data")?;
          (make_typeface(env, path)?, Some(data))
@@ -308,12 +359,23 @@ unsafe fn replace_ui_face(
          let face = jni!(env, GetStaticObjectField, face_class, default);
          (checked(env, face, "No Android default face")?, None)
       };
-      let create = static_method(
-         env,
-         face_class,
-         c"create",
-         signature!((TYPEFACE, int, boolean) -> TYPEFACE),
-      )?;
+
+      let create = if sdk >= 28 {
+         static_method(
+            env,
+            face_class,
+            c"create",
+            signature!((TYPEFACE, int, boolean) -> TYPEFACE),
+         )?
+      } else {
+         static_method(
+            env,
+            face_class,
+            c"create",
+            signature!((TYPEFACE, int) -> TYPEFACE),
+         )?
+      };
+
       for (name, weight) in WEIGHTS {
          for italic in [false, true] {
             let key = CString::new(format!(
@@ -321,33 +383,66 @@ unsafe fn replace_ui_face(
                if italic { "Italic" } else { "" }
             ))
             .map_err(|err| err.to_string())?;
+
             let key = checked(
                env,
                jni!(env, NewStringUTF, key.as_ptr()),
                "Invalid font key",
             )?;
-            let face = checked(
-               env,
-               jni!(
+
+            let face = if sdk >= 28 {
+               checked(
                   env,
-                  CallStaticObjectMethodA,
-                  face_class,
-                  create,
-                  [jvalue { l: base }, jvalue { i: weight }, jvalue {
-                     z: italic,
-                  }]
-                  .as_ptr()
-               ),
-               "Could not create the font style",
-            )?;
+                  jni!(
+                     env,
+                     CallStaticObjectMethodA,
+                     face_class,
+                     create,
+                     [
+                        jvalue { l: base },
+                        jvalue { i: weight },
+                        jvalue { z: italic },
+                     ]
+                     .as_ptr()
+                  ),
+                  "Could not create the font style",
+               )?
+            } else {
+               let style = match (weight >= 600, italic) {
+                  (false, false) => 0, // NORMAL
+                  (true, false) => 1,  // BOLD
+                  (false, true) => 2,  // ITALIC
+                  (true, true) => 3,   // BOLD_ITALIC
+               };
+
+               checked(
+                  env,
+                  jni!(
+                     env,
+                     CallStaticObjectMethodA,
+                     face_class,
+                     create,
+                     [
+                        jvalue { l: base },
+                        jvalue { i: style },
+                     ]
+                     .as_ptr()
+                  ),
+                  "Could not create the font style",
+               )?
+            };
+
             insert(env, cache, put, key, face)?;
+
             if let Some(data) = data {
                insert(env, bytes_cache, put, key, data)?;
             }
+
             jni!(env, DeleteLocalRef, key);
             jni!(env, DeleteLocalRef, face);
          }
       }
+
       Ok(())
    }
 }

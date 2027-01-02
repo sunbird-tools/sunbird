@@ -4,7 +4,7 @@
 # wasm into `web/pkg`. `--only arm64|armv7|wasm` builds one of them, which CI
 # runs as parallel jobs.
 
-const API = 28
+const API = 24
 
 def main [web: path, --only: string] {
    if $only not-in [null arm64 armv7 wasm] {
