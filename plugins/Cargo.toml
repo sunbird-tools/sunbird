@@ -33,6 +33,7 @@ members  = [
   "fake-profile-themes",
   "favorite-anything",
   "fix-embeds",
+  "fix-spotify-embeds",
   "font-changer",
   "game-activity-toggle",
   "gif-links",

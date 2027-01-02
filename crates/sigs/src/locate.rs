@@ -1088,6 +1088,20 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "embed page",
+      families: DESKTOP,
+      run:      |ix| {
+         on_profiles_target(ix, || {
+            // Without it the volume reaches only the next embed.
+            if ix.text(embed_script::PAUSE).is_empty() {
+               return Ok("this build doesn't pause embeds".to_owned());
+            }
+            embed_script::embed_page(ix).map(|found| format!("{found:x?}"))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "unloaded user check",
       families: DESKTOP,
       run:      |ix| user_link::open_unloaded_users(ix).map(|patch| format!("{patch:x?}")),

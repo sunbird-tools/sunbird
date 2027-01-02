@@ -155,7 +155,8 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::Folders(_)
          | Tweak::VoiceMessageSpectrum
          | Tweak::VoiceMessageWave
-         | Tweak::YoutubeEmbedUnblock => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::YoutubeEmbedUnblock
+         | Tweak::SpotifyEmbedVolume(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -187,6 +188,7 @@ impl Tweak {
          | Self::VoiceMessageWave
          | Self::YoutubeEmbedAds
          | Self::YoutubeEmbedUnblock
+         | Self::SpotifyEmbedVolume(_)
             if arch != "x86_64" || !matches!(os, "windows" | "linux") =>
          {
             Err(UiRefusal::NotOnThisPlatform)
@@ -208,7 +210,9 @@ impl Tweak {
          Self::QuickReactions(count) if !(1..=Self::MAX_QUICK_REACTIONS).contains(&count) => {
             Err(UiRefusal::Failed)
          },
-         Self::SoundVolume(percent) if percent > 100 => Err(UiRefusal::Failed),
+         Self::SoundVolume(percent) | Self::SpotifyEmbedVolume(percent) if percent > 100 => {
+            Err(UiRefusal::Failed)
+         },
          Self::IdleTimeout(_) if os != "windows" => Err(UiRefusal::NotOnThisPlatform),
          Self::IdleTimeout(minutes) if (1..Self::DISCORD_IDLE_MINUTES).contains(&minutes) => {
             Err(UiRefusal::Failed)

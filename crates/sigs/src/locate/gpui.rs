@@ -2132,7 +2132,8 @@ fn finishes_update(ix: &Index<'_>, finish: usize, app: &Expr, depth: isize) -> b
    loads && decrements
 }
 
-fn entity_slots(ix: &Index<'_>) -> Found<EntitySlots> {
+/// Where an `App` keeps its entities.
+pub fn entity_slots(ix: &Index<'_>) -> Found<EntitySlots> {
    let fields = super::fields::text_fields(ix)?;
    let steps = ix.func(fields.entity_map_get)?.flat_steps();
    let arg = |i| ix.isa.arg(i).map(Expr::Arg).ok_or("EntityMap ABI");

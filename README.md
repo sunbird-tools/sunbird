@@ -81,6 +81,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI packs the Rust plugins in
 | [`dearrow`](plugins/dearrow) | Replaces YouTube titles and thumbnails in embeds using DeArrow |
 | [`fakenitro`](https://github.com/sunbird-tools/plugins/tree/main/fakenitro) | Sends custom and animated emojis as links, and renders fake emojis, stickers, and GIFs as real ones |
 | [`fix-embeds`](plugins/fix-embeds) | Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds |
+| [`fix-spotify-embeds`](plugins/fix-spotify-embeds) | Turns down the Spotify players in chat, which start very loud (Windows and Linux x86-64, off by default) |
 | [`gif-links`](plugins/gif-links) | Shows the GIFs you send without their address, as the picture alone or with a short name |
 | [`jump-to-top`](plugins/jump-to-top) | Adds a button to the channel header that jumps to the first message in a channel (desktop, off by default) |
 | [`keyword-notify`](https://github.com/sunbird-tools/plugins/tree/main/keyword-notify) | Notifies you when someone says one of your keywords or regexes in the servers you pick |

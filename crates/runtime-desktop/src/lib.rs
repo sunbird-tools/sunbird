@@ -1563,6 +1563,7 @@ impl Platform for Desktop {
          Tweak::NoF1 => Hold::NoF1,
          Tweak::YoutubeEmbedAds => Hold::YoutubeEmbedAds,
          Tweak::YoutubeEmbedUnblock => Hold::YoutubeEmbedUnblock,
+         Tweak::SpotifyEmbedVolume(percent) => Hold::SpotifyEmbedVolume(percent),
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

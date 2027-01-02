@@ -289,6 +289,13 @@ pub fn quick_reactions(count: u8) -> String {
    format!("quick-reactions-{count}")
 }
 
+/// The `tweaks.take` name that plays Spotify embeds at `percent` (0 to 100) of
+/// their volume on x86-64 Windows and Linux. The last one taken wins.
+#[must_use]
+pub fn spotify_embed_volume(percent: u8) -> String {
+   format!("spotify-embed-volume-{percent}")
+}
+
 /// The `tweaks.take` name that plays Discord's own sounds (notifications,
 /// calls, mutes, not voice or video) at `percent` (0 to 100) of their volume
 /// on Desktop. The lowest any plugin holds wins.

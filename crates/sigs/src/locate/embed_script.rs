@@ -11,7 +11,12 @@ use crate::{
    Found,
    index::{
       Index,
+      Native,
       Op,
+   },
+   locate::gpui::{
+      EntitySlots,
+      entity_slots,
    },
    one,
 };
@@ -22,6 +27,8 @@ const START: &[u8] = b"(function () {\n  if (!/(^|\\.)tiktok\\.com$/.test(locati
 const END: &[u8] = b"})();";
 /// The script is about a kilobyte long.
 const MAX_LEN: usize = 0x1000;
+/// The script Phoenix runs in an embed's page to pause it.
+pub const PAUSE: &[u8] = b"if (typeof window.discordMediaPause === 'function') window.discordMediaPause();";
 /// How many steps after its address the call adding it comes.
 const CALL_WITHIN: usize = 6;
 
@@ -90,5 +97,90 @@ pub fn embed_script(ix: &Index<'_>) -> Found<EmbedScript> {
       site: after[call].at,
       script,
       len,
+   })
+}
+
+/// Runs a script in the page of a web view that is already open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EmbedPage {
+   /// `fn(view: &EntityId, script: *const u8, len: usize, app)`. Panics unless
+   /// the entity is a live web view.
+   pub run:       usize,
+   /// The 16-byte `TypeId` of a web view.
+   pub view_type: usize,
+   /// Where the views are among GPUI's entities.
+   pub entities:  EntitySlots,
+   /// The entity's `Box<dyn Any>` in its slot.
+   pub value:     usize,
+}
+
+/// Locates [`EmbedPage`]: the call after the load of the script pausing an
+/// embed, and the type its callee checks the entity for.
+pub fn embed_page(ix: &Index<'_>) -> Found<EmbedPage> {
+   let func = ix.literal(PAUSE).one("embed pause")?;
+   let texts = ix.text(PAUSE);
+   let steps = func.steps();
+   let load = steps
+      .iter()
+      .position(|step| matches!(step.op, Op::Addr { target, .. } if texts.contains(&target)))
+      .ok_or("embed pause script is not loaded")?;
+   let run = steps[load..]
+      .iter()
+      .take(CALL_WITHIN)
+      .find_map(|step| {
+         if let Op::Call(target) = step.op {
+            Some(target)
+         } else {
+            None
+         }
+      })
+      .ok_or("embed pause script reaches no call")?;
+   // Windows checks the page first and jumps to the rest.
+   let checks = ix.func(run)?;
+   let rest = checks.steps().iter().find_map(|step| match step.op {
+      Op::Jump(target) if !(checks.start..checks.end).contains(&target) => ix.func(target).ok(),
+      _ => None,
+   });
+   let types = rest
+      .unwrap_or(checks)
+      .steps()
+      .iter()
+      .filter_map(|step| match (step.op, step.native) {
+         (
+            Op::Global {
+               target,
+               store: false,
+            },
+            Native::X86(iced_x86::Mnemonic::Pcmpeqb),
+         ) => Some(target),
+         _ => None,
+      })
+      .collect::<Vec<_>>();
+   let view_type = one("web view type", &types)?;
+   let entities = entity_slots(ix)?;
+   let get = super::fields::text_fields(ix)?.entity_map_get;
+   // The pointer and vtable are the last thing read before it returns them.
+   let loads = ix
+      .func(get)?
+      .steps()
+      .iter()
+      .filter_map(|step| match step.op {
+         Op::Load {
+            offset, size: 8, ..
+         } => usize::try_from(offset).ok(),
+         _ => None,
+      })
+      .collect::<Vec<_>>();
+   let value = loads
+      .array_windows()
+      .rev()
+      .find(|[data, vtable]| *vtable == data + 8 && vtable + 8 <= entities.stride)
+      .map(|[data, _]| *data)
+      .ok_or("an entity's slot holds no pointer and vtable")?;
+   Ok(EmbedPage {
+      run,
+      view_type,
+      entities,
+      value,
    })
 }
