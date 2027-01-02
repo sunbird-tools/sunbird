@@ -152,3 +152,90 @@ pub fn sheet_opened(info: &NodeInfo) {
       events::dispatch_event(sheet, prop!("dismiss").key(), &empty);
    }
 }
+
+#[cfg(test)]
+mod tests {
+   use phoenix_ui_mobile::{
+      Op,
+      ViewKind,
+   };
+   use phoenix_wire::encode_view_event;
+
+   use super::*;
+   use crate::{
+      bridge::Action,
+      patches::{
+         Patches,
+         Place,
+         aids,
+         worker::queued,
+      },
+   };
+
+   #[test]
+   fn a_tap_on_a_row_without_an_id_is_on_the_message_counted_to() {
+      const MESSAGE: &str = "100000000000000001";
+      let view = |id, aid: &str| {
+         Op::Create {
+            id,
+            kind: ViewKind::View,
+            props: vec![(Prop::ACCESSIBILITY_ID, Value::Str(aid.to_owned()))],
+         }
+      };
+      let kids = |id, ids: &[i32]| {
+         Op::Children {
+            id,
+            ids: ids.to_vec(),
+         }
+      };
+      let mut patches = Patches::default();
+      patches.mirror.apply(
+         &[
+            Op::Root { id: 1 },
+            view(1, ""),
+            Op::Create {
+               id:    2,
+               kind:  ViewKind::List,
+               props: vec![(prop!("first"), Value::I32(5))],
+            },
+            // The second row is grouped under the first one's author and has no
+            // text, so nothing in it holds an id.
+            view(10, aids::MESSAGE_ROW),
+            view(11, &format!("message.author:{MESSAGE}")),
+            view(20, aids::MESSAGE_ROW),
+            view(21, ""),
+            view(30, ""),
+            kids(10, &[11]),
+            kids(20, &[21]),
+            kids(2, &[10, 20, 30]),
+            kids(1, &[2]),
+         ],
+         true,
+      );
+      CLICKS.store(true, Ordering::Release);
+      let mut tap = |index| {
+         let payload = Value::Obj(vec![(Prop::INDEX.key(), Value::I32(index))]);
+         let action = patches.filter(&encode_view_event(2, ROW_PRESS, &payload));
+         (action, queued().pop())
+      };
+      let mut held = |index| {
+         match tap(index) {
+            (Action::Drop, Some(Job::ViewEvent { place, .. })) => place,
+            _ => panic!("not held for a plugin"),
+         }
+      };
+
+      assert_eq!(held(5), Some(Place::Message(MESSAGE.to_owned())));
+      assert_eq!(
+         held(6),
+         Some(Place::MessageNear {
+            anchor: MESSAGE.to_owned(),
+            offset: 1,
+         })
+      );
+      assert!(
+         matches!(tap(7), (Action::Pass, None)),
+         "a row that is no message stays Discord's"
+      );
+   }
+}
