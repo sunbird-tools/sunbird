@@ -84,6 +84,7 @@ mod reply_timestamp;
 mod reverse_image_search;
 mod role_color_everywhere;
 mod scroll_speed_fix;
+mod secret_messages;
 mod send_and_forget;
 mod send_timestamps;
 mod server_list_indicators;
